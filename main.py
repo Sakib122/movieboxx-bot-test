@@ -2251,7 +2251,8 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
 async def admin_stats(auth: bool = Depends(verify_admin)):
     now = datetime.datetime.utcnow(); today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     total_users = await db.users.count_documents({}); today_users = await db.users.count_documents({"joined_at": {"$gte": today_start}})
-    one_min_ago = now - datetime.timedelta(minutes=1); active_users = await db.users.count_documents({"last_active": {"$gte": one_min_ago}})
+    # 💰 ব্যান্ডউইথ-সেভ: ইউজার-পিং এখন ৮ মিনিট পর পর, তাই "লাইভ" উইন্ডো ১ মিনিট → ১০ মিনিট
+    active_ago = now - datetime.timedelta(minutes=10); active_users = await db.users.count_documents({"last_active": {"$gte": active_ago}})
     total_clicks_res = await db.movies.aggregate([{"$group": {"_id": None, "total": {"$sum": "$clicks"}}}]).to_list(1); total_clicks = total_clicks_res[0]["total"] if total_clicks_res else 0
     today_clicks = await db.user_unlocks.count_documents({"unlocked_at": {"$gte": today_start}})
     # 👁 ভিউ স্ট্যাট (রিপোর্ট ফিক্স #১): ডাউনলোড (clicks) আর ভিউ (views) এখন আলাদা —
@@ -2299,14 +2300,15 @@ async def delete_movie(movie_id: str, auth: bool = Depends(verify_admin)):
 
 @app.post("/api/user/ping")
 async def user_ping(request: Request):
+    # 💰 ব্যান্ডউইথ-সেভ: রেসপন্সে কোনো বডি নেই (204) — প্রতি পিং-এ খরচ মাত্র কয়েক ডজন বাইট হেডার
     try:
         body = await request.json()
         user_id = body.get("user_id")
         if user_id:
             await db.users.update_one({"user_id": user_id}, {"$set": {"last_active": datetime.datetime.utcnow()}})
-        return {"ok": True}
-    except:
-        return {"ok": False}
+    except Exception:
+        pass
+    return Response(status_code=204)
 
 @app.put("/api/admin/movie/{movie_id}")
 async def update_movie(movie_id: str, movie_data: dict = Body(...), auth: bool = Depends(verify_admin)):
@@ -3039,7 +3041,7 @@ async def web_ui(request: Request):
                             headers: {'Content-Type': 'application/json'},
                             body: JSON.stringify({user_id: tgPingUser.id})
                         });
-                    }, 30000);
+                    }, 480000);  // 💰 ৩০ সে → ৮ মিনিট: পিং-রেসপন্স ব্যান্ডউইথ বছরে কয়েক MB-এ নামল
                 }
             } catch(e) {}
 
@@ -3425,6 +3427,21 @@ async def web_ui(request: Request):
                 mountSquareSlot('dlSquareSlot', activeIsAdult ? AD_ADULT_CONF : AD_300_CONF);
                 document.getElementById('downloadModal').style.display = 'flex';
             }
+            // 💰 পোস্টার রিট্রাই (capture-phase: img error বাবল করে না): টেলিগ্রাম লিংক মরলে
+            // একবার ?r=1 দিয়ে সার্ভার থেকে ফ্রেশ লিংক নেয়; তাতেও না এলে ৩০-দিন-ক্যাশ করা প্লেসহোল্ডার
+            document.addEventListener('error', function(e) {
+                try {
+                    var el = e.target;
+                    if (!el || el.tagName !== 'IMG' || !el.src || el.src.indexOf('/api/image/') === -1) return;
+                    if (!el.dataset.mbxRetry) {
+                        el.dataset.mbxRetry = '1';
+                        var mm = el.src.match(/api\\/image\\/([^?\\/]+)/);
+                        if (mm) { el.src = '/api/image/' + mm[1] + '?r=1'; return; }
+                    }
+                    if (el.dataset.mbxRetry === '1') { el.dataset.mbxRetry = '2'; el.src = '/api/poster.svg'; }
+                } catch (err) {}
+            }, true);
+
             function fmtCount(n) { n = n || 0; if (n >= 1000000) return (n/1000000).toFixed(1) + 'M'; if (n >= 1000) return (n/1000).toFixed(1) + 'K'; return String(n); }
 
             function renderDetailsPage(m) {
@@ -4280,51 +4297,52 @@ def _svg_response(svg: str) -> Response:
     return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
 
 # 💰 পোস্টার-ক্যাশ ফোল্ডার (Render-এ /tmp-তে লেখা যায়; রিস্টার্টে মুছে গেলেও আবার বসে যায়)
-POSTER_CACHE_DIR = "/tmp/mbx_posters"
-_IMG_CACHE_HEADERS = {"Cache-Control": "public, max-age=2592000, immutable"}  # ৩০ দিন
-
+# ==========================================
+# 💰💰 ব্যান্ডউইথ-জিরো পোস্টার সিস্টেম (মালিকের নির্দেশ: "১ বছর চালালেও ১GB-ও খরচ হবে না")
+# আগে: পোস্টার ছবি প্রতিবার রেন্ডার সার্ভার দিয়ে স্ট্রিম হতো — নতুন ইউজার/ক্যাশ-মিস মানেই
+# প্রতিটি পোস্টারের বাইট রেন্ডারের ৫GB ব্যান্ডউইথ খেয়ে ফেলত।
+# এখন: রেন্ডার থেকে যায় শুধু ~৩০০ বাইটের একটা 302 রিডাইরেক্ট — ছবির বাইট ব্রাউজার
+# সরাসরি টেলিগ্রামের নিজের সার্ভার (api.telegram.org) থেকে নেয়। রেন্ডারের ব্যান্ডউইথ = জিরো।
+# ==========================================
 @app.get("/api/image/{photo_id}")
-async def get_image(photo_id: str):
-    # 💰 ব্যান্ডউইথ-সেভ: আগে প্রতি রিকোয়েস্টে ফুল-সাইজ পোস্টার টেলিগ্রাম থেকে এনে স্ট্রিম করত
-    # → Render-এর ৫GB ব্যান্ডউইথ তাড়াতাড়ি শেষ হয়ে ওয়ার্কস্পেস সাসপেন্ড হচ্ছিল।
-    # এখন: একবার ডাউনলোড → Pillow দিয়ে ছোট থাম্বনেইল (max 480px JPEG) → ডিস্কে ক্যাশ
-    # → ব্রাউজারকেও ৩০ দিনের immutable ক্যাশ। একই পোস্টারের বাইট বারবার সার্ভার থেকে যায় না।
+async def get_image(photo_id: str, r: int = 0):
+    # r=1 → ক্যাশ-রিফ্রেশ: JS onerror রিট্রাই করলে নতুন getFile হয় (টেলিগ্রাম লিংক সাধারণত
+    # অনেকদিন বাঁচে; ১ ঘণ্টার গ্যারান্টির পরেও মরলে এই রিট্রাই-ই যত্ন নেয়)
     try:
-        disk_name = re.sub(r"[^A-Za-z0-9_-]", "_", photo_id) + ".jpg"
-        disk_path = os.path.join(POSTER_CACHE_DIR, disk_name)
-        if os.path.exists(disk_path):
-            return FileResponse(disk_path, media_type="image/jpeg", headers=_IMG_CACHE_HEADERS)
-        cache = await db.file_cache.find_one({"photo_id": photo_id})
+        if not photo_id or photo_id in ("null", "undefined", "None", "none"):
+            return _svg_response(PLACEHOLDER_POSTER_SVG)
         now = datetime.datetime.utcnow()
-        if cache and cache.get("expires_at", now) > now: file_path = cache["file_path"]
+        cache = await db.file_cache.find_one({"photo_id": photo_id})
+        if r == 1 or not cache or cache.get("expires_at", now) <= now:
+            file_info = await bot.get_file(photo_id)
+            file_path = file_info.file_path
+            if not file_path:
+                return _svg_response(PLACEHOLDER_POSTER_SVG)
+            await db.file_cache.update_one(
+                {"photo_id": photo_id},
+                {"$set": {"file_path": file_path, "expires_at": now + datetime.timedelta(hours=1)}},
+                upsert=True,
+            )
         else:
-            file_info = await bot.get_file(photo_id); file_path = file_info.file_path
-            await db.file_cache.update_one({"photo_id": photo_id}, {"$set": {"file_path": file_path, "expires_at": now + datetime.timedelta(hours=1)}}, upsert=True)
-        fname = (file_path or "").rsplit("/", 1)[-1]
-        ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
-        media = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}.get(ext, "")
-        if ext and not media: return _svg_response(PLACEHOLDER_POSTER_SVG)  # ভিডিও/ডকুমেন্ট-ফাইল
-        if not media: media = "image/jpeg"
-        file_url = f"https://api.telegram.org/file/bot{TOKEN}/{file_path}"
-        async with aiohttp.ClientSession() as session:
-            async with session.get(file_url) as resp:
-                raw = await resp.read()
-        try:
-            import io
-            from PIL import Image
-            img = Image.open(io.BytesIO(raw)).convert("RGB")
-            img.thumbnail((480, 480))
-            buf = io.BytesIO(); img.save(buf, "JPEG", quality=72, optimize=True)
-            data = buf.getvalue()
-            try:
-                os.makedirs(POSTER_CACHE_DIR, exist_ok=True)
-                with open(disk_path, "wb") as f: f.write(data)
-            except Exception: pass
-            return Response(content=data, media_type="image/jpeg", headers=_IMG_CACHE_HEADERS)
-        except Exception:
-            # Pillow না থাকলে/ভাঙলে আসল বাইটসই যাবে — শুধু দিনভর ক্যাশ-হেডার দিয়ে
-            return Response(content=raw, media_type=media, headers={"Cache-Control": "public, max-age=86400"})
-    except: return _svg_response(PLACEHOLDER_POSTER_SVG)
+            file_path = cache["file_path"]
+        # ছবি নয় (ভিডিও/ডকুমেন্ট/অডিও থাম্বনেইল) → প্লেসহোল্ডার; টোকেন-URL কোথাও যায় না
+        prefix = (file_path or "").split("/", 1)[0].lower()
+        if prefix in ("videos", "documents", "audios", "animations", "stickers", "video_notes"):
+            return _svg_response(PLACEHOLDER_POSTER_SVG)
+        # 💰 ম্যাজিক লাইন: ছবির বাইট রেন্ডার দিয়ে যায় না — ব্রাউজার নিজেই টেলিগ্রাম CDN থেকে নেয়।
+        # 302 (স্থায়ী নয়) + ১ ঘণ্টার ব্রাউজার-ক্যাশ → একই পোস্টারের জন্য ঘণ্টায় ১টিও রিকোয়েস্ট নেই।
+        return RedirectResponse(
+            f"https://api.telegram.org/file/bot{TOKEN}/{file_path}",
+            status_code=302,
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    except Exception:
+        return _svg_response(PLACEHOLDER_POSTER_SVG)
+
+@app.get("/api/poster.svg")
+async def poster_fallback_svg():
+    # JS ইমেজ-ফেইল ফলব্যাক — ইনলাইন SVG স্ট্রিং, প্রায় জিরো ব্যান্ডউইথ
+    return _svg_response(PLACEHOLDER_POSTER_SVG)
 
 @app.get("/api/plus18.svg")
 async def plus18_svg():
