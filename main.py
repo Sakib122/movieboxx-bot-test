@@ -249,31 +249,50 @@ async def init_db():
         print(f"⚠️ ad_gates index warning — বট তবুও চলবে: {e}")
 
 # ==========================================
-# 👁 পুরনো মুভির ভিউ-ব্যাকফিল (মালিকের নির্দেশ: "সবগুলো 0 0 থাকা যাবে না" + "ডাউনলোডের উপর থেকে ৫% ধরো, একটু বেশি রেখে দাও")
-# মালিকের হিসাব: ডাউনলোড ≈ ভিউয়ের ৫% → ভিউ ≈ ডাউনলোড × ২০। "একটু বেশি" রাখতে ২০-২৫ গুণ ধরা হয়।
-# নিয়ম:
-#   ১) ডাউনলোড (clicks) আছে কিন্তু ভিউ কম → ভিউ = ডাউনলোড × ২০-২৫ (র‍্যান্ডম, কমপক্ষে ১)
-#   ২) একদম পুরনো (২৪ ঘণ্টার বেশি) কিন্তু ভিউ ও ডাউনলোড দুটোই 0 → ছোট একটা রিয়েল-লুকিং সিড (১০-৩০)
-#   ৩) নতুন আপলোড (২৪ ঘণ্টার ভেতরে) → কিছুই করা হয় না — রিয়েল ভিউ নিজেই জমা হবে (/api/web/view)
-#   ভিউ কখনোই কমানো হয় না, শুধু বাড়ানো হয়। প্রতিবার বট চালু হলেই একবার চেক চলে (একবার বসালে আর ধরা পড়ে না)।
+# 👁 পুরনো মুভির ভিউ সংশোধন (মালিকের নতুন নির্দেশ: "তুমি ওভার করে ফেলছো — আগে যে সিস্টেমে ছিল সেটাই রাখো")
+#   আগের নির্দেশে ভিউ = ডাউনলোড × ২০-২৫ বসানো হয়েছিল; মালিকের হিসাবে সেটা "একটা জিরো বেশি"
+#   (১৬,০০০ ডাউনলোডের জায়গায় ১,৬০,০০০+ ভিউ)। নতুন নিয়ম — আগের পুরনো সিস্টেমের মতোই:
+#   ১) এক-বারের সংশোধন: ২৪ ঘণ্টার বেশি পুরনো পোস্টে ভিউ = ডাউনলোডের ঠিক সমান
+#      (কম থাকলে বাড়বে; ×২০-এ বেশি হয়ে থাকলে কমে আগের জায়গায় ফিরে যাবে)
+#   ২) ভিউ-ডাউনলোড দুটোই 0 এমন পুরনো পোস্টে ছোট সিড (১০-৩০) — "0 0" যেন না দেখায়
+#   ৩) নতুন আপলোড (২৪ ঘণ্টার ভেতরে) → স্পর্শ নয় — রিয়েল ভিউ (/api/web/view) নিজেই জমে
+#   ৪) সংশোধন মাত্র একবার চলে (settings-এ view_fix_v2_done ফ্ল্যাগ) — এরপর রিয়েল ভিউ
+#      বাড়তেই থাকে, আর কখনো কমে না (প্রতি রিস্টার্টে রিয়েল ভিউ মুছে ফেলার ভয় নেই)
+#   ৫) ডাউনলোড (clicks) ১০০% অক্ষত — কোথাও স্পর্শ করা হয় না
 # ==========================================
 async def backfill_movie_views():
     now = datetime.datetime.utcnow()
     try:
-        q = {"$or": [{"clicks": {"$gt": 0}}, {"views": {"$exists": False}}, {"views": {"$lte": 0}}]}
-        async for m in db.movies.find(q, {"clicks": 1, "views": 1, "created_at": 1}):
+        # এক-বারের সংশোধন আগেই হয়ে থাকলে পুরনো পোস্টে আর হাত দেওয়া হয় না — রিয়েল ভিউ নিরাপদ
+        already_done = bool(await db.settings.find_one({"id": "view_fix_v2_done"}))
+        corrected = seeded = 0
+        async for m in db.movies.find({}, {"clicks": 1, "views": 1, "created_at": 1}):
             clicks = m.get("clicks", 0) or 0
             views = m.get("views", 0) or 0
+            created = m.get("created_at")
+            is_old = bool(created) and (now - created) > datetime.timedelta(hours=24)
+            if not is_old:
+                continue  # নতুন আপলোড — রিয়েল ভিউ নিজেই জমবে
             if clicks > 0:
-                # 📡 মালিকের হিসাব: ডাউনলোড ≈ ভিউয়ের ৫% → ভিউ = ডাউনলোড × ২০ — "একটু বেশি" রাখতে ২০-২৫ গুণ র‍্যান্ডম
-                target = max(1, int(clicks * (20 + random.random() * 5)))
-                if views < target:
-                    await db.movies.update_one({"_id": m["_id"]}, {"$set": {"views": target}})
+                # ভিউ = ডাউনলোডের সমান (আগের সিস্টেম) — ×২০ ইনফ্লেশন সরানো হলো, কম থাকলে বাড়ানো হলো
+                if not already_done and views != clicks:
+                    await db.movies.update_one({"_id": m["_id"]}, {"$set": {"views": clicks}})
+                    corrected += 1
             elif views <= 0:
-                created = m.get("created_at")
-                if created and (now - created) > datetime.timedelta(hours=24):
-                    await db.movies.update_one({"_id": m["_id"]}, {"$set": {"views": random.randint(10, 30)}})
-        print("✅ View backfill check done — পুরনো পোস্টের ভিউ ডাউনলোড-ভিত্তিক সেট করা হলো।")
+                # ০/০ পুরনো পোস্ট → ছোট সিড (রিয়েল ভিউ বা ডাউনলোড কখনো কমে না, শুধু খালি 0 ভরাট হয়)
+                await db.movies.update_one({"_id": m["_id"]}, {"$set": {"views": random.randint(10, 30)}})
+                seeded += 1
+        if not already_done:
+            await db.settings.update_one(
+                {"id": "view_fix_v2_done"},
+                {"$set": {"done_at": now, "rule": "views=clicks (আগের সিস্টেম)"}},
+                upsert=True,
+            )
+            print(f"✅ View fix (এক-বারের সংশোধন): পুরনো পোস্টে ভিউ = ডাউনলোড সমান করা হলো — corrected={corrected}, এরপর রিয়েল ভিউ নিজেই জমবে।")
+        else:
+            print("✅ View fix already done — পুরনো পোস্টের ভিউ আর বদলাবে না, রিয়েল ভিউ নিজেই জমছে।")
+        if seeded:
+            print(f"🌱 সিড: {seeded}টি 0/0 পুরনো পোস্টে ১০-৩০ ভিউ বসানো হলো।")
     except Exception as e:
         print(f"⚠️ view backfill warning — বট তবুও চলবে: {e}")
 
@@ -4330,11 +4349,12 @@ async def get_image(photo_id: str, r: int = 0):
         if prefix in ("videos", "documents", "audios", "animations", "stickers", "video_notes"):
             return _svg_response(PLACEHOLDER_POSTER_SVG)
         # 💰 ম্যাজিক লাইন: ছবির বাইট রেন্ডার দিয়ে যায় না — ব্রাউজার নিজেই টেলিগ্রাম CDN থেকে নেয়।
-        # 302 (স্থায়ী নয়) + ১ ঘণ্টার ব্রাউজার-ক্যাশ → একই পোস্টারের জন্য ঘণ্টায় ১টিও রিকোয়েস্ট নেই।
+        # 302 (স্থায়ী নয়) + ৬ ঘণ্টার ব্রাউজার-ক্যাশ → একই পোস্টারের রিকোয়েস্ট দিনে ৪-এর মতো।
+        # টেলিগ্রাম লিংক মরে গেলে (বিরল) JS onerror নিজেই ?r=1 দিয়ে ফ্রেশ লিংক নেয়।
         return RedirectResponse(
             f"https://api.telegram.org/file/bot{TOKEN}/{file_path}",
             status_code=302,
-            headers={"Cache-Control": "public, max-age=3600"},
+            headers={"Cache-Control": "public, max-age=21600"},
         )
     except Exception:
         return _svg_response(PLACEHOLDER_POSTER_SVG)
