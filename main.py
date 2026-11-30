@@ -3626,8 +3626,7 @@ async def web_ui(request: Request):
             const POLL_OPTIONS = [
                 {key: 'must', emoji: '🔥', title: 'Must Watch', sub: 'অবশ্যই দেখুন'},
                 {key: 'good', emoji: '👍', title: 'Good', sub: 'ভালো লেগেছে'},
-                {key: 'avg', emoji: '😐', title: 'Average', sub: 'মোটামুটি'},
-                {key: 'worst', emoji: '👎', title: 'Worst', sub: 'সময় নষ্ট'}
+                {key: 'avg', emoji: '😐', title: 'Average', sub: 'মোটামুটি'}
             ];
             function pollOptionHtml(o, count, voted, idx) {
                 return `<div class="poll-opt ${o.key}${voted ? ' voted' : ''}" style="animation-delay:${(idx * 0.08).toFixed(2)}s" onclick="votePoll('${o.key}')">
@@ -4960,7 +4959,7 @@ async def web_share(d: MovieActionModel):
 # 🗳️ রেটিং পোল APIs — Must Watch / Good / Average / Worst (কমেন্ট সিস্টেম সম্পূর্ণ বাদ)
 # নিয়ম: এক ইউজার এক ভোট — ভোট বদলাতে পারবে (আগেরটা সরে নতুনটা বসে), কিন্তু উঠাতে পারবে না
 # (কোনো unvote/ডিলিট API-ই নেই)। সব কী মুভির টাইটেল দিয়ে — একই মুভির সব পার্ট একই পোল শেয়ার করে।
-VOTE_OPTIONS = {"must": "Must Watch", "good": "Good", "avg": "Average", "worst": "Worst"}
+VOTE_OPTIONS = {"must": "Must Watch", "good": "Good", "avg": "Average"}
 
 def _poll_percent(counts):
     """দর্শক-পরামর্শ পার্সেন্ট = (Must Watch + Good) ÷ মোট ভোট × ১০০"""
