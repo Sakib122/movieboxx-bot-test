@@ -196,6 +196,9 @@ class AdminStates(StatesGroup):
     waiting_for_title = State()
     waiting_for_quality = State() 
     waiting_for_year = State()
+    # 🆕 মাল্টি-কোয়ালিটি আপলোড: একই পোস্টে একাধিক ফাইল+কোয়ালিটি যোগ করার ধাপ
+    waiting_for_more_file = State()
+    waiting_for_more_quality = State()
     waiting_for_cats = State()
     waiting_for_upc_photo = State()
     waiting_for_upc_title = State()
@@ -1562,6 +1565,52 @@ async def receive_upc_date(m: types.Message, state: FSMContext):
     await m.answer(f"🌟 <b>{data['title']}</b> আপকামিং লিস্টে যুক্ত হয়েছে!", parse_mode="HTML")
 
 # ==========================================
+# 7.4b 🆕 মাল্টি-কোয়ালিটি আপলোড (মালিকের নতুন সিস্টেম):
+#   কোয়ালিটি লেখার পর "আরও কোয়ালিটি যোগ করুন / পরবর্তী" বাটন —
+#   "আরও" চাপলে নতুন ফাইল → তার কোয়ালিটি → আবার বাটন (লুপ);
+#   "পরবর্তী" চাপলে আগের মতো সাল → ক্যাটাগরি → লগ/ব্রডকাস্ট।
+#   সব ফাইল একই টাইটেলে আলাদা আলাদা ডক হিসেবে জমে — ওয়েব অ্যাপ টাইটেল-গ্রুপ
+#   করে ডাউনলোড পপ-আপে সব কোয়ালিটির বাটন আগে থেকেই দেখায়, তাই ওয়েবে কোনো বদল লাগে না।
+# ⚠️ এই হ্যান্ডলারগুলো অবশ্যই receive_movie_file-এর আগে রেজিস্টার হতে হবে —
+#   receive_movie_file-এর কোনো state-filter নেই; নতুন ফাইল ওইটা আগে ধরে নিলে
+#   "অন্য প্রসেসে আটকে আছেন" ওয়ার্নিং দেখিয়ে লুপ কাজ করত না।
+# ==========================================
+@dp.message(AdminStates.waiting_for_more_file, F.content_type.in_({'video', 'document'}))
+async def receive_more_file(m: types.Message, state: FSMContext):
+    fid = m.video.file_id if m.video else m.document.file_id
+    ftype = "video" if m.video else "document"
+    data = await state.get_data()
+    files = data.get("files") or []
+    files.append({"file_id": fid, "file_type": ftype, "quality": None})
+    await state.update_data(files=files, file_id=fid, file_type=ftype)
+    await state.set_state(AdminStates.waiting_for_more_quality)
+    await m.answer(f"✅ ফাইল পেয়েছি — এখন মোট <b>{len(files)}টি</b> ফাইল। এবার এই ফাইলের <b>কোয়ালিটি বা এপিসোড</b> লিখুন।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_more_file)
+async def fallback_more_file(m: types.Message):
+    await m.answer("⚠️ শুধুমাত্র <b>ভিডিও/ডকুমেন্ট ফাইল</b> পাঠান। বাতিল করতে /cancel লিখুন।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_more_quality, F.text)
+async def receive_more_quality(m: types.Message, state: FSMContext):
+    q = m.text.strip()
+    data = await state.get_data()
+    files = data.get("files") or []
+    if files: files[-1]["quality"] = q
+    await state.update_data(files=files, quality=q)
+    quals = [f.get("quality") or "?" for f in files]
+    builder = InlineKeyboardBuilder()
+    builder.button(text="➕ আরও কোয়ালিটি/এপিসোড যোগ করুন", callback_data="more_quality")
+    builder.button(text="➡️ পরবর্তী", callback_data="quality_done")
+    builder.adjust(1)
+    await m.answer(
+        f"✅ যোগ হয়েছে: <b>{', '.join(quals)}</b>\n\nআপনি কি <b>আরও কোয়ালিটি/এপিসোড যোগ</b> করতে চান, নাকি <b>পরবর্তী</b> ধাপে যেতে চান?",
+        reply_markup=builder.as_markup(), parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_more_quality)
+async def fallback_more_quality(m: types.Message):
+    await m.answer("⚠️ দয়া করে <b>কোয়ালিটি/এপিসোড (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
+
+# ==========================================
 # 7.5 Single Movie Upload
 # ==========================================
 @dp.message(F.content_type.in_({'video', 'document'}), lambda m: m.from_user.id in admin_cache)
@@ -1606,13 +1655,46 @@ async def fallback_title(m: types.Message):
 
 @dp.message(AdminStates.waiting_for_quality, F.text)
 async def receive_movie_quality(m: types.Message, state: FSMContext):
-    await state.update_data(quality=m.text.strip())
-    await state.set_state(AdminStates.waiting_for_year)
-    await m.answer("✅ এবার <b>রিলিজ সাল</b> লিখুন।", parse_mode="HTML")
+    # 🆕 মাল্টি-কোয়ালিটি: প্রথম ফাইল+কোয়ালিটি files-লিস্টে বসে, তারপর বাটন —
+    # "আরও কোয়ালিটি যোগ করুন" (নতুন ফাইল) অথবা "পরবর্তী" (সালের ধাপে)।
+    q = m.text.strip()
+    data = await state.get_data()
+    files = [{"file_id": data["file_id"], "file_type": data["file_type"], "quality": q}]
+    await state.update_data(files=files, quality=q)
+    builder = InlineKeyboardBuilder()
+    builder.button(text="➕ আরও কোয়ালিটি/এপিসোড যোগ করুন", callback_data="more_quality")
+    builder.button(text="➡️ পরবর্তী", callback_data="quality_done")
+    builder.adjust(1)
+    await m.answer(
+        f"✅ যোগ হয়েছে: <b>{q}</b>\n\nআপনি কি <b>আরও কোয়ালিটি/এপিসোড যোগ</b> করতে চান, নাকি <b>পরবর্তী</b> ধাপে যেতে চান?",
+        reply_markup=builder.as_markup(), parse_mode="HTML")
 
 @dp.message(AdminStates.waiting_for_quality)
 async def fallback_quality(m: types.Message):
     await m.answer("⚠️ দয়া করে <b>কোয়ালিটি (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
+
+# 🆕 মাল্টি-কোয়ালিটি লুপের বাটন — প্রথম কোয়ালিটির পরেও, নতুন কোয়ালিটির পরেও একই বাটন কাজ করে
+@dp.callback_query(StateFilter(AdminStates.waiting_for_quality, AdminStates.waiting_for_more_quality), F.data == "more_quality")
+async def add_more_quality_cb(c: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    files = data.get("files") or []
+    # শেষ ফাইলের কোয়ালিটি এখনো না লিখলে আগে সেটা লিখতে বলা হয় — নাহলে কোয়ালিটি-ছাড়া ফাইল জমে যেত
+    if files and not files[-1].get("quality"):
+        return await c.answer("⚠️ আগে শেষ ফাইলটির কোয়ালিটি/এপিসোড লিখুন!", show_alert=True)
+    await state.set_state(AdminStates.waiting_for_more_file)
+    await c.message.edit_text("✅ ঠিক আছে! এবার <b>পরবর্তী ফাইলটা শেয়ার</b> করুন (ভিডিও/ডকুমেন্ট)।", parse_mode="HTML")
+    await c.answer()
+
+@dp.callback_query(StateFilter(AdminStates.waiting_for_quality, AdminStates.waiting_for_more_quality), F.data == "quality_done")
+async def quality_done_next_cb(c: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    files = data.get("files") or []
+    if files and not files[-1].get("quality"):
+        return await c.answer("⚠️ আগে শেষ ফাইলটির কোয়ালিটি/এপিসোড লিখুন!", show_alert=True)
+    quals = [f.get("quality") or "?" for f in files]
+    await state.set_state(AdminStates.waiting_for_year)
+    await c.message.edit_text(f"✅ মোট <b>{len(files)}টি</b> ফাইল যোগ হয়েছে: <b>{', '.join(quals)}</b>\n\nএবার <b>রিলিজ সাল</b> লিখুন।", parse_mode="HTML")
+    await c.answer()
 
 @dp.message(AdminStates.waiting_for_year, F.text)
 async def receive_movie_year(m: types.Message, state: FSMContext):
@@ -1677,6 +1759,14 @@ async def finish_category_selection(c: types.CallbackQuery, state: FSMContext):
 # রিজেক্ট করে (আগে এই কারণে "পোস্ট হয়েছে" দেখালেও চ্যানেলে কিছুই যেত না)।
 # তাই চ্যানেলের Watch Now = t.me/<bot>?startapp=<movie_id> ডিপ-লিংক → মিনি অ্যাপ সরাসরি
 # ওই মুভি নিয়ে খুলবে ("ফাইলটি প্রস্তুত" → অ্যাড → ডাউনলোড ফ্লো)। ফেরত দেয় (সফল, এরর)।
+# 🆕 মাল্টি-কোয়ালিটি হেল্পার: আপলোডের সব ফাইলের কোয়ালিটি/এপিসোড লিস্ট
+# (পুরনো এক-ফাইল ডেটার সাথেও সামঞ্জস্য — files না থাকলে আগের quality ফিল্ডই দেখায়)
+def _post_quals(data):
+    files = data.get("files") or []
+    quals = [f.get("quality") for f in files if f.get("quality")]
+    if not quals and data.get("quality"): quals = [data["quality"]]
+    return quals or ["HD"]
+
 async def send_log_post(data, selected_cats, movie_id):
     if not LOG_CHANNEL_ID:
         return False, "লগ চ্যানেল সেট নেই — লগ চ্যানেল থেকে একটা টেক্সট মেসেজ ফরোয়ার্ড করে /setlogchannel দিন"
@@ -1693,7 +1783,9 @@ async def send_log_post(data, selected_cats, movie_id):
             [types.InlineKeyboardButton(text="📝 Request Movie", url="https://t.me/requestmoviebox")]
         ]
         log_markup = types.InlineKeyboardMarkup(inline_keyboard=log_kb)
-        log_text = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 Quality: <b>{data['quality']}</b>\n📅 Year: <b>{data.get('year', 'N/A')}</b>\n📂 Categories: {', '.join(selected_cats)}\n\n👤 Uploaded by Admin"
+        quals = _post_quals(data)
+        q_label = "Episodes" if _is_series_quals(quals) else "Quality"
+        log_text = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 {q_label}: <b>{', '.join(quals)}</b>\n📅 Year: <b>{data.get('year', 'N/A')}</b>\n📂 Categories: {', '.join(selected_cats)}\n\n👤 Uploaded by Admin"
         # 🆗 পোস্টার ছাড়া আপলোড হলে ছবির বদলে টেক্সট পোস্ট যাবে —
         # (আগে পোস্টার না থাকলে send_photo ফেল করত আর চুপচাপ পোস্ট যেত না, অথচ বট "পোস্ট হয়েছে" বলত)
         if data.get("photo_id"):
@@ -1705,7 +1797,7 @@ async def send_log_post(data, selected_cats, movie_id):
         # 🛟 প্রাইমারি পোস্ট কোনো কারণে ব্যর্থ হলে বাটন ছাড়া প্লেইন টেক্সট পোস্ট অন্তত যেন যায়
         try:
             link_line = f"\n🔗 দেখুন: https://t.me/{BOT_USERNAME}?startapp={movie_id}\n" if movie_id else ""
-            plain = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 Quality: <b>{data['quality']}</b>\n📅 Year: <b>{data.get('year', 'N/A')}</b>\n📂 Categories: {', '.join(selected_cats)}\n{link_line}\n👤 Uploaded by Admin"
+            plain = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 {q_label}: <b>{', '.join(quals)}</b>\n📅 Year: <b>{data.get('year', 'N/A')}</b>\n📂 Categories: {', '.join(selected_cats)}\n{link_line}\n👤 Uploaded by Admin"
             await bot.send_message(LOG_CHANNEL_ID, plain, parse_mode="HTML")
             return True, f"পোস্ট বাটন ছাড়া গেছে (কারণ: {e})"
         except Exception as e2:
@@ -1719,7 +1811,14 @@ async def action_new_broadcast(c: types.CallbackQuery, state: FSMContext):
     selected_cats = data.get("categories", [])
     await state.clear()
     
-    movie_id = (await db.movies.insert_one({"title": data["title"], "quality": data["quality"], "photo_id": data["photo_id"], "file_id": data["file_id"], "file_type": data["file_type"], "year": data.get("year", "N/A"), "categories": selected_cats, "clicks": 0, "views": 0, "created_at": datetime.datetime.utcnow()})).inserted_id
+    # 🆕 মাল্টি-কোয়ালিটি: যতগুলো ফাইল যোগ করা হয়েছে সব একই টাইটেলে আলাদা ডক হিসেবে জমে —
+    # ওয়েব অ্যাপ টাইটেল-গ্রুপ করে ডাউনলোড পপ-আপে সব কোয়ালিটির বাটন একসাথে দেখায়
+    files = data.get("files") or [{"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": data.get("quality") or "HD"}]
+    movie_id = None
+    for f in files:
+        doc = {"title": data["title"], "quality": f.get("quality") or "HD", "photo_id": data["photo_id"], "file_id": f["file_id"], "file_type": f["file_type"], "year": data.get("year", "N/A"), "categories": selected_cats, "clicks": 0, "views": 0, "created_at": datetime.datetime.utcnow()}
+        mid = (await db.movies.insert_one(doc)).inserted_id
+        if movie_id is None: movie_id = mid
 
     # 🎯 এখন লগ পোস্টের আসল ফলাফল দেখানো হয় — ব্যর্থ হলে আর ভুয়া "পোস্ট হয়েছে" বলা হবে না
     ok, err = await send_log_post(data, selected_cats, str(movie_id))
@@ -1727,7 +1826,7 @@ async def action_new_broadcast(c: types.CallbackQuery, state: FSMContext):
         log_line = "📝 লগ চ্যানেলে পোস্ট হয়েছে।" + (f"\n⚠️ ছোট সমস্যা: {err}" if err else "")
     else:
         log_line = f"⚠️ <b>লগ পোস্ট ব্যর্থ হয়েছে!</b>\nকারণ: <code>{err}</code>\n🔧 চেক করুন: বট কি লগ চ্যানেলে অ্যাডমিন আছে? /testlog দিয়ে টেস্ট করুন।"
-    await c.message.edit_text(f"🎉 <b>{data['title']} [{data['quality']}]</b> সফলভাবে যুক্ত হয়েছে!\n\n{log_line}\n⏳ <b>ব্রডকাস্ট কিউতে যোগ করা হয়েছে...</b>\nআপনি চাইলে আরও মুভি আপলোড করতে পারেন, বট একটি একটি করে ইউজারদের কাছে মেসেজ পাঠাবে।", parse_mode="HTML")
+    await c.message.edit_text(f"🎉 <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n{log_line}\n⏳ <b>ব্রডকাস্ট কিউতে যোগ করা হয়েছে...</b>\nআপনি চাইলে আরও মুভি আপলোড করতে পারেন, বট একটি একটি করে ইউজারদের কাছে মেসেজ পাঠাবে।", parse_mode="HTML")
 
     await broadcast_queue.put({"data": data, "selected_cats": selected_cats, "admin_id": c.from_user.id, "movie_id": str(movie_id)})
     await c.answer("🚀 ব্রডকাস্ট শুরু হচ্ছে...")
@@ -1740,7 +1839,14 @@ async def action_log_only(c: types.CallbackQuery, state: FSMContext):
     selected_cats = data.get("categories", [])
     await state.clear()
     
-    movie_id = (await db.movies.insert_one({"title": data["title"], "quality": data["quality"], "photo_id": data["photo_id"], "file_id": data["file_id"], "file_type": data["file_type"], "year": data.get("year", "N/A"), "categories": selected_cats, "clicks": 0, "views": 0, "created_at": datetime.datetime.utcnow()})).inserted_id
+    # 🆕 মাল্টি-কোয়ালিটি: যতগুলো ফাইল যোগ করা হয়েছে সব একই টাইটেলে আলাদা ডক হিসেবে জমে —
+    # ওয়েব অ্যাপ টাইটেল-গ্রুপ করে ডাউনলোড পপ-আপে সব কোয়ালিটির বাটন একসাথে দেখায়
+    files = data.get("files") or [{"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": data.get("quality") or "HD"}]
+    movie_id = None
+    for f in files:
+        doc = {"title": data["title"], "quality": f.get("quality") or "HD", "photo_id": data["photo_id"], "file_id": f["file_id"], "file_type": f["file_type"], "year": data.get("year", "N/A"), "categories": selected_cats, "clicks": 0, "views": 0, "created_at": datetime.datetime.utcnow()}
+        mid = (await db.movies.insert_one(doc)).inserted_id
+        if movie_id is None: movie_id = mid
 
     # 🎯 এখন লগ পোস্টের আসল ফলাফল দেখানো হয় — ব্যর্থ হলে আর ভুয়া "পোস্ট হয়েছে" বলা হবে না
     ok, err = await send_log_post(data, selected_cats, str(movie_id))
@@ -1748,7 +1854,7 @@ async def action_log_only(c: types.CallbackQuery, state: FSMContext):
         log_line = "📝 লগ চ্যানেলে পোস্ট হয়েছে।" + (f"\n⚠️ ছোট সমস্যা: {err}" if err else "")
     else:
         log_line = f"⚠️ <b>লগ পোস্ট ব্যর্থ হয়েছে!</b>\nকারণ: <code>{err}</code>\n🔧 চেক করুন: বট কি লগ চ্যানেলে অ্যাডমিন আছে? /testlog দিয়ে টেস্ট করুন।"
-    await c.message.edit_text(f"✅ <b>{data['title']} [{data['quality']}]</b> সফলভাবে যুক্ত হয়েছে!\n\n{log_line}\n❌ কোনো ব্রডকাস্ট পাঠানো হয়নি।", parse_mode="HTML")
+    await c.message.edit_text(f"✅ <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n{log_line}\n❌ কোনো ব্রডকাস্ট পাঠানো হয়নি।", parse_mode="HTML")
     await c.answer("📝 লগ পোস্ট হয়েছে!" if ok else "⚠️ লগ পোস্ট ব্যর্থ!")
 
 
@@ -1759,9 +1865,12 @@ async def action_add_file_only(c: types.CallbackQuery, state: FSMContext):
     selected_cats = data.get("categories", [])
     await state.clear()
     
-    await db.movies.insert_one({"title": data["title"], "quality": data["quality"], "photo_id": data["photo_id"], "file_id": data["file_id"], "file_type": data["file_type"], "year": data.get("year", "N/A"), "categories": selected_cats, "clicks": 0, "views": 0, "created_at": datetime.datetime.utcnow()})
+    # 🆕 মাল্টি-কোয়ালিটি: সব ফাইল একই টাইটেলে আলাদা ডক হিসেবে জমে (দেখুন action_new_broadcast)
+    files = data.get("files") or [{"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": data.get("quality") or "HD"}]
+    for f in files:
+        await db.movies.insert_one({"title": data["title"], "quality": f.get("quality") or "HD", "photo_id": data["photo_id"], "file_id": f["file_id"], "file_type": f["file_type"], "year": data.get("year", "N/A"), "categories": selected_cats, "clicks": 0, "views": 0, "created_at": datetime.datetime.utcnow()})
     
-    await c.message.edit_text(f"✅ <b>{data['title']} [{data['quality']}]</b> সফলভাবে যুক্ত হয়েছে!\n\n❌ কোনো ব্রডকাস্ট বা লগ পোস্ট করা হয়নি। ফাইলটি শুধুমাত্র ওয়েব অ্যাপে যুক্ত হয়েছে।", parse_mode="HTML")
+    await c.message.edit_text(f"✅ <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n❌ কোনো ব্রডকাস্ট বা লগ পোস্ট করা হয়নি। ফাইলটি শুধুমাত্র ওয়েব অ্যাপে যুক্ত হয়েছে।", parse_mode="HTML")
     await c.answer("✅ ফাইল অ্যাড হয়েছে!")
 
 async def run_movie_broadcast(data, selected_cats, admin_id, movie_id=None):
@@ -1784,7 +1893,9 @@ async def run_movie_broadcast(data, selected_cats, admin_id, movie_id=None):
         
     ]
     bcast_markup = types.InlineKeyboardMarkup(inline_keyboard=bcast_kb)
-    bcast_text = f"🆕 <b>New Movie Alert!</b>\n\n🎬 <b>{data['title']}</b>\n📺 Quality: <b>{data['quality']}</b>\n📅 Year: <b>{data.get('year', 'N/A')}</b>\n\n👇 এখনই দেখুন!"
+    quals = _post_quals(data)
+    q_label = "Episodes" if _is_series_quals(quals) else "Quality"
+    bcast_text = f"🆕 <b>New Movie Alert!</b>\n\n🎬 <b>{data['title']}</b>\n📺 {q_label}: <b>{', '.join(quals)}</b>\n📅 Year: <b>{data.get('year', 'N/A')}</b>\n\n👇 এখনই দেখুন!"
     
     now = datetime.datetime.utcnow()
     # 📢 ব্রডকাস্ট মেসেজ অটো-ডিলিট (অ্যাডমিন /setbcastdel দিয়ে কন্ট্রোল করতে পারবে, 0 = অফ)
