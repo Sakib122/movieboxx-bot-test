@@ -35,6 +35,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.dispatcher.middlewares.base import BaseMiddleware
+from aiogram.types import ErrorEvent
 from aiogram.exceptions import TelegramRetryAfter, TelegramAPIError, TelegramForbiddenError
 
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -162,6 +164,44 @@ BANNER_320_ADULT_CONF = _banner_conf(BANNER_AD_JS_320_ADULT)
 
 bot = Bot(token=TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
+
+# ==========================================
+# 🛡️ স্ট্যাবিলিটি-লেয়ার ১: ডুপ্লিকেট-আপডেট গার্ড
+# নেটওয়ার্ক-ফ্ল্যাপ / বট-রিস্টার্টের সময় Telegram একই আপডেট দুইবার দিতে পারে —
+# ফলে "পোস্টার পাঠান" স্টাইলের প্রম্পট দুইবার চলে আসত (মালিকের রিপোর্ট ফিক্স)।
+# একই update_id দ্বিতীয়বার এলে চুপচাপ স্কিপ — একবারই প্রসেস হয়।
+# ==========================================
+class UpdateDedupMiddleware(BaseMiddleware):
+    _seen: set = set()
+    async def __call__(self, handler, event, data):
+        try:
+            uid = getattr(event, "update_id", None)
+            if uid is None:
+                return await handler(event, data)
+            if uid in UpdateDedupMiddleware._seen:
+                print(f"♻️ Duplicate update {uid} skipped (already processed)")
+                return
+            UpdateDedupMiddleware._seen.add(uid)
+            # মেমরি-গার্ড: সেট বড় হলে পুরনো আইডি ফেলে দিই
+            if len(UpdateDedupMiddleware._seen) > 10000:
+                UpdateDedupMiddleware._seen = set(list(UpdateDedupMiddleware._seen)[-3000:])
+        except Exception:
+            pass
+        return await handler(event, data)
+
+dp.update.outer_middleware(UpdateDedupMiddleware())
+
+# ==========================================
+# 🛡️ স্ট্যাবিলিটি-লেয়ার ২: গ্লোবাল এরর-হ্যান্ডলার
+# যেকোনো হ্যান্ডলারে এক্সেপশন হলে আগে বট পুরোপুরি চুপ হয়ে যেত —
+# ইউজার কিছুই পেত না, বাটনে অসীম স্পিনার ঘুরত ("বাটন কাজ করছে না")।
+# এখন এরর লগ হবে, বট তবুও পরের মেসেজে স্বাভাবিক চলবে।
+# ==========================================
+@dp.error()
+async def global_error_handler(event: ErrorEvent) -> bool:
+    print(f"⛔ Update {getattr(event.update, 'update_id', '?')} error → {type(event.exception).__name__}: {event.exception}")
+    return True
+
 app = FastAPI()
 security = HTTPBasic()
 
@@ -566,11 +606,11 @@ async def _start_flow(message: types.Message, state: FSMContext):
         await db.users.insert_one({"user_id": uid, "first_name": message.from_user.first_name, "joined_at": now, "refer_count": 0, "coins": 0, "last_checkin": now - datetime.timedelta(days=2), "vip_until": now - datetime.timedelta(days=1)})
     else:
         await db.users.update_one({"user_id": uid}, {"$set": {"first_name": message.from_user.first_name}})
-        # 🛑 মালিকের রিপোর্ট ফিক্স #2: পুরাতন ইউজারকে /start-এ আর কোনো ওয়েলকাম/স্টার্ট মেসেজ যাবে না —
-        # বারবার /start দিলেও বট চুপ থাকবে (ফাইল-ডেলিভারি উপরের ব্লকেই হয়ে গেছে)।
-        # ওয়েলকাম মেসেজ এখন শুধু একবারই যায় — একদম নতুন ইউজারের প্রথম /start-এ (নিচের রেজিস্ট্রেশন)।
-        # একবার রেজিস্টার হওয়ার পর থেকে ওই ইউজার আর কখনো ওয়েলকাম দেখবে না।
-        return
+        # 🛑 মালিকের নতুন রিপোর্ট ফিক্স: "/start কমান্ড কাজ করতেছে না" — আগের নিয়মে পুরাতন ইউজার
+        # /start দিলে বট একদম চুপ থাকত (return), ফলে ওয়েলকাম-মেনু/বাটন কখনোই আসত না।
+        # এখন পুরাতন ইউজারও /start দিলে নরমাল ওয়েলকাম-মেনু পাবে — /start সবসময় উত্তর দেয়।
+        # (ফাইল-অটো-ডেলিভারির সাইলেন্ট-মোড আগের ব্লকেই ধরা আছে — সেক্ষেত্রে ফাইলই উত্তর)
+        pass
 
     # 📡 মালিকের নতুন অটো-সেন্ড ফ্লো: ওয়েব অ্যাপে ১০ সেকেন্ডের অ্যাড শেষ হয়ে ইউজার ফিরতেই
     # "Sending File..." দেখিয়ে ফাইল /api/send দিয়ে ডেলিভারি হয়ে যায়, তারপর পে-লোডহীন রিডাইরেক্টে
@@ -1613,12 +1653,12 @@ async def fallback_more_quality(m: types.Message):
 # ==========================================
 # 7.5 Single Movie Upload
 # ==========================================
-@dp.message(F.content_type.in_({'video', 'document'}), lambda m: m.from_user.id in admin_cache)
+# 🛡️ StateFilter(None) আবশ্যক: এই হ্যান্ডলার শুধু ফ্রেশ-আপলোড শুরু করবে (কোনো প্রসেসে
+# না থাকা অবস্থায়)। আগে এখানে state-ফিল্টার ছিল না — ফলে অ্যাডমিন যেকোনো ধাপে/ব্রডকাস্টে
+# (এমনকি /cast-এর পোস্ট হিসেবে!) ভিডিও/ফাইল পাঠালে এই হ্যান্ডলারই আগে ধরে নিয়ে
+# "অন্য প্রসেসে আটকে আছেন" ওয়ার্নিং দিত → ব্রডকাস্টের পোস্ট "রেসপন্স না করা"র মূল কারণ ছিল এটাই।
+@dp.message(StateFilter(None), F.content_type.in_({'video', 'document'}), lambda m: m.from_user.id in admin_cache)
 async def receive_movie_file(m: types.Message, state: FSMContext):
-    current_state = await state.get_state()
-    if current_state is not None:
-        await m.answer("⚠️ আপনি অন্য একটি প্রসেসে আটকে আছেন! আগে /cancel করুন।", parse_mode="HTML")
-        return
     fid = m.video.file_id if m.video else m.document.file_id
     ftype = "video" if m.video else "document"
     await state.set_state(AdminStates.waiting_for_photo)
@@ -1674,6 +1714,18 @@ async def fallback_quality(m: types.Message):
     await m.answer("⚠️ দয়া করে <b>কোয়ালিটি (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
 
 # 🆕 মাল্টি-কোয়ালিটি লুপের বাটন — প্রথম কোয়ালিটির পরেও, নতুন কোয়ালিটির পরেও একই বাটন কাজ করে
+async def safe_edit(c: types.CallbackQuery, text: str, reply_markup=None, alert: str = "✅ হয়ে গেছে!"):
+    """🛡️ বুলেট-প্রুফ বাটন-এডিট: edit ব্যর্থ হলে (পুরনো মেসেজ/নেটওয়ার্ক-ঝামেলা) নতুন মেসেজ পাঠায় —
+    বাটন কখনো সাইলেন্ট-ফেইল করে না, স্পিনারও আর আটকে থাকে না ("বাটন কাজ করছে না" ফিক্স)"""
+    try:
+        await c.message.edit_text(text, reply_markup=reply_markup, parse_mode="HTML")
+    except Exception:
+        try:
+            await bot.send_message(c.from_user.id, text, reply_markup=reply_markup, parse_mode="HTML")
+        except Exception: pass
+    try: await c.answer(alert)
+    except Exception: pass
+
 @dp.callback_query(StateFilter(AdminStates.waiting_for_quality, AdminStates.waiting_for_more_quality), F.data == "more_quality")
 async def add_more_quality_cb(c: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
@@ -1682,8 +1734,7 @@ async def add_more_quality_cb(c: types.CallbackQuery, state: FSMContext):
     if files and not files[-1].get("quality"):
         return await c.answer("⚠️ আগে শেষ ফাইলটির কোয়ালিটি/এপিসোড লিখুন!", show_alert=True)
     await state.set_state(AdminStates.waiting_for_more_file)
-    await c.message.edit_text("✅ ঠিক আছে! এবার <b>পরবর্তী ফাইলটা শেয়ার</b> করুন (ভিডিও/ডকুমেন্ট)।", parse_mode="HTML")
-    await c.answer()
+    await safe_edit(c, "✅ ঠিক আছে! এবার <b>পরবর্তী ফাইলটা শেয়ার</b> করুন (ভিডিও/ডকুমেন্ট)।", alert="📥 নতুন ফাইল পাঠান")
 
 @dp.callback_query(StateFilter(AdminStates.waiting_for_quality, AdminStates.waiting_for_more_quality), F.data == "quality_done")
 async def quality_done_next_cb(c: types.CallbackQuery, state: FSMContext):
@@ -1693,8 +1744,7 @@ async def quality_done_next_cb(c: types.CallbackQuery, state: FSMContext):
         return await c.answer("⚠️ আগে শেষ ফাইলটির কোয়ালিটি/এপিসোড লিখুন!", show_alert=True)
     quals = [f.get("quality") or "?" for f in files]
     await state.set_state(AdminStates.waiting_for_year)
-    await c.message.edit_text(f"✅ মোট <b>{len(files)}টি</b> ফাইল যোগ হয়েছে: <b>{', '.join(quals)}</b>\n\nএবার <b>রিলিজ সাল</b> লিখুন।", parse_mode="HTML")
-    await c.answer()
+    await safe_edit(c, f"✅ মোট <b>{len(files)}টি</b> ফাইল যোগ হয়েছে: <b>{', '.join(quals)}</b>\n\nএবার <b>রিলিজ সাল</b> লিখুন।", alert="📅 সাল লিখুন")
 
 @dp.message(AdminStates.waiting_for_year, F.text)
 async def receive_movie_year(m: types.Message, state: FSMContext):
@@ -1714,8 +1764,11 @@ async def fallback_year(m: types.Message):
 
 @dp.callback_query(AdminStates.waiting_for_cats, F.data.startswith("selcat_"))
 async def process_category_selection(c: types.CallbackQuery, state: FSMContext):
-    index = int(c.data.split("_")[1])
-    cat = CATEGORIES[index]
+    try:
+        index = int(c.data.split("_")[1])
+        cat = CATEGORIES[index]
+    except Exception:
+        return await c.answer("⚠️ বাটনটি আর কাজ করছে না, আবার চেষ্টা করুন।", show_alert=True)
     data = await state.get_data()
     selected_cats = data.get("categories", [])
     if cat in selected_cats: selected_cats.remove(cat)
@@ -1728,7 +1781,10 @@ async def process_category_selection(c: types.CallbackQuery, state: FSMContext):
         builder.button(text=f"{prefix}{ct}", callback_data=f"selcat_{i}")
     builder.button(text="✅ Done", callback_data="cats_done")
     builder.adjust(3) # এখানে 2 থেকে 3 করা হয়েছে
-    await c.message.edit_reply_markup(reply_markup=builder.as_markup())
+    # 🛡️ এডিট ফেইল হলেও (পুরনো মেসেজ/নেটওয়ার্ক) বাটন সাইলেন্ট থাকবে না
+    try:
+        await c.message.edit_reply_markup(reply_markup=builder.as_markup())
+    except Exception: pass
     await c.answer()
 
 @dp.callback_query(AdminStates.waiting_for_cats, F.data == "cats_done")
@@ -1743,15 +1799,13 @@ async def finish_category_selection(c: types.CallbackQuery, state: FSMContext):
     builder.button(text="🚀 New Movie (Broadcast & Log)", callback_data="action_new_bcast")
     builder.button(text="➕ Add File Only (No Broadcast)", callback_data="action_add_file")
     builder.adjust(1)
-    await c.message.edit_text(
+    # 🛡️ বুলেট-প্রুফ এডিট — ব্যর্থ হলে নতুন মেসেজে বাটনগুলো যাবে, স্পিনার আটকাবে না
+    await safe_edit(c,
         "✅ সব তথ্য নেওয়া হয়েছে!\n\n👇 এখন আপনি কি করতে চান তা নিচের যেকোনো একটি বাটনে ক্লিক করে নির্বাচন করুন:\n\n"
         "📝 <b>Log Only</b> → লগ চ্যানেলে পোস্ট হবে, ব্রডকাস্ট হবে না\n"
         "🚀 <b>Broadcast & Log</b> → লগ + সব ইউজারকে নোটিফিকেশন\n"
         "➕ <b>Add File Only</b> → শুধু ওয়েব অ্যাপে যুক্ত হবে, লগ/ব্রডকাস্ট কিছুই হবে না",
-        reply_markup=builder.as_markup(),
-        parse_mode="HTML"
-    )
-    await c.answer()
+        reply_markup=builder.as_markup(), alert="🎯 এবার অ্যাকশন বাটন")
 
 
 # 📝 লগ চ্যানেলের জন্য পোস্ট বানানোর হেল্পার (Log Only এবং Broadcast & Log দুটোতেই ব্যবহার হয়)
@@ -1808,6 +1862,11 @@ async def send_log_post(data, selected_cats, movie_id):
 @dp.callback_query(F.data == "action_new_bcast")
 async def action_new_broadcast(c: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
+    # 🛡️ সেশন-গার্ড: বট-রিস্টার্ট/ক্যান্সেলের পর পুরনো অ্যাকশন-বাটনে চাপলে ডেটা খালি থাকে —
+    # আগে এখানে KeyError হয়ে বাটন চুপচাপ মরে যেত (স্পিনার ঘুরতেই থাকত)। এখন সুন্দর বার্তা যাবে।
+    if not data.get("title"):
+        await state.clear()
+        return await safe_edit(c, "⚠️ <b>এই আপলোড-সেশনটি আর নেই!</b> (বট রিস্টার্ট হয়েছে বা প্রসেস বাতিল হয়েছে)\n\n📥 নতুন করে আপলোড শুরু করতে শুধু ফাইলটা আবার পাঠান।", alert="⚠️ সেশন মেয়াদ শেষ")
     selected_cats = data.get("categories", [])
     await state.clear()
     
@@ -1826,16 +1885,21 @@ async def action_new_broadcast(c: types.CallbackQuery, state: FSMContext):
         log_line = "📝 লগ চ্যানেলে পোস্ট হয়েছে।" + (f"\n⚠️ ছোট সমস্যা: {err}" if err else "")
     else:
         log_line = f"⚠️ <b>লগ পোস্ট ব্যর্থ হয়েছে!</b>\nকারণ: <code>{err}</code>\n🔧 চেক করুন: বট কি লগ চ্যানেলে অ্যাডমিন আছে? /testlog দিয়ে টেস্ট করুন।"
-    await c.message.edit_text(f"🎉 <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n{log_line}\n⏳ <b>ব্রডকাস্ট কিউতে যোগ করা হয়েছে...</b>\nআপনি চাইলে আরও মুভি আপলোড করতে পারেন, বট একটি একটি করে ইউজারদের কাছে মেসেজ পাঠাবে।", parse_mode="HTML")
+    # 🛡️ safe_edit: পুরনো/ইন-অ্যাক্সেসিবল মেসেজেও ক্র্যাশ হয় না — নতুন মেসেজে কনফার্মেশন যায়
+    await safe_edit(c, f"🎉 <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n{log_line}\n⏳ <b>ব্রডকাস্ট কিউতে যোগ করা হয়েছে...</b>\nআপনি চাইলে আরও মুভি আপলোড করতে পারেন, বট একটি একটি করে ইউজারদের কাছে মেসেজ পাঠাবে।", alert="🚀 ব্রডকাস্ট শুরু হচ্ছে...")
 
     await broadcast_queue.put({"data": data, "selected_cats": selected_cats, "admin_id": c.from_user.id, "movie_id": str(movie_id)})
-    await c.answer("🚀 ব্রডকাস্ট শুরু হচ্ছে...")
+
 
 
 # 📝 শুধু লগ চ্যানেলে পোস্ট হবে (DB-তে মুভি যুক্ত হবে, কিন্তু কোনো ব্রডকাস্ট হবে না)
 @dp.callback_query(F.data == "action_log_only")
 async def action_log_only(c: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
+    # 🛡️ সেশন-গার্ড (উপরের action_new_broadcast-এর মতোই — পুরনো বাটনে KeyError/স্পিনার আর হবে না)
+    if not data.get("title"):
+        await state.clear()
+        return await safe_edit(c, "⚠️ <b>এই আপলোড-সেশনটি আর নেই!</b> (বট রিস্টার্ট হয়েছে বা প্রসেস বাতিল হয়েছে)\n\n📥 নতুন করে আপলোড শুরু করতে শুধু ফাইলটা আবার পাঠান।", alert="⚠️ সেশন মেয়াদ শেষ")
     selected_cats = data.get("categories", [])
     await state.clear()
     
@@ -1854,14 +1918,17 @@ async def action_log_only(c: types.CallbackQuery, state: FSMContext):
         log_line = "📝 লগ চ্যানেলে পোস্ট হয়েছে।" + (f"\n⚠️ ছোট সমস্যা: {err}" if err else "")
     else:
         log_line = f"⚠️ <b>লগ পোস্ট ব্যর্থ হয়েছে!</b>\nকারণ: <code>{err}</code>\n🔧 চেক করুন: বট কি লগ চ্যানেলে অ্যাডমিন আছে? /testlog দিয়ে টেস্ট করুন।"
-    await c.message.edit_text(f"✅ <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n{log_line}\n❌ কোনো ব্রডকাস্ট পাঠানো হয়নি।", parse_mode="HTML")
-    await c.answer("📝 লগ পোস্ট হয়েছে!" if ok else "⚠️ লগ পোস্ট ব্যর্থ!")
+    await safe_edit(c, f"✅ <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n{log_line}\n❌ কোনো ব্রডকাস্ট পাঠানো হয়নি।", alert="📝 লগ পোস্ট হয়েছে!" if ok else "⚠️ লগ পোস্ট ব্যর্থ!")
 
 
 # শুধু ফাইল অ্যাড করার ফাংশন (কোনো ব্রডকাস্ট বা লগ হবে না)
 @dp.callback_query(F.data == "action_add_file")
 async def action_add_file_only(c: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
+    # 🛡️ সেশন-গার্ড (পুরনো অ্যাকশন-বাটনে KeyError/স্পিনার আর হবে না)
+    if not data.get("title"):
+        await state.clear()
+        return await safe_edit(c, "⚠️ <b>এই আপলোড-সেশনটি আর নেই!</b> (বট রিস্টার্ট হয়েছে বা প্রসেস বাতিল হয়েছে)\n\n📥 নতুন করে আপলোড শুরু করতে শুধু ফাইলটা আবার পাঠান।", alert="⚠️ সেশন মেয়াদ শেষ")
     selected_cats = data.get("categories", [])
     await state.clear()
     
@@ -1870,8 +1937,7 @@ async def action_add_file_only(c: types.CallbackQuery, state: FSMContext):
     for f in files:
         await db.movies.insert_one({"title": data["title"], "quality": f.get("quality") or "HD", "photo_id": data["photo_id"], "file_id": f["file_id"], "file_type": f["file_type"], "year": data.get("year", "N/A"), "categories": selected_cats, "clicks": 0, "views": 0, "created_at": datetime.datetime.utcnow()})
     
-    await c.message.edit_text(f"✅ <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n❌ কোনো ব্রডকাস্ট বা লগ পোস্ট করা হয়নি। ফাইলটি শুধুমাত্র ওয়েব অ্যাপে যুক্ত হয়েছে।", parse_mode="HTML")
-    await c.answer("✅ ফাইল অ্যাড হয়েছে!")
+    await safe_edit(c, f"✅ <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n❌ কোনো ব্রডকাস্ট বা লগ পোস্ট করা হয়নি। ফাইলটি শুধুমাত্র ওয়েব অ্যাপে যুক্ত হয়েছে।", alert="✅ ফাইল অ্যাড হয়েছে!")
 
 async def run_movie_broadcast(data, selected_cats, admin_id, movie_id=None):
     bcast_success = 0
@@ -1982,17 +2048,21 @@ async def handle_trx_approval(c: types.CallbackQuery):
     payment = await db.payments.find_one({"_id": ObjectId(pay_id)})
     if not payment or payment["status"] != "pending": return await c.answer("⚠️ প্রসেস করা হয়েছে!", show_alert=True)
     user_id = payment["user_id"]; days = payment["days"]
-    if action == "approve":
-        now = datetime.datetime.utcnow(); user = await db.users.find_one({"user_id": user_id})
-        current_vip = user.get("vip_until", now) if user else now
-        if current_vip < now: current_vip = now
-        await db.users.update_one({"user_id": user_id}, {"$set": {"vip_until": current_vip + datetime.timedelta(days=days)}})
-        await db.payments.update_one({"_id": ObjectId(pay_id)}, {"$set": {"status": "approved"}})
-        await c.message.edit_text(c.message.text + "\n\n✅ <b>অ্যাপ্রুভ!</b>", parse_mode="HTML")
-    else:
-        await db.payments.update_one({"_id": ObjectId(pay_id)}, {"$set": {"status": "rejected"}})
-        await c.message.edit_text(c.message.text + "\n\n❌ <b>রিজেক্ট!</b>", parse_mode="HTML")
-
+    try:
+        _old_text = getattr(c.message, "text", None) or ""
+        if action == "approve":
+            now = datetime.datetime.utcnow(); user = await db.users.find_one({"user_id": user_id})
+            current_vip = user.get("vip_until", now) if user else now
+            if current_vip < now: current_vip = now
+            await db.users.update_one({"user_id": user_id}, {"$set": {"vip_until": current_vip + datetime.timedelta(days=days)}})
+            await db.payments.update_one({"_id": ObjectId(pay_id)}, {"$set": {"status": "approved"}})
+            await safe_edit(c, _old_text + "\n\n✅ <b>অ্যাপ্রুভ!</b>", alert="✅ অ্যাপ্রুভ হয়েছে")
+        else:
+            await db.payments.update_one({"_id": ObjectId(pay_id)}, {"$set": {"status": "rejected"}})
+            await safe_edit(c, _old_text + "\n\n❌ <b>রিজেক্ট!</b>", alert="❌ রিজেক্ট হয়েছে")
+    except Exception as _e:
+        try: await c.answer(f"⚠️ সমস্যা: {_e}", show_alert=True)
+        except Exception: pass
 # ==========================================
 # 8. Web Admin Panel API & UI
 # ==========================================
@@ -2477,6 +2547,53 @@ async def fallback_photoid(m: types.Message):
     await m.answer("⚠️ শুধুমাত্র <b>ছবি (Photo)</b> পাঠান, অথবা বাতিল করতে /cancel লিখুন।", parse_mode="HTML")
 
 # ==========================================
+# 🛡️ স্ট্যাবিলিটি-লেয়ার ৩: ফাইনাল ক্যাচ-অল হ্যান্ডলার
+# ⚠️ এই দুটি হ্যান্ডলার অবশ্যই সব-শেষে রাখতে হবে (নিচের সব হ্যান্ডলারের পরে) —
+#    আগে রাখলে ওপরের হ্যান্ডলারগুলো আর কাজ করবে না।
+#
+# ১) মেসেজ-ক্যাচ-অল: অ্যাডমিন কোনো প্রসেসের মাঝে অপ্রত্যাশিত কিছু (ফাইল/ছবি/স্টিকার)
+#    পাঠালে আগে বট পুরোপুরি চুপ হয়ে যেত → মালিক ভাবত "বট আটকে গেছে"।
+#    এখন বট নিজেই বলবে কোন ধাপে আটকে আছেন + কীভাবে বের হবেন।
+# ২) কলব্যাক-ক্যাচ-অল: পুরনো/মেয়াদোত্তীর্ণ বাটনে চাপলে আগে অসীম স্পিনার ঘুরত
+#    ("বাটন কাজ করছে না")। এখন বট সাথে সাথে উত্তর দেবে।
+# ==========================================
+@dp.message(lambda m: m.chat.type == "private" and m.from_user.id in admin_cache)
+async def admin_state_catchall(m: types.Message, state: FSMContext):
+    st = await state.get_state()
+    if st is None:
+        # কোনো প্রসেস চালু নেই — টেক্সট হলে admin_search_movies আগেই সামলে নিয়েছে,
+        # ভিডিও/ডকুমেন্ট হলে receive_movie_file শুরু করে দিয়েছে; এখানে আসে শুধু ছবি/স্টিকার ইত্যাদি
+        if m.photo or m.sticker or m.audio or m.video_note:
+            await m.answer("💡 নতুন মুভি আপলোড শুরু করতে <b>ভিডিও/ডকুমেন্ট ফাইল</b> পাঠান — প্রসেস নিজে থেকেই শুরু হয়ে যাবে।", parse_mode="HTML")
+        return
+    step = st.split(":")[-1].replace("waiting_for_", "").replace("_", " ")
+    hint = {
+        "photo": "এই ধাপে <b>পোস্টার ছবি</b> পাঠান (না দিতে চাইলে <b>/skip</b>)",
+        "title": "এই ধাপে <b>মুভি/সিরিজের নাম</b> লিখুন",
+        "quality": "এই ধাপে <b>কোয়ালিটি/এপিসোড</b> লিখুন",
+        "more file": "এই ধাপে <b>পরবর্তী ভিডিও/ডকুমেন্ট ফাইল</b> পাঠান",
+        "more quality": "এই ধাপে <b>কোয়ালিটি/এপিসোড</b> লিখুন",
+        "year": "এই ধাপে <b>রিলিজ সাল</b> লিখুন",
+        "cats": "<b>ক্যাটাগরি বাটনে ক্লিক</b> করুন",
+        "bcast": "ব্রডকাস্টের <b>মেসেজটি</b> পাঠান",
+        "reply": "যে ইউজারকে উত্তর দিবেন <b>সেই মেসেজটি</b> লিখুন",
+        "upc photo": "<b>আপকামিং-পোস্টার ছবি</b> পাঠান",
+        "upc title": "<b>আপকামিং মুভির নাম</b> লিখুন",
+        "upc date": "<b>রিলিজ ডেট</b> লিখুন",
+    }.get(step, "ওই ধাপের নির্দেশনা অনুযায়ী মেসেজ দিন")
+    await m.answer(
+        f"⚠️ আপনি এখন <b>{step}</b> ধাপে আছেন — {hint}।\n\n"
+        f"🔄 নতুন আপলোড শুরু করতে চাইলে আগে <b>/cancel</b> দিন, তারপর ফাইল পাঠান।\n"
+        f"❌ সব বাতিল করতে <b>/cancel</b> অথবা <b>/start</b> দিন।", parse_mode="HTML")
+
+@dp.callback_query()
+async def stale_callback_catchall(c: types.CallbackQuery):
+    # 🛡️ যেকোনো পুরনো/অবৈধ বাটনেও উত্তর যাবে — স্পিনার আর অসীম ঘুরবে না
+    try:
+        await c.answer("⚠️ এই বাটনটি এখন আর কাজ করছে না (প্রসেস বদলে গেছে বা বট রিস্টার্ট হয়েছে)। নতুন করে শুরু করতে /start দিন।", show_alert=True)
+    except Exception: pass
+
+# ==========================================
 # 9. Main Web App UI
 # ==========================================
 @app.get("/", response_class=HTMLResponse)
@@ -2623,7 +2740,7 @@ async def web_ui(request: Request):
             .act-save { background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.5); color: #fbbf24; }
             .act-save.saved { background: linear-gradient(45deg,#f59e0b,#b45309); color: #fff; border-color: #f59e0b; }
             .act-share { background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.5); color: #38bdf8; }
-            /* 🗳️ রেটিং পোল — রেফারেন্স ডিজাইন হুবহু: প্রোগ্রেস হেডার + অপশন কার্ড (Must Watch/Good/Average/Worst) */
+            /* 🗳️ রেটিং পোল — রেফারেন্স ডিজাইন হুবহু: প্রোগ্রেস হেডার + অপশন কার্ড (Must Watch/Good/Average) */
             .poll-wrap { margin: 16px 0 30px; }
             .poll-header { background: #232b3b; border: 1px solid #2f3a4f; border-radius: 16px; padding: 14px 16px; margin-bottom: 12px; }
             body.oled-mode .poll-header { background: #0a0a0a; border-color: #1a1a1a; }
@@ -2638,17 +2755,14 @@ async def web_ui(request: Request):
             .poll-opt.must { background: rgba(34,197,94,.14); border-color: rgba(34,197,94,.28); }
             .poll-opt.good { background: rgba(56,189,248,.13); border-color: rgba(56,189,248,.26); }
             .poll-opt.avg { background: rgba(245,158,11,.13); border-color: rgba(245,158,11,.26); }
-            .poll-opt.worst { background: rgba(239,68,68,.13); border-color: rgba(239,68,68,.26); }
             .poll-check { width: 26px; height: 26px; min-width: 26px; border-radius: 9px; border: 3px solid; display: flex; align-items: center; justify-content: center; font-size: 13px; color: transparent; transition: background .25s ease, color .25s ease, transform .25s cubic-bezier(.34,1.56,.64,1); }
             .poll-opt.must .poll-check { border-color: #22c55e; }
             .poll-opt.good .poll-check { border-color: #38bdf8; }
             .poll-opt.avg .poll-check { border-color: #f59e0b; }
-            .poll-opt.worst .poll-check { border-color: #ef4444; }
             .poll-emoji { width: 46px; height: 46px; min-width: 46px; border-radius: 13px; display: flex; align-items: center; justify-content: center; font-size: 24px; }
             .poll-opt.must .poll-emoji { background: rgba(34,197,94,.28); }
             .poll-opt.good .poll-emoji { background: rgba(56,189,248,.26); }
             .poll-opt.avg .poll-emoji { background: rgba(245,158,11,.26); }
-            .poll-opt.worst .poll-emoji { background: rgba(239,68,68,.26); }
             .poll-txt { flex: 1; min-width: 0; }
             .poll-title { font-weight: 800; font-size: 16px; color: #fff; }
             .poll-sub { font-size: 12.5px; color: #cbd5e1; margin-top: 1px; }
@@ -2656,18 +2770,15 @@ async def web_ui(request: Request):
             .poll-opt.must .poll-count { background: #16a34a; }
             .poll-opt.good .poll-count { background: #0284c7; }
             .poll-opt.avg .poll-count { background: #d97706; }
-            .poll-opt.worst .poll-count { background: #dc2626; }
             /* ✅ ভোট দেওয়া অবস্থা — চেক ভরা + কার্ড গ্লো (ভোট উঠানো যায় না, শুধু বদলানো যায়) */
             .poll-opt.voted { box-shadow: 0 6px 18px rgba(0,0,0,.3); }
             .poll-opt.must.voted { border-color: #22c55e; }
             .poll-opt.good.voted { border-color: #38bdf8; }
             .poll-opt.avg.voted { border-color: #f59e0b; }
-            .poll-opt.worst.voted { border-color: #ef4444; }
             .poll-opt.voted .poll-check { color: #fff; }
             .poll-opt.must.voted .poll-check { background: #22c55e; }
             .poll-opt.good.voted .poll-check { background: #38bdf8; }
             .poll-opt.avg.voted .poll-check { background: #f59e0b; }
-            .poll-opt.worst.voted .poll-check { background: #ef4444; }
             /* 🎬 পোল অ্যানিমেশন — ইমোজি বাউন্স + ব্যাজ পপ */
             .poll-emoji.bounce { animation: emojiBounce .5s cubic-bezier(.34,1.56,.64,1); }
             @keyframes emojiBounce { 0% { transform: scale(1); } 35% { transform: scale(1.3) rotate(-6deg); } 70% { transform: scale(.95) rotate(4deg); } 100% { transform: scale(1); } }
@@ -5067,7 +5178,7 @@ async def web_share(d: MovieActionModel):
     doc = await db.movie_shares.find_one({"key": title})
     return {"ok": True, "shares": doc.get("count", 0) if doc else 0}
 
-# 🗳️ রেটিং পোল APIs — Must Watch / Good / Average / Worst (কমেন্ট সিস্টেম সম্পূর্ণ বাদ)
+# 🗳️ রেটিং পোল APIs — Must Watch / Good / Average (Worst অপশনটি পুরোপুরি বাদ — মালিকের নির্দেশে)
 # নিয়ম: এক ইউজার এক ভোট — ভোট বদলাতে পারবে (আগেরটা সরে নতুনটা বসে), কিন্তু উঠাতে পারবে না
 # (কোনো unvote/ডিলিট API-ই নেই)। সব কী মুভির টাইটেল দিয়ে — একই মুভির সব পার্ট একই পোল শেয়ার করে।
 VOTE_OPTIONS = {"must": "Must Watch", "good": "Good", "avg": "Average"}
@@ -5156,15 +5267,20 @@ async def start():
 
     # 🔄 পোলিং-সুপারভাইজার: নেটওয়ার্ক খারাপ/অন্য কোথাও টোকেন কনফ্লিক্ট হলেও বট নিজে থেকে
     # ১০ সেকেন্ড পর আবার polling চালু করে — তাই /start একদিনের জন্যও মরে থাকবে না
+    # 🛡️ drop_pending_updates শুধু প্রথম বুটে True — রিস্টার্টের পর পুরনো আপডেট-রিপ্লে হয়ে
+    # "প্রম্পট দুইবার আসা"/ডুপ্লিকেট মেসেজ বাগ আটকায়। ফ্ল্যাপ-রিট্রাইতে False — নাহলে
+    # নেটওয়ার্ক-ঝামেলার সময় ইউজারদের আসল মেসেজ হারিয়ে যেত।
     async def polling_supervisor():
+        _first_boot = True
         while True:
             try:
-                await bot.delete_webhook(drop_pending_updates=True)
+                await bot.delete_webhook(drop_pending_updates=_first_boot)
                 print("✅ Polling চালু — /start সহ সব কমান্ড এখন কাজ করবে।")
-                await dp.start_polling(bot)
+                await dp.start_polling(bot, drop_pending_updates=_first_boot)
                 break
             except Exception as e:
                 print(f"⚠️ Polling বন্ধ হয়েছিল ({e}) → ১০ সেকেন্ড পর আবার চালু হচ্ছে...")
+                _first_boot = False
                 await asyncio.sleep(10)
 
     await asyncio.gather(server.serve(), polling_supervisor())
