@@ -2285,6 +2285,13 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     <button class="btn btn-grad" onclick="saveGate()"><i class="fa-solid fa-floppy-disk"></i> সেটিংস সেভ করুন</button>
                     <span class="sub" style="font-size:12px; color:var(--mut);">বট কমান্ড /setadwait, /setwatchwait, /setadcount-এর সাথে সিঙ্ক করা — যেকোনো জায়গা থেকে বদলান</span>
                 </div>
+                <!-- 🎬 সিরিজ পেজিনেশন (নতুন ফিচার): ডাউনলোড পপ-আপে প্রতি পেজে কতগুলো এপিসোড — অ্যাডমিন সেট করবেন -->
+                <div class="row" style="margin-top:16px; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <label style="font-size:13px; font-weight:700;">🎬 সিরিজ পেজিনেশন — পপ-আপে প্রতি পেজে এপিসোড:</label>
+                    <input type="number" id="seriesPerPageInput" min="1" max="50" value="10" style="width:80px; padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.05); color:#fff; font-weight:700; text-align:center;">
+                    <button class="btn btn-grad" onclick="saveSeriesPerPage()" style="padding:8px 14px;"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
+                    <span class="sub" style="font-size:12px; color:var(--mut);">১–৫০ (ডিফল্ট ১০)। বট কমান্ড /setseriespage-এর সাথে সিঙ্ক করা। ইউজাররা চিপ/তীর দিয়ে পেজ সুইচ করবে, ⇅ Latest/Oldest দিয়ে ক্রম বদলাবে।</span>
+                </div>
                 <div class="note">🛡️ <b>সিস্টেমটা যেভাবে চলে (অ্যাপের মতো):</b> প্রতিটি ডাউনলোড ক্লিকে fresh গেট → সার্ভার র‍্যান্ডম লিংক দেয় → ইউজার অ্যাড পেজে থাকার সময় সার্ভারে জমা হয় (visibility + blur-বিকন, PC-তেও কাজ করে) → ফিরে এসে সার্ভার যাচাই করে → ভেরিফাইড গেট ছাড়া /api/send ফাইল দেয় না। গেটে কোনো টাইম-লিমিট নেই — যখন ভেরিফাই করবে তখনই। VIP ইউজার গেট-ফ্রি। আনলক ১৫ মিনিট valid — একবার ডেলিভারির পর গেট খরচ হয়ে যায় (রিপ্লে বন্ধ)।</div>
             </section>
 
@@ -2336,7 +2343,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 btn.classList.add('active');
                 if (name === 'overview') { fetchStats(); fetchFunnel(); }
                 if (name === 'ads') fetchConfig();
-                if (name === 'gate') fetchConfig();
+                if (name === 'gate') { fetchConfig(); loadSeriesPerPage(); }  // 🎬 সিরিজ পেজিনেশন সেটিং-ও লোড
             }
 
             /* ═══ 📊 STATS + FUNNEL ═══ */
@@ -2419,6 +2426,18 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     const d = await res.json(); if (d.ok) showToast('✅ গেট সেটিংস সেভ হয়েছে — এখনই সব ইউজারের জন্য চালু', true); else showToast('❌ ব্যর্থ', false);
                 } catch(e) { showToast('❌ এরর', false); } }
 
+            /* ═══ 🎬 সিরিজ পেজিনেশন (নতুন ফিচার) ═══ */
+            async function saveSeriesPerPage() {
+                const v = parseInt(document.getElementById('seriesPerPageInput').value);
+                if (!v || v < 1 || v > 50) { showToast('⚠️ ১–৫০ এর মধ্যে সংখ্যা দিন', false); return; }
+                try { const res = await fetch('/api/admin/series-per-page', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({value: v}) });
+                    const d = await res.json(); if (d.ok) showToast('✅ সেভ হয়েছে — এখন পপ-আপে প্রতি পেজে ' + d.value + 'টি এপিসোড', true); else showToast('❌ ব্যর্থ', false);
+                } catch(e) { showToast('❌ এরর', false); } }
+            async function loadSeriesPerPage() {
+                try { const res = await fetch('/api/settings/public'); const s = await res.json();
+                    document.getElementById('seriesPerPageInput').value = Math.max(1, s.series_per_page || 10);
+                } catch(e) {} }
+
             /* ═══ 🎬 MOVIES ═══ */
             let allMovies = [];
             async function fetchMovies() { try { const res = await fetch('/api/admin/movies'); allMovies = await res.json();
@@ -2470,7 +2489,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     else showToast('❌ ' + (r.detail || 'এরর'), false); } catch(e) { showToast('❌ এরর', false); } }
 
             /* ═══ BOOT ═══ */
-            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies();
+            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage();  // 🎬 সিরিজ পেজিনেশন সেটিং-ও বুটে লোড
             setInterval(fetchStats, 60000); setInterval(fetchFunnel, 120000);
         </script>
     </body></html>'''
@@ -2995,9 +3014,6 @@ async def web_ui(request: Request):
             .ep-tag-badge.tag-new { background: linear-gradient(135deg, #10b981, #059669); color: #fff; }
             .ep-tag-badge.tag-end { background: linear-gradient(135deg, #f59e0b, #d97706); color: #1e293b; }
             @keyframes badgePop { from { opacity: 0; transform: scale(.5); } to { opacity: 1; transform: scale(1); } }
-            .dl-pop-tag { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 10.5px; font-weight: 800; letter-spacing: .6px; margin-right: 8px; vertical-align: middle; }
-            .dl-pop-tag.tag-new { background: linear-gradient(135deg, #10b981, #059669); color: #fff; }
-            .dl-pop-tag.tag-end { background: linear-gradient(135deg, #f59e0b, #d97706); color: #1e293b; }
             @media (prefers-reduced-motion: reduce) { .dl-file-btn, .dl-file-btn i, .dl-file-btn::after, .ep-page-chip.active, .ep-tag-badge { animation: none !important; } }
 
             /* 🤖 সাকসেস মোডালের "বটে গিয়ে ফাইল নিন" বাটন — লেখা মাঝখানে, সবুজ গ্লো পালস */
@@ -3850,15 +3866,15 @@ async def web_ui(request: Request):
                         else { s = (p - 1) * perPage + 1; e = Math.min(p * perPage, total); range = s + '-' + e; }
                         chips += `<button class="ep-page-chip ${p === page ? 'active' : ''}" onclick="renderSeriesPage(${p})">${st.label ? st.label + ' ' : ''}${range}</button>`;
                     }
-                    const orderTxt = desc ? 'নতুন আগে' : 'পুরাতন আগে';
+                    const orderTxt = desc ? 'Latest' : 'Oldest';  // রেফারেন্সের মতো ইংরেজি লেখা (বাংলা নয় — মালিকের নির্দেশ)
                     const orderIcon = desc ? 'arrow-down-short-wide' : 'arrow-up-short-wide';
                     btnsHtml = `<div class="ep-pagination">
                             <button class="ep-nav-btn" ${page <= 1 ? 'disabled' : ''} onclick="renderSeriesPage(${page - 1})" aria-label="Previous page"><i class="fa-solid fa-chevron-left"></i></button>
                             <div class="ep-chip-row">${chips}</div>
                             <button class="ep-nav-btn" ${page >= totalPages ? 'disabled' : ''} onclick="renderSeriesPage(${page + 1})" aria-label="Next page"><i class="fa-solid fa-chevron-right"></i></button>
-                            <button class="ep-order-btn" onclick="toggleSeriesOrder()" title="এপিসোডের ক্রম বদলান"><i class="fa-solid ${orderIcon}"></i> ${orderTxt}</button>
+                            <button class="ep-order-btn" onclick="toggleSeriesOrder()" title="Toggle episode order"><i class="fa-solid ${orderIcon}"></i> ${orderTxt}</button>
                         </div>
-                        <div class="ep-page-indicator"><i class="fa-regular fa-file-lines"></i> পেজ ${page}/${totalPages} &nbsp;•&nbsp; <i class="fa-solid fa-clapperboard"></i> মোট ${total} টি ${st.label === 'Part' ? 'পার্ট' : 'এপিসোড'}</div>` + btnsHtml;
+                        <div class="ep-page-indicator"><i class="fa-regular fa-file-lines"></i> Page ${page}/${totalPages} &nbsp;•&nbsp; <i class="fa-solid fa-clapperboard"></i> ${total} ${st.label === 'Part' ? 'Parts' : 'Episodes'}</div>` + btnsHtml;
                 }
                 document.getElementById('fileButtonsContainer').innerHTML = btnsHtml;
                 // অ্যাক্টিভ চিপটা চিপ-রো-তে মাঝখানে এনে দেখানো (বড় সিরিজে সুবিধা)
@@ -3971,9 +3987,23 @@ async def web_ui(request: Request):
                 // ⬇ পপ-আপ মোডালের ভিতরে: টাইটেল + 320x50 ব্যানার + 300x250 স্কয়ার অ্যাড + স্পন্সর (১৮+ হলে সব অ্যাডাল্ট)
                 // 🧠 CPM: ব্যানারগুলো এখন openDownloadModal-এ (মোডাল খোলার মুহূর্তে) মাউন্ট হয় —
                 // ডিটেইলস খোলা-খোলা প্রতিবার লুকানো মোডালে ব্যানার লোড করা = মৃত ইম্প্রেশন, তাই না
-                // 🏷️ NEW/END ট্যাগ পিল — শুধু ডাউনলোড পপ-আপের হেডারে (পোস্টার কার্ডে নয় — মালিকের নির্দেশ)
-                let popTag = (m.tag === 'NEW') ? '<span class="dl-pop-tag tag-new">NEW</span>' : ((m.tag === 'END') ? '<span class="dl-pop-tag tag-end">END</span>' : '');
-                document.getElementById('dlModalTitle').innerHTML = popTag + (detailTitle(m) + ' — ' + quals.join(' • '));
+                // 📋 পপ-আপ হেডার (রেফারেন্স ফরম্যাট): "Title (Year) • EP 135-140 • EP 135 • EP 136 • ..."
+                // 🏷️ ট্যাগ এখানে দেখানো হয় না (মালিকের নির্দেশ: ক্রস দেওয়া) — ট্যাগ শুধু সর্বশেষ এপিসোডের বাটনেই থাকবে
+                let lab = detectSeriesLabel(filesArr);
+                let headTxt;
+                if (filesArr.length > 1 && lab) {
+                    headTxt = detailTitle(m);
+                    if (m.year && String(m.year) !== 'N/A') headTxt += ' (' + m.year + ')';
+                    let nums = filesArr.map(function(f) { const mm = String(f.quality || '').match(/[0-9]+/); return mm ? parseInt(mm[0]) : null; }).filter(function(n) { return n !== null; });
+                    if (nums.length) {
+                        let lo = Math.min.apply(null, nums), hi = Math.max.apply(null, nums);
+                        headTxt += ' • ' + lab + ' ' + (lo === hi ? lo : lo + '-' + hi);
+                    }
+                    headTxt += ' • ' + quals.join(' • ');
+                } else {
+                    headTxt = detailTitle(m) + ' — ' + quals.join(' • ');  // সিঙ্গেল/মাল্টি-কোয়ালিটি মুভি — আগের ফরম্যাটই
+                }
+                document.getElementById('dlModalTitle').innerText = headTxt;
                 document.getElementById('dlBannerNormal').style.display = isAdult ? 'none' : 'block';
                 document.getElementById('dlBannerAdult').style.display = isAdult ? 'block' : 'none';
                 document.getElementById('dlSponsorSlot').innerHTML = sponsorCardHTML(isAdult);
