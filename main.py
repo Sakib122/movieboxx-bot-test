@@ -13,6 +13,7 @@ import html  # 🏷️ গ্রুপ-সার্চে ইউজারের 
 import re
 import json
 import math
+import difflib  # 🔔 মুভি অ্যালার্ট ম্যাচিং — টাইটেল fuzzy-compare (stdlib, নতুন ফিচার)
 
 # ==========================================
 # 🛑 FIX FOR EVENT LOOP ERROR
@@ -280,6 +281,13 @@ async def init_db():
     # movies.views = আসল ভিউ কাউন্ট; movies.clicks = ডাউনলোড কাউন্ট (আগের মতোই, ধরা হয়নি)
     await db.movie_views.create_index([("uid", 1), ("movie_id", 1), ("day", 1)], unique=True)
     await db.movie_views.create_index("day")
+    # 🕒 দেখার হিস্ট্রি (নতুন ফিচার): ইউজারভিত্তিক সর্বশেষ দেখা মুভি — মিনি-অ্যাপের History ট্যাব + হোম-স্ট্রিপ
+    await db.view_history.create_index([("uid", 1), ("updated_at", -1)])
+    # 🔔 মুভি অ্যালার্ট (নতুন ফিচার): আসন্ন মুভিতে "Alert দিন" চাপলে জমে; মুভি আপলোড হতেই ম্যাচ করে নোটিফিকেশন যায়
+    await db.movie_alerts.create_index([("uid", 1), ("upc_id", 1)], unique=True)
+    await db.movie_alerts.create_index("title_norm")
+    # 📩 মুভি রিকোয়েস্ট (নতুন ফিচার): ইউজারের চাওয়া মুভি — অ্যাডমিন প্যানেলের "রিকোয়েস্ট" ট্যাবে দেখা যায়
+    await db.movie_requests.create_index([("status", 1), ("created_at", -1)])
     # 🛡️ সার্ভার-সাইড অ্যাড গেট (PC/DevTools বাইপাস বন্ধ): গেট যাচাই + ফানেল স্ট্যাটের ইনডেক্স
     # 🛡️ ক্র্যাশ-প্রুফ: পুরনো ডাটাবেজে ইনডেক্স কনফ্লিক্ট হলেও বট বন্ধ হবে না — /start সবসময় বেঁচে থাকবে
     try:
@@ -1881,6 +1889,10 @@ async def action_new_broadcast(c: types.CallbackQuery, state: FSMContext):
         mid = (await db.movies.insert_one(doc)).inserted_id
         if movie_id is None: movie_id = mid
 
+    # 🔔 মুভি অ্যালার্ট (নতুন): আপলোড শেষ হতেই যাদের "Alert" অন ছিল তাদের বটে অটো-নোটিফিকেশন চলে যায় (একবারই)
+    try: await notify_alert_users(data["title"], str(movie_id) if movie_id else None)
+    except Exception as _ae: print(f"alert hook error: {_ae}")
+
     # 🎯 এখন লগ পোস্টের আসল ফলাফল দেখানো হয় — ব্যর্থ হলে আর ভুয়া "পোস্ট হয়েছে" বলা হবে না
     ok, err = await send_log_post(data, selected_cats, str(movie_id))
     if ok:
@@ -1914,6 +1926,10 @@ async def action_log_only(c: types.CallbackQuery, state: FSMContext):
         mid = (await db.movies.insert_one(doc)).inserted_id
         if movie_id is None: movie_id = mid
 
+    # 🔔 মুভি অ্যালার্ট (নতুন): আপলোড শেষ হতেই যাদের "Alert" অন ছিল তাদের বটে অটো-নোটিফিকেশন চলে যায় (একবারই)
+    try: await notify_alert_users(data["title"], str(movie_id) if movie_id else None)
+    except Exception as _ae: print(f"alert hook error: {_ae}")
+
     # 🎯 এখন লগ পোস্টের আসল ফলাফল দেখানো হয় — ব্যর্থ হলে আর ভুয়া "পোস্ট হয়েছে" বলা হবে না
     ok, err = await send_log_post(data, selected_cats, str(movie_id))
     if ok:
@@ -1938,6 +1954,10 @@ async def action_add_file_only(c: types.CallbackQuery, state: FSMContext):
     files = data.get("files") or [{"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": data.get("quality") or "HD"}]
     for f in files:
         await db.movies.insert_one({"title": data["title"], "quality": f.get("quality") or "HD", "photo_id": data["photo_id"], "file_id": f["file_id"], "file_type": f["file_type"], "year": data.get("year", "N/A"), "categories": selected_cats, "clicks": 0, "views": 0, "created_at": datetime.datetime.utcnow()})
+
+    # 🔔 মুভি অ্যালার্ট (নতুন): শুধু ফাইল-অ্যাডেও মুভি অ্যাপে চলে আসে — তাই অ্যালার্ট ম্যাচ হলে নোটিফিকেশন যাবে
+    try: await notify_alert_users(data["title"], None)
+    except Exception as _ae: print(f"alert hook error: {_ae}")
     
     await safe_edit(c, f"✅ <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n❌ কোনো ব্রডকাস্ট বা লগ পোস্ট করা হয়নি। ফাইলটি শুধুমাত্র ওয়েব অ্যাপে যুক্ত হয়েছে।", alert="✅ ফাইল অ্যাড হয়েছে!")
 
@@ -2184,6 +2204,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 <button class="tab-btn" data-tab="ads" onclick="showTab('ads', this)"><i class="fa-solid fa-bullhorn"></i> অ্যাডস ম্যানেজার</button>
                 <button class="tab-btn" data-tab="gate" onclick="showTab('gate', this)"><i class="fa-solid fa-shield-halved"></i> গেট সেটিংস</button>
                 <button class="tab-btn" data-tab="movies" onclick="showTab('movies', this)"><i class="fa-solid fa-film"></i> মুভি</button>
+                <button class="tab-btn" data-tab="requests" onclick="showTab('requests', this)"><i class="fa-solid fa-envelope-open-text"></i> রিকোয়েস্ট</button>
             </div>
         </div>
         <main>
@@ -2307,6 +2328,17 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     <tbody id="movieTableBody"><tr><td colspan="6" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
                 </div>
             </section>
+
+            <!-- ═══════════════ 📩 REQUESTS (নতুন) ═══════════════ -->
+            <section id="sec-requests" class="sec">
+                <h2 class="sec-title"><i class="fa-solid fa-envelope-open-text"></i> মুভি রিকোয়েস্ট</h2>
+                <div style="padding:12px 15px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <span style="font-size:12.5px; color:var(--mut);">ইউজাররা মিনি-অ্যাপের <b style="color:var(--acc)">📩 Request</b> বাটন থেকে যা চেয়েছে সব এখানে জমা হয় — নতুন রিকোয়েস্টে বটে মেসেজও যাবে।</span>
+                    <button class="btn btn-grad" onclick="loadRequests()"><i class="fa-solid fa-rotate"></i> রিফ্রেশ</button>
+                </div>
+                <div class="tbl-wrap"><table><thead><tr><th>মুভি</th><th>রিকোয়েস্টার</th><th>সময়</th><th>স্ট্যাটাস</th><th>অ্যাকশন</th></tr></thead>
+                <tbody id="reqTableBody"><tr><td colspan="5" class="empty">লোড হচ্ছে...</td></tr></tbody></table></div>
+            </section>
         </main>
 
         <!-- Edit Modal -->
@@ -2344,6 +2376,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 if (name === 'overview') { fetchStats(); fetchFunnel(); }
                 if (name === 'ads') fetchConfig();
                 if (name === 'gate') { fetchConfig(); loadSeriesPerPage(); }  // 🎬 সিরিজ পেজিনেশন সেটিং-ও লোড
+                if (name === 'requests') loadRequests();  // 📩 রিকোয়েস্ট ট্যাব খুললেই লোড (নতুন)
             }
 
             /* ═══ 📊 STATS + FUNNEL ═══ */
@@ -2488,6 +2521,25 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     if (r.ok) { showToast('✅ মুভি আপডেট হয়েছে', true); document.getElementById('editModal').style.display = 'none'; fetchMovies(); }
                     else showToast('❌ ' + (r.detail || 'এরর'), false); } catch(e) { showToast('❌ এরর', false); } }
 
+            /* ═══ 📩 মুভি রিকোয়েস্ট ম্যানেজার (নতুন) ═══ */
+            let allRequests = [];
+            async function loadRequests() { try { const res = await fetch('/api/admin/requests'); allRequests = await res.json(); renderRequests(); } catch(e) { showToast('❌ রিকোয়েস্ট লোড ব্যর্থ', false); } }
+            function renderRequests() { const tb = document.getElementById('reqTableBody'); if (!allRequests.length) { tb.innerHTML = '<tr><td colspan="5" class="empty">এখনো কোনো রিকোয়েস্ট নেই</td></tr>'; return; }
+                tb.innerHTML = allRequests.map(r => '<tr id="req-' + r._id + '">' +
+                    '<td><strong>' + (r.title || '') + '</strong></td>' +
+                    '<td>' + (r.name || 'User') + ' ' + (r.username || '') + '<br><small style="color:var(--mut)">ID: ' + r.uid + '</small></td>' +
+                    '<td><small style="color:var(--mut)">' + new Date(r.created_at).toLocaleDateString() + '</small></td>' +
+                    '<td>' + (r.status === 'done' ? '<span class="badge b-green">✅ Done</span>' : '<span class="badge b-blue">⏳ Pending</span>') + '</td>' +
+                    '<td><button class="btn btn-ghost btn-mini" onclick="reqToggle(\'' + r._id + '\')" style="margin-right:6px;">' + (r.status === 'done' ? '⏳ আবার খুলুন' : '✅ Done') + '</button>' +
+                    '<button class="btn btn-ghost btn-mini" onclick="reqEdit(\'' + r._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-pen"></i></button>' +
+                    '<button class="btn btn-del btn-mini" onclick="reqDelete(\'' + r._id + '\')"><i class="fa-solid fa-trash"></i></button></td></tr>').join(''); }
+            async function reqToggle(id) { const r = allRequests.find(x => x._id === id); if (!r) return; const ns = r.status === 'done' ? 'pending' : 'done';
+                try { const res = await fetch('/api/admin/request/update', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id: id, status: ns }) }); const d = await res.json(); if (d.ok) { r.status = ns; renderRequests(); showToast('✅ আপডেট হয়েছে', true); } } catch(e) {} }
+            async function reqEdit(id) { const r = allRequests.find(x => x._id === id); if (!r) return; const nt = prompt('✏️ রিকোয়েস্ট টাইটেল বদলান:', r.title || ''); if (nt === null || !nt.trim()) return;
+                try { const res = await fetch('/api/admin/request/update', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id: id, title: nt.trim() }) }); const d = await res.json(); if (d.ok) { r.title = nt.trim(); renderRequests(); showToast('✅ টাইটেল বদলানো হয়েছে', true); } } catch(e) {} }
+            async function reqDelete(id) { if (!confirm('এই রিকোয়েস্ট মুছবেন?')) return;
+                try { const res = await fetch('/api/admin/request/' + id, { method: 'DELETE' }); const d = await res.json(); if (d.ok) { allRequests = allRequests.filter(x => x._id !== id); renderRequests(); showToast('🗑️ মুছে ফেলা হয়েছে', true); } } catch(e) {} }
+
             /* ═══ BOOT ═══ */
             fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage();  // 🎬 সিরিজ পেজিনেশন সেটিং-ও বুটে লোড
             setInterval(fetchStats, 60000); setInterval(fetchFunnel, 120000);
@@ -2518,10 +2570,16 @@ async def admin_stats(auth: bool = Depends(verify_admin)):
 async def get_trending_movies():
     try:
         now = datetime.datetime.utcnow()
-        # গত ৩০ দিনের মধ্যে যেগুলো বেশি দেখা হয়েছে (Top 10) — 🔞 অ্যাডাল্ট বাদ (নরমাল স্লাইডারে অ্যাডাল্ট ঢুকবে না)
-        thirty_days_ago = now - datetime.timedelta(days=30)
-        movies = await db.movies.find({"created_at": {"$gte": thirty_days_ago}, "$nor": ADULT_MATCH_OR}).sort("clicks", -1).limit(10).to_list(10)
-        
+        # 🔥 ২৪ ঘণ্টার টপ ট্রেন্ডিং (নতুন): গত ২৪ ঘণ্টায় সবচেয়ে বেশি দেখা মুভি (Top 10) — 🔞 অ্যাডাল্ট বাদ।
+        # ২৪ ঘণ্টায় যথেষ্ট মুভি না জমলে ধাপে ধাপে ৩ দিন → ৭ দিন → ৩০ দিন পর্যন্ত উইন্ডো বাড়ানো হয় —
+        # তাই ট্রেন্ডিং/স্পটলাইট স্লাইডার কখনো খালি দেখাবে না (নতুন বটেও সাথে সাথেই কাজ করবে)।
+        movies = []
+        for days in (1, 3, 7, 30):
+            since = now - datetime.timedelta(days=days)
+            movies = await db.movies.find({"created_at": {"$gte": since}, "$nor": ADULT_MATCH_OR}).sort("views", -1).limit(10).to_list(10)
+            if len(movies) >= 5:
+                break
+
         for m in movies:
             m["_id"] = str(m["_id"])
         return movies
@@ -3244,11 +3302,123 @@ async def web_ui(request: Request):
             padding: 4px 8px; border-radius: 6px; white-space: nowrap;
          }
 
+            /* ═══════════════════════════════════════════════════════════
+               🎨 THEME v2 — নেভি-ব্লু × কালো রিডিজাইন (সায়ান-ভায়োলেট অ্যাকসেন্ট)
+               আগের লাল/কমলা লুকের বদলে সম্পূর্ণ নতুন আকর্ষণীয় ডার্ক থিম।
+               সব আগের স্টাইল অক্ষত — শুধু রঙ আর নতুন কম্পোনেন্ট।
+               ═══════════════════════════════════════════════════════════ */
+            body { background: linear-gradient(180deg, #0a1128 0%, #060b1a 55%, #04070f 100%) !important; }
+            body.oled-mode { background: #000 !important; }
+            #welcomeScreen { background: radial-gradient(circle at 50% 25%, #101a3a 0%, #060b1a 60%, #030510 100%) !important; }
+            .ws-brand { background: linear-gradient(45deg, #22d3ee, #818cf8, #c084fc) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
+            header { background: rgba(6, 11, 26, 0.96) !important; border-bottom: 1px solid #16244d !important; }
+            body.oled-mode header { background: rgba(0, 0, 0, 0.96) !important; border-color: #161616 !important; }
+            .logo { background: linear-gradient(45deg, #22d3ee, #a855f7) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
+            .hdr-request-btn { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); background: linear-gradient(135deg, #22d3ee, #6366f1); color: #fff; border: none; padding: 8px 15px; border-radius: 999px; font-weight: 800; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 4px 14px rgba(34, 211, 238, 0.3); font-family: 'Inter', sans-serif; }
+            .hdr-request-btn:active { transform: translateY(-50%) scale(0.94); }
+            .cat-chip { background: #0d1730 !important; border: 1px solid #1c3157 !important; color: #93b0e8 !important; }
+            .cat-chip.active { background: linear-gradient(45deg, #22d3ee, #7c3aed) !important; border-color: #4f46e5 !important; box-shadow: 0 0 14px rgba(79, 70, 229, 0.45) !important; color: #fff !important; }
+            .movie-card { background: #0a1128 !important; }
+            body.oled-mode .movie-card { background: #050505 !important; }
+            .movie-card::before { background: linear-gradient(135deg, #155e75, #1d4ed8, #7c3aed) !important; }
+            .movie-info { background: rgba(10, 18, 40, 0.72) !important; }
+            .movie-cat-tag { background: rgba(99, 102, 241, 0.85) !important; }
+            .nav-item.active { color: #22d3ee !important; }
+            .bottom-nav { background: rgba(6, 11, 26, 0.96) !important; border-top: 1px solid #16244d !important; }
+            body.oled-mode .bottom-nav { background: rgba(0, 0, 0, 0.96) !important; border-color: #161616 !important; }
+            .modal-content { background: #0b1430 !important; border: 1px solid #1c3157; }
+            body.oled-mode .modal-content { background: #050505 !important; }
+            .search-input { background: #0d1730 !important; border-color: #1c3157 !important; }
+            body.oled-mode .search-input { background: #0a0a0a !important; }
+            .sending-open-btn { background: linear-gradient(45deg, #22d3ee, #7c3aed) !important; }
+
+            /* 🏷️ কার্ড ব্যাজ-সেট (ফ্রেন্ড-স্টাইল, নিজের রঙে): ভাষা ব্যাজ + কোয়ালিটি পিল + টাইম */
+            .lang-badge { position: absolute; top: 8px; left: 8px; background: linear-gradient(135deg, #0369a1, #4f46e5); color: #fff; font-size: 9.5px; font-weight: 800; padding: 4px 9px; border-radius: 6px; z-index: 7; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); letter-spacing: 0.3px; max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .quality-pills { position: absolute; bottom: 8px; right: 8px; background: linear-gradient(90deg, rgba(2, 6, 23, 0.9), rgba(30, 27, 75, 0.9)); border: 1px solid rgba(129, 140, 248, 0.5); color: #c7d2fe; font-size: 9.5px; font-weight: 800; padding: 4px 8px; border-radius: 6px; z-index: 7; display: flex; align-items: center; gap: 4px; max-width: 75%; white-space: nowrap; }
+            .movie-card .fav-btn { left: auto; right: 8px; top: 40px; }
+            .admin-view-badge { top: 40px; left: 8px; bottom: auto; right: auto; }
+            .time-ago { color: #7c8db5; font-size: 11px; font-weight: 600; }
+            .sec-head-flex { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+            .see-all-btn { background: rgba(34, 211, 238, 0.12); border: 1px solid rgba(34, 211, 238, 0.4); color: #22d3ee; font-size: 11px; font-weight: 800; padding: 4px 11px; border-radius: 999px; cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif; }
+            .see-all-btn:active { transform: scale(0.94); }
+            .clear-btn { background: rgba(244, 63, 94, 0.1); border-color: rgba(244, 63, 94, 0.4); color: #fb7185; }
+
+            /* ✨ স্পটলাইট স্লাইডার (সর্বোচ্চ ৫টা) — ক্রস-ফেড + ডট নেভিগেশন */
+            .spotlight-wrap { margin: 6px 12px 14px; background: linear-gradient(135deg, rgba(13, 23, 48, 0.9), rgba(8, 12, 28, 0.92)); border: 1px solid #16244d; border-radius: 20px; padding: 12px; }
+            body.oled-mode .spotlight-wrap { background: #050505; border-color: #161616; }
+            #spotlightSlider { position: relative; height: 205px; border-radius: 16px; overflow: hidden; background: #060b1a; }
+            .spot-card { position: absolute; inset: 0; opacity: 0; transition: opacity 0.7s ease, transform 0.7s ease; transform: scale(1.05); pointer-events: none; }
+            .spot-card.active { opacity: 1; transform: scale(1); pointer-events: auto; }
+            .spot-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+            .spot-shade { position: absolute; inset: 0; background: linear-gradient(to top, rgba(3, 6, 18, 0.95) 0%, rgba(3, 6, 18, 0.35) 45%, transparent 78%); }
+            .spot-badge { position: absolute; top: 10px; left: 10px; background: linear-gradient(90deg, #22d3ee, #8b5cf6); color: #fff; font-size: 10px; font-weight: 900; padding: 5px 11px; border-radius: 999px; letter-spacing: 0.6px; box-shadow: 0 4px 14px rgba(139, 92, 246, 0.5); }
+            .spot-info { position: absolute; bottom: 12px; left: 12px; right: 12px; }
+            .spot-title { font-size: 16px; font-weight: 900; color: #fff; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8); }
+            .spot-meta { font-size: 11px; color: #9fb3dc; margin-top: 4px; font-weight: 700; display: flex; align-items: center; gap: 5px; }
+            .spot-watch { margin-top: 10px; background: #fff; color: #0a1128; border: none; padding: 9px 18px; border-radius: 999px; font-weight: 900; font-size: 13px; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); display: inline-flex; gap: 7px; align-items: center; font-family: 'Inter', sans-serif; }
+            .spot-watch:active { transform: scale(0.95); }
+            .spot-dots { display: flex; gap: 6px; justify-content: center; margin-top: 10px; }
+            .spot-dot { width: 7px; height: 7px; border-radius: 50%; background: #233457; cursor: pointer; transition: all 0.3s; }
+            .spot-dot.active { background: #22d3ee; width: 18px; border-radius: 99px; }
+
+            /* 📅 আসন্ন মুভি ব্যানার + ক্যাটালগ মোডাল */
+            .upc-banner { margin: 2px 12px 12px; display: none; align-items: center; justify-content: space-between; gap: 8px; background: linear-gradient(135deg, rgba(8, 47, 73, 0.5), rgba(13, 23, 48, 0.92)); border: 1px solid rgba(34, 211, 238, 0.35); border-radius: 14px; padding: 11px 12px; cursor: pointer; }
+            .upc-banner.show { display: flex; }
+            body.oled-mode .upc-banner { background: #050505; border-color: rgba(34, 211, 238, 0.3); }
+            .upc-banner-txt { font-size: 12.5px; font-weight: 700; color: #bae6fd; flex: 1; line-height: 1.4; }
+            .upc-alert-btn { background: linear-gradient(90deg, #22d3ee, #0284c7); color: #fff; border: none; font-weight: 900; font-size: 11.5px; padding: 8px 15px; border-radius: 999px; cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif; }
+            .upc-alert-btn:active { transform: scale(0.95); }
+            .upc-note { background: rgba(34, 211, 238, 0.08); border: 1px solid rgba(34, 211, 238, 0.3); color: #a5f3fc; font-size: 11.5px; padding: 9px 12px; border-radius: 10px; line-height: 1.5; margin-bottom: 12px; }
+            .upc-chips { display: flex; gap: 7px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 6px; }
+            .upc-chip { background: #0d1730; border: 1px solid #1c3157; color: #93b0e8; font-size: 11.5px; font-weight: 800; padding: 7px 15px; border-radius: 999px; cursor: pointer; white-space: nowrap; flex-shrink: 0; font-family: 'Inter', sans-serif; }
+            .upc-chip.active { background: linear-gradient(45deg, #22d3ee, #7c3aed); color: #fff; border-color: transparent; }
+            .upc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+            .upc-card { background: rgba(13, 23, 48, 0.9); border: 1px solid #16244d; border-radius: 14px; overflow: hidden; }
+            body.oled-mode .upc-card { background: #050505; border-color: #161616; }
+            .upc-card-img { position: relative; aspect-ratio: 2/3; background: #060b1a; }
+            .upc-card-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+            .upc-lang { position: absolute; top: 6px; left: 6px; background: rgba(2, 6, 23, 0.85); border: 1px solid rgba(34, 211, 238, 0.4); color: #7dd3fc; font-size: 8.5px; font-weight: 800; padding: 3px 7px; border-radius: 6px; }
+            .upc-date { position: absolute; bottom: 6px; left: 6px; background: rgba(250, 204, 21, 0.95); color: #422006; font-size: 9px; font-weight: 900; padding: 3px 8px; border-radius: 6px; }
+            .upc-body { padding: 8px 9px 10px; }
+            .upc-title { font-size: 12px; font-weight: 800; color: #fff; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 31px; }
+            .upc-count { font-size: 10px; color: #fb7185; font-weight: 800; margin-top: 4px; }
+            .upc-alert { width: 100%; margin-top: 8px; background: linear-gradient(90deg, #22d3ee, #0284c7); border: none; color: #fff; font-weight: 900; font-size: 11px; padding: 9px; border-radius: 9px; cursor: pointer; font-family: 'Inter', sans-serif; }
+            .upc-alert.on { background: linear-gradient(90deg, #059669, #10b981); }
+
+            /* 🔎 লাইভ সার্চ সাজেশন ড্রপডাউন */
+            .suggest-box { display: none; margin: 0 15px 8px; background: #0b1430; border: 1px solid #1c3157; border-radius: 14px; overflow: hidden; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6); max-height: 340px; overflow-y: auto; }
+            body.oled-mode .suggest-box { background: #050505; border-color: #161616; }
+            .sug-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid #101c3c; }
+            .sug-item:last-child { border-bottom: none; }
+            .sug-item:active { background: #101a38; }
+            .sug-item img { width: 42px; height: 58px; object-fit: cover; border-radius: 8px; flex-shrink: 0; background: #060b1a; }
+            .sug-txt { flex: 1; min-width: 0; }
+            .sug-title { font-size: 12.5px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .sug-meta { font-size: 10.5px; color: #7c8db5; margin-top: 2px; font-weight: 600; }
+            .sug-play { color: #22d3ee; font-size: 12px; }
+
+            /* 🕒 হিস্ট্রি কার্ড (হোম-স্ট্রিপ + হিস্ট্রি ট্যাব) */
+            .hist-card { min-width: 250px; max-width: 250px; scroll-snap-align: start; background: rgba(10, 18, 40, 0.9); border: 1px solid #16244d; border-radius: 14px; overflow: hidden; position: relative; cursor: pointer; flex-shrink: 0; transition: opacity 0.3s, transform 0.3s; }
+            body.oled-mode .hist-card { background: #050505; border-color: #161616; }
+            .hist-card:active { transform: scale(0.97); }
+            .hist-badge { position: absolute; top: 8px; left: 8px; background: linear-gradient(90deg, #8b5cf6, #d946ef); color: #fff; font-size: 9px; font-weight: 900; padding: 4px 10px; border-radius: 999px; display: flex; gap: 4px; align-items: center; z-index: 6; }
+            .hist-card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+            .hist-body { padding: 8px 10px 10px; }
+            .hist-title { font-size: 12px; font-weight: 800; color: #fff; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+            .hist-meta { font-size: 10px; color: #7c8db5; margin-top: 4px; display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
+            .hist-watch { color: #22d3ee; font-weight: 800; }
+
+            /* 📩 রিকোয়েস্ট মোডাল */
+            .req-input { width: 100%; background: #0a1128; border: 1.5px solid #1c3157; color: #fff; padding: 13px 14px; border-radius: 12px; font-size: 14px; font-weight: 600; margin: 12px 0; font-family: 'Inter', sans-serif; outline: none; }
+            .req-input:focus { border-color: #22d3ee; box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.15); }
+            .req-send { width: 100%; background: linear-gradient(90deg, #22d3ee, #7c3aed); border: none; color: #fff; font-weight: 900; font-size: 14px; padding: 13px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif; }
+            .req-send:active { transform: scale(0.97); }
+
         </style>
     </head>
     <body>
         <div id="welcomeScreen"><div class="ws-brand">Movie Box</div><div class="ws-bn">মুভি বক্স জগতে স্বাগতম</div></div>
-        <header onclick="switchTab('home')"><div class="logo">Movie Box</div></header>
+        <header onclick="switchTab('home')"><div class="logo">Movie Box</div><button class="hdr-request-btn" onclick="event.stopPropagation(); openRequestModal()"><i class="fa-solid fa-envelope"></i> Request</button></header>
 
         <!-- 💰 স্টিকি টপ ব্যানার (ছোট 320x50): হোমে স্ক্রল করলেও সবসময় উপরে থাকবে — নরমাল ক্যাটাগরিতে নরমাল অ্যাড, অ্যাডাল্ট ক্যাটাগরিতে অ্যাডাল্ট অ্যাড -->
         <div id="topAdBar">
@@ -3259,7 +3429,8 @@ async def web_ui(request: Request):
         </div>
 
         <div id="tabHome" class="page-section active">
-            <div class="search-box"><input type="text" id="searchInput" class="search-input" placeholder="🔍 খুঁজুন..."></div>
+            <div class="search-box"><input type="text" id="searchInput" class="search-input" placeholder="🔎 ১-২ অক্ষর লিখে মুভি খুঁজুন..." oninput="debounceSuggest(this.value, 'suggestBoxHome')" onkeydown="if(event.key==='Enter'){ goSearchFromHome(); }"></div>
+            <div id="suggestBoxHome" class="suggest-box"></div>
             <div class="cat-row">
                 <div class="cat-chip active" onclick="filterCat('Home', this)">HOME</div>
                 <div class="cat-chip" onclick="filterCat('Bangla', this)">BANGLA</div>
@@ -3273,13 +3444,275 @@ async def web_ui(request: Request):
                 <div class="cat-chip" onclick="verify18(this)">ADULT CONTENT</div>
             </div>
             
-            <!-- ✅ TRENDING NOW SLIDER -->
+            <!-- 📅 আসন্ন মুভি ব্যানার (নতুন): ক্লিক করলে আসন্ন ক্যাটালগ মোডাল — Alert অন করলে মুভি আপলোড হতেই বটে নোটিফিকেশন -->
+            <div class="upc-banner" id="upcBanner" onclick="openUpcModal()">
+                <div class="upc-banner-txt">📅 <b id="upcBannerCount">আসন্ন নতুন মুভি</b> আসছে (বাংলা/হিন্দি/সাউথ/ইংরেজি) — এখনই Alert অন করে রাখুন!</div>
+                <button class="upc-alert-btn" onclick="event.stopPropagation(); openUpcModal()">🔔 Alert</button>
+            </div>
+
+            <!-- ✨ স্পটলাইট স্লাইডার (সর্বোচ্চ ৫টা) — ট্রেন্ডিং থেকে অটো নেওয়া, অটো-স্লাইড + ডট নেভিগেশন -->
+            <div class="spotlight-wrap" id="spotlightWrap" style="display:none;">
+                <div class="sec-head-flex" style="margin-bottom: 10px;">
+                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-star" style="color:#22d3ee;"></i> স্পটলাইট</div>
+                    <span style="font-size: 10px; font-weight: 700; color: #7c8db5;">স্বয়ংক্রিয় স্লাইড ▸</span>
+                </div>
+                <div id="spotlightSlider"><div style="width: 100%; text-align: center; color: #64748b; padding: 60px 0;">Loading...</div></div>
+                <div class="spot-dots" id="spotDots"></div>
+            </div>
+
+            <!-- ✅ TRENDING NOW SLIDER — ২৪ ঘণ্টার টপ ট্রেন্ডিং + "সব দেখুন" -->
             <div class="trending-section-wrapper">
-                <div class="section-header"><i class="fa-solid fa-fire"></i> Trending Now</div>
+                <div class="sec-head-flex">
+                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-fire"></i> 🔥 ২৪ ঘণ্টার টপ ট্রেন্ডিং</div>
+                    <button class="see-all-btn" onclick="showTrendAll()">সব দেখুন →</button>
+                </div>
                 <div class="trending-slider-container" id="trendingSlider">
                     <div style="width: 100%; text-align: center; color: #64748b; padding: 20px;">Loading...</div>
                 </div>
             </div>
+
+            <!-- 🆕 আজকের আপলোড (নতুন) — আজ যা যা আপলোড হয়েছে সব এই সেকশনে; "সব দেখুন" → ফুল লিস্ট -->
+            <div class="trending-section-wrapper" id="todaySectionWrap" style="display:none;">
+                <div class="sec-head-flex">
+                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-calendar-day" style="color:#22d3ee;"></i> 🆕 আজকের আপলোড</div>
+                    <button class="see-all-btn" onclick="showTodayAll()">সব দেখুন →</button>
+                </div>
+                <div class="trending-slider-container" id="todaySlider"></div>
+            </div>
+
+            <!-- 🕒 আপনার দেখার হিস্ট্রি (নতুন) — হোমেই সর্বশেষ দেখা মুভি + অ্যানিমেটেড ক্লিয়ার -->
+            <div class="trending-section-wrapper" id="historyStripWrap" style="display:none;">
+                <div class="sec-head-flex">
+                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-clock-rotate-left" style="color:#a855f7;"></i> আপনার দেখার হিস্ট্রি</div>
+                    <button class="see-all-btn clear-btn" onclick="clearHistory(this)">🧹 ক্লিয়ার</button>
+                </div>
+                <div class="trending-slider-container" id="historyStrip"></div>
+            </div>
+
+            <!-- 🌐 TMDB লাইভ আপকামিং (বাংলা/হিন্দি/সাউথ/হলিউড) — কাউন্টডাউনসহ ক্যারোসেল (মালিকের দেওয়া কোড) -->
+            <div id="tmdb-upcoming-root" style="font-family: 'Inter', system-ui, sans-serif; color: #fff; padding: 6px 4px 14px 4px; box-sizing: border-box; width: 100%; position: relative;">
+              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; padding: 0 4px;">
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 10px #22c55e;"></span>
+                  <span style="font-size: 13px; font-weight: 800; background: linear-gradient(90deg, #38bdf8, #a855f7); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">🔥 আপকামিং মুভি রিলিজ</span>
+                </div>
+                <span style="font-size: 10px; font-weight: 700; color: #38bdf8; background: rgba(56, 189, 248, 0.12); padding: 2px 8px; border-radius: 99px; border: 1px solid rgba(56, 189, 248, 0.3);">ক্লিক করে বিস্তারিত দেখুন</span>
+              </div>
+              <div id="tmdb-carousel" style="display: flex; gap: 11px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x mandatory; padding: 2px 2px 8px 2px;">
+                <div style="min-width: 132px; height: 195px; border-radius: 14px; background: rgba(255,255,255,0.06); animation: pulse 1.5s infinite;"></div>
+                <div style="min-width: 132px; height: 195px; border-radius: 14px; background: rgba(255,255,255,0.06); animation: pulse 1.5s infinite;"></div>
+                <div style="min-width: 132px; height: 195px; border-radius: 14px; background: rgba(255,255,255,0.06); animation: pulse 1.5s infinite;"></div>
+              </div>
+              <div id="tmdb-modal" style="display: none; margin-top: 10px; background: rgba(10, 17, 40, 0.98); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 20px; padding: 14px; box-shadow: 0 16px 40px rgba(0,0,0,0.85); box-sizing: border-box;">
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
+                  <div style="display: flex; gap: 10px;">
+                    <img id="modal-img" src="" style="width: 75px; height: 110px; border-radius: 12px; object-fit: cover; border: 1px solid rgba(255,255,255,0.15); flex-shrink: 0;" />
+                    <div>
+                      <span id="modal-lang" style="font-size: 9px; font-weight: 800; background: #0284c7; color: #fff; padding: 2px 6px; border-radius: 6px;"></span>
+                      <h4 id="modal-title" style="margin: 4px 0 2px 0; font-size: 14px; font-weight: 800; color: #fff; line-height: 1.25;"></h4>
+                      <p id="modal-date" style="margin: 0; font-size: 11px; font-weight: 700; color: #38bdf8;"></p>
+                      <p id="modal-countdown" style="margin: 4px 0 0 0; font-size: 11px; font-weight: 800; color: #f43f5e;"></p>
+                    </div>
+                  </div>
+                  <button onclick="window.closeUpcomingModal()" style="background: rgba(255,255,255,0.1); border: none; color: #fff; width: 26px; height: 26px; border-radius: 50%; font-size: 14px; font-weight: bold; cursor: pointer;">✕</button>
+                </div>
+                <div style="margin-top: 10px; background: rgba(244, 63, 94, 0.12); border: 1px solid rgba(244, 63, 94, 0.3); border-radius: 12px; padding: 8px 10px; font-size: 11px; color: #fecdd3; line-height: 1.4;">
+                  📢 <b>আপকামিং নোটিশ:</b> এটি একটি আপকামিং মুভি। থিয়েটার বা ওটিটি (OTT)-তে রিলিজ হওয়া মাত্রই আমাদের অ্যাপে ফুল HD কোয়ালিটিতে দেখতে পাবেন!
+                </div>
+                <div style="margin-top: 8px;">
+                  <p style="margin: 0 0 3px 0; font-size: 11px; font-weight: 700; color: #94a3b8;">কাহিনী সংক্ষেপ:</p>
+                  <p id="modal-overview" style="margin: 0; font-size: 11px; color: #cbd5e1; line-height: 1.45; max-height: 85px; overflow-y: auto;"></p>
+                </div>
+              </div>
+            </div>
+
+            <style>
+              #tmdb-carousel::-webkit-scrollbar { display: none; }
+              @keyframes tmdbPulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 0.8; } }
+              .tmdb-card {
+                min-width: 132px;
+                max-width: 132px;
+                scroll-snap-align: start;
+                border-radius: 16px;
+                overflow: hidden;
+                background: rgba(18, 24, 40, 0.95);
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                box-shadow: 0 8px 20px rgba(0,0,0,0.6);
+                flex-shrink: 0;
+                position: relative;
+                cursor: pointer;
+                transition: transform 0.15s ease, border-color 0.15s ease;
+              }
+              .tmdb-card:active { transform: scale(0.96); border-color: #38bdf8; }
+            </style>
+
+            <script>
+            (function() {
+              const TMDB_KEY = "7dc544d9253bccc3cfecc1c677f69819"; // 💡 নিজের TMDB API কী থাকলে এখানে বদলে দিন (themoviedb.org থেকে ফ্রি)
+              const LANG_MAP = {
+                bn: "🇧🇩 বাংলা",
+                hi: "🇮🇳 Hindi",
+                te: "🇮🇳 Telugu",
+                ta: "🇮🇳 Tamil",
+                ml: "🇮🇳 Malayalam",
+                kn: "🇮🇳 Kannada",
+                en: "🌐 Hollywood",
+                ko: "🇰🇷 Korean"
+              };
+
+              let ALL_LOADED_MOVIES = {};
+              let autoScrollTimer = null;
+              let isModalOpen = false;
+
+              function getDiffDays(relDateStr) {
+                const today = new Date();
+                today.setHours(0, 0, 0, 0);
+                const rel = new Date(relDateStr);
+                rel.setHours(0, 0, 0, 0);
+                return Math.ceil((rel - today) / (1000 * 60 * 60 * 24));
+              }
+
+              function getBadgeText(diff) {
+                if (diff <= 0) return "🔥 আজই রিলিজ!";
+                if (diff === 1) return "⚡ আগামীকাল রিলিজ";
+                if (diff === 2) return "⏰ ২ দিন বাকি";
+                if (diff === 3) return "⏰ ৩ দিন বাকি";
+                return "⏰ " + diff + " দিন বাকি";
+              }
+
+              function formatDisplayDate(dateStr) {
+                try {
+                  const d = new Date(dateStr);
+                  return d.toLocaleDateString("bn-BD", { day: "numeric", month: "short", year: "numeric" });
+                } catch {
+                  return dateStr;
+                }
+              }
+
+              window.openUpcomingDetails = function(id) {
+                const m = ALL_LOADED_MOVIES[id];
+                if (!m) return;
+                isModalOpen = true;
+
+                document.getElementById("modal-img").src = "https://image.tmdb.org/t/p/w342" + m.poster_path;
+                document.getElementById("modal-title").innerText = m.title;
+                document.getElementById("modal-lang").innerText = LANG_MAP[m.original_language] || m.original_language.toUpperCase();
+                document.getElementById("modal-date").innerText = "📅 রিলিজ: " + formatDisplayDate(m.release_date);
+                document.getElementById("modal-countdown").innerText = "⏳ কাউন্টডাউন: " + getBadgeText(m.diffDays);
+                document.getElementById("modal-overview").innerText = m.overview || "এই মুভির কাহিনী সংক্ষেপ এখনো প্রকাশ করা হয়নি। খুব শীঘ্রই আপডেট করা হবে!";
+
+                const modal = document.getElementById("tmdb-modal");
+                modal.style.display = "block";
+                modal.scrollIntoView({ behavior: "smooth", block: "nearest" });
+              };
+
+              window.closeUpcomingModal = function() {
+                isModalOpen = false;
+                document.getElementById("tmdb-modal").style.display = "none";
+              };
+
+              async function fetchUpcoming() {
+                const box = document.getElementById("tmdb-carousel");
+                const now = new Date();
+                const todayStr = now.toISOString().split("T")[0];
+                const futureLimit = new Date(now.getTime() + 18 * 86400000);
+                const futureStr = futureLimit.toISOString().split("T")[0];
+
+                try {
+                  const urlIndiaRegion = "https://api.themoviedb.org/3/discover/movie?api_key=" + TMDB_KEY + "&region=IN&primary_release_date.gte=" + todayStr + "&primary_release_date.lte=" + futureStr + "&sort_by=popularity.desc&page=1";
+                  const urlHindi = "https://api.themoviedb.org/3/discover/movie?api_key=" + TMDB_KEY + "&with_original_language=hi&primary_release_date.gte=" + todayStr + "&primary_release_date.lte=" + futureStr + "&sort_by=popularity.desc&page=1";
+                  const urlSouth = "https://api.themoviedb.org/3/discover/movie?api_key=" + TMDB_KEY + "&with_original_language=te|ta|ml|kn&primary_release_date.gte=" + todayStr + "&primary_release_date.lte=" + futureStr + "&sort_by=popularity.desc&page=1";
+                  const urlBangla = "https://api.themoviedb.org/3/discover/movie?api_key=" + TMDB_KEY + "&with_original_language=bn&sort_by=popularity.desc&page=1";
+                  const urlGlobal = "https://api.themoviedb.org/3/movie/upcoming?api_key=" + TMDB_KEY + "&page=1";
+
+                  const [rIn, rHi, rSouth, rBn, rGlob] = await Promise.all([
+                    fetch(urlIndiaRegion).then(r => r.json()).catch(() => ({ results: [] })),
+                    fetch(urlHindi).then(r => r.json()).catch(() => ({ results: [] })),
+                    fetch(urlSouth).then(r => r.json()).catch(() => ({ results: [] })),
+                    fetch(urlBangla).then(r => r.json()).catch(() => ({ results: [] })),
+                    fetch(urlGlobal).then(r => r.json()).catch(() => ({ results: [] }))
+                  ]);
+
+                  const regionalList = [
+                    ...(rBn.results || []),
+                    ...(rHi.results || []),
+                    ...(rSouth.results || []),
+                    ...(rIn.results || [])
+                  ];
+
+                  const globalList = rGlob.results || [];
+
+                  const combinedPool = [...regionalList, ...globalList];
+                  const seen = new Set();
+                  const unique = [];
+
+                  for (const m of combinedPool) {
+                    if (!seen.has(m.id) && m.poster_path && m.release_date && m.release_date >= todayStr) {
+                      seen.add(m.id);
+                      m.diffDays = getDiffDays(m.release_date);
+                      ALL_LOADED_MOVIES[m.id] = m;
+                      unique.push(m);
+                    }
+                  }
+
+                  unique.sort((a, b) => {
+                    const isRegA = ["bn", "hi", "te", "ta", "ml", "kn"].includes(a.original_language);
+                    const isRegB = ["bn", "hi", "te", "ta", "ml", "kn"].includes(b.original_language);
+                    if (a.diffDays <= 3 && b.diffDays > 3) return -1;
+                    if (b.diffDays <= 3 && a.diffDays > 3) return 1;
+                    if (isRegA && !isRegB) return -1;
+                    if (!isRegA && isRegB) return 1;
+                    return a.diffDays - b.diffDays;
+                  });
+
+                  const displayList = unique.slice(0, 16);
+
+                  if (!displayList.length) {
+                    document.getElementById("tmdb-upcoming-root").style.display = "none";
+                    return;
+                  }
+
+                  box.innerHTML = displayList.map(m => {
+                    const poster = "https://image.tmdb.org/t/p/w342" + m.poster_path;
+                    const lang = LANG_MAP[m.original_language] || m.original_language.toUpperCase();
+                    const countdown = getBadgeText(m.diffDays);
+                    const relDate = formatDisplayDate(m.release_date);
+
+                    return '<div class="tmdb-card" onclick="window.openUpcomingDetails(' + m.id + ')">' +
+                      '<div style="position: relative; width: 100%; height: 165px; overflow: hidden; background: #0b0f19;">' +
+                      '<img src="' + poster + '" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />' +
+                      '<span style="position: absolute; top: 6px; left: 6px; font-size: 9px; font-weight: 800; background: rgba(0,0,0,0.85); color: #38bdf8; padding: 2px 6px; border-radius: 6px; border: 1px solid rgba(56,189,248,0.4); backdrop-filter: blur(4px);">' + lang + '</span>' +
+                      '<span style="position: absolute; bottom: 6px; inset-x: 6px; font-size: 9px; font-weight: 800; background: linear-gradient(90deg, rgba(2,132,199,0.95), rgba(124,58,237,0.95)); color: #fff; text-align: center; padding: 2.5px 4px; border-radius: 6px; box-shadow: 0 2px 6px rgba(0,0,0,0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + countdown + '</span>' +
+                      '</div>' +
+                      '<div style="padding: 7px 6px 8px 6px;">' +
+                      '<div style="font-size: 11px; font-weight: 700; line-height: 1.25; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + m.title + '</div>' +
+                      '<div style="font-size: 10px; color: #94a3b8; margin-top: 3px;">📅 ' + relDate + '</div>' +
+                      '</div>' +
+                      '</div>';
+                  }).join("");
+
+                  let isTouching = false;
+                  box.addEventListener("touchstart", () => isTouching = true, { passive: true });
+                  box.addEventListener("touchend", () => setTimeout(() => isTouching = false, 2500), { passive: true });
+
+                  clearInterval(autoScrollTimer);
+                  autoScrollTimer = setInterval(() => {
+                    if (isTouching || isModalOpen || !box.children.length) return;
+                    if (box.scrollLeft + box.clientWidth >= box.scrollWidth - 10) {
+                      box.scrollTo({ left: 0, behavior: "smooth" });
+                    } else {
+                      box.scrollBy({ left: 143, behavior: "smooth" });
+                    }
+                  }, 3500);
+
+                } catch (e) {
+                  document.getElementById("tmdb-upcoming-root").style.display = "none";
+                }
+              }
+
+              fetchUpcoming();
+            })();
+            </script>
 
             <!-- ✅ RECENTLY ADDED HEADER (💰 ট্রেন্ডিং-এর নিচের 300x250 ব্যানার সরানো হয়েছে — অ্যাড এখন উপরে স্টিকি টপ বারে) -->
             <div style="padding: 0 15px 10px 15px;">
@@ -3292,16 +3725,38 @@ async def web_ui(request: Request):
             <div id="paginationHome" class="pagination-container"></div>
         </div>
 
-        <div id="tabSearch" class="page-section"><div class="search-box" style="padding-top:15px;"><input type="text" id="searchInputMain" class="search-input" placeholder="🔍 সার্চ..." oninput="searchMovies()"></div><div class="movie-list" id="movieListSearch"></div><div id="paginationSearch" class="pagination-container"></div></div>
+        <div id="tabSearch" class="page-section"><div class="search-box" style="padding-top:15px;"><input type="text" id="searchInputMain" class="search-input" placeholder="🔎 ১-২ অক্ষর লিখলেই সাজেশন আসবে..." oninput="debounceSuggest(this.value, 'suggestBoxMain'); searchMovies();"></div><div id="suggestBoxMain" class="suggest-box"></div><div class="movie-list" id="movieListSearch"></div><div id="paginationSearch" class="pagination-container"></div></div>
         <div id="tabFav" class="page-section"><h3 style="padding: 15px; color: #fbbf24;">❤️ ফেভারিট</h3><div class="movie-list" id="movieListFav"></div><h3 style="padding: 15px; color: #38bdf8;">💾 সেভ লেটার</h3><div class="movie-list" id="movieListSaved"></div></div>
         
-        <div id="tabSurprise" class="page-section">
-            <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 60vh; text-align: center; padding: 20px;">
-                <div style="font-size: 80px; margin-bottom: 20px; animation: pulse 1.5s infinite;">🎲</div>
-                <h2 style="margin-bottom: 15px; color: #fbbf24;">মুভি রুলেট!</h2>
-                <p style="color: #94a3b8; margin-bottom: 30px;">কী দেখবেন ঠিক করতে পারছেন না? বট আপনার জন্য একটি মুভি বেছে নিচ্ছে!</p>
-                <button onclick="loadSurprise()" style="padding: 15px 40px; background: linear-gradient(45deg, #ff416c, #ff4b2b); color: white; border: none; border-radius: 30px; font-size: 18px; font-weight: 800; cursor: pointer; box-shadow: 0 0 20px rgba(255, 65, 108, 0.5);">🎲 Surprise Me!</button>
+        <!-- 🕒 হিস্ট্রি ট্যাব (নতুন — Surprise ট্যাবের বদলে) -->
+        <div id="tabHistory" class="page-section">
+            <div class="details-topbar">
+                <button class="back-btn" onclick="switchTab('home')"><i class="fa-solid fa-arrow-left"></i></button>
+                <div class="details-topbar-title">🕒 আপনার দেখার হিস্ট্রি</div>
             </div>
+            <div class="sec-head-flex" style="padding: 10px 15px 6px;">
+                <span style="font-size: 12px; color: #7c8db5; font-weight: 600;">আপনি এ পর্যন্ত যত মুভি খুলেছেন সব এখানে জমা থাকে</span>
+                <button class="see-all-btn clear-btn" onclick="clearHistory(this)">🧹 ক্লিয়ার</button>
+            </div>
+            <div class="movie-list" id="movieListHistory"></div>
+        </div>
+
+        <!-- 🔥 ২৪ ঘণ্টার টপ ট্রেন্ডিং ফুল-লিস্ট ("সব দেখুন" থেকে আসে) -->
+        <div id="tabTrendAll" class="page-section">
+            <div class="details-topbar">
+                <button class="back-btn" onclick="switchTab('home')"><i class="fa-solid fa-arrow-left"></i></button>
+                <div class="details-topbar-title">🔥 ২৪ ঘণ্টার টপ ট্রেন্ডিং</div>
+            </div>
+            <div class="movie-list" id="movieListTrendAll" style="padding-top: 10px;"></div>
+        </div>
+
+        <!-- 🆕 আজকের আপলোড ফুল-লিস্ট ("সব দেখুন" থেকে আসে) -->
+        <div id="tabToday" class="page-section">
+            <div class="details-topbar">
+                <button class="back-btn" onclick="switchTab('home')"><i class="fa-solid fa-arrow-left"></i></button>
+                <div class="details-topbar-title">🆕 আজকের আপলোড</div>
+            </div>
+            <div class="movie-list" id="movieListToday" style="padding-top: 10px;"></div>
         </div>
 
         <div id="tabProfile" class="page-section">
@@ -3321,9 +3776,36 @@ async def web_ui(request: Request):
         <div class="bottom-nav">
             <button class="nav-item active" onclick="switchTab('home', this)"><i class="fa-solid fa-house"></i>Home</button>
             <button class="nav-item" onclick="switchTab('search', this)"><i class="fa-solid fa-magnifying-glass"></i>Search</button>
-            <button class="nav-item" onclick="switchTab('fav', this)"><i class="fa-solid fa-heart"></i>Favorites</button>
-            <button class="nav-item" onclick="switchTab('surprise', this)"><i class="fa-solid fa-dice"></i>Surprise</button>
+            <button class="nav-item" onclick="switchTab('history', this)"><i class="fa-solid fa-clock-rotate-left"></i>History</button>
+            <button class="nav-item" onclick="switchTab('fav', this)"><i class="fa-solid fa-heart"></i>Saved</button>
             <button class="nav-item" onclick="switchTab('profile', this)"><i class="fa-solid fa-user"></i>Profile</button>
+        </div>
+
+        <!-- 📅 আসন্ন মুভি ক্যাটালগ মোডাল (নতুন): ফিল্টার চিপ + কাউন্টডাউন + Alert টগল -->
+        <div id="upcModal" class="modal">
+            <div class="modal-content">
+                <button class="close-icon" onclick="closeModal('upcModal')"><i class="fa-solid fa-xmark"></i></button>
+                <h2 style="color:#7dd3fc; font-size: 18px;">📅 আসন্ন মুভি ক্যাটালগ</h2>
+                <div class="upc-note">🔔 প্রকাশের সাথে সাথেই বুঝি না — তাই <b>Alert</b> অন করে রাখো! মুভি আপলোড হতেই বট তোমাকে অটোমেটিক জানিয়ে দেবে।</div>
+                <div class="upc-chips" id="upcChips">
+                    <button class="upc-chip active" onclick="upcFilter('all', this)">সব</button>
+                    <button class="upc-chip" onclick="upcFilter('bangla', this)">🇧🇩 বাংলা</button>
+                    <button class="upc-chip" onclick="upcFilter('indian', this)">🇮🇳 হিন্দি/সাউথ</button>
+                    <button class="upc-chip" onclick="upcFilter('english', this)">🌐 ইংরেজি</button>
+                </div>
+                <div class="upc-grid" id="upcGrid"><div style="grid-column: 1/-1; text-align: center; color: #64748b; padding: 20px;">লোড হচ্ছে...</div></div>
+            </div>
+        </div>
+
+        <!-- 📩 মুভি রিকোয়েস্ট মোডাল (নতুন): ইউজারের চাওয়া মুভি সরাসরি অ্যাডমিনের প্যানেলে + বটে মেসেজ -->
+        <div id="reqModal" class="modal">
+            <div class="modal-content">
+                <button class="close-icon" onclick="closeModal('reqModal')"><i class="fa-solid fa-xmark"></i></button>
+                <h2 style="color:#7dd3fc; font-size: 18px;">📩 মুভি / ভিডিও রিকোয়েস্ট করুন</h2>
+                <p style="color:#94a3b8; font-size: 12.5px; margin-top: 8px; line-height: 1.5;">আপনার পছন্দের কোনো মুভি বা সিরিজ অ্যাপে না পেলে নাম লিখে পাঠান — দ্রুত আপলোড করার চেষ্টা করা হবে!</p>
+                <input type="text" id="reqTitle" class="req-input" placeholder="🎬 মুভির নাম লিখুন..." maxlength="120">
+                <button class="req-send" onclick="sendRequest()"><i class="fa-solid fa-paper-plane"></i> 🚀 রিকোয়েস্ট পাঠান</button>
+            </div>
         </div>
 
         <div id="ageModal" class="modal"><div class="modal-content age-box"><h2 style="color:#ef4444;">⚠️ বয়স সীমাবদ্ধতা</h2><p style="color:#cbd5e1; margin:15px 0;">আপনার বয়স কি ১৮ বছরের বেশি?</p><button class="age-btn age-yes" onclick="access18()">হ্যাঁ, আমি ১৮+</button><button class="age-btn age-no" onclick="closeModal('ageModal')">না</button></div></div>
@@ -3611,6 +4093,7 @@ async def web_ui(request: Request):
                     }).join('');
 
                     startAutoSlider('trendingSlider');
+                    renderSpotlight(movies);  // ✨ স্পটলাইট স্লাইডার (সর্বোচ্চ ৫টা) — ট্রেন্ডিং ডেটা থেকেই (নতুন ফিচার)
                     
                 } catch (error) {
                     console.error("Trending Error:", error);
@@ -3781,7 +4264,16 @@ async def web_ui(request: Request):
                 // 👁 ভিউ ব্যাজ — এখন আসল ভিউ কাউন্ট (views) দেখায়, ডাউনলোড (clicks) নয় (রিপোর্ট ফিক্স #১)
                 let viewsBadge = `<div class="views-badge"><i class="fa-solid fa-eye"></i> ${m.views || 0}</div>`;
 
-                // 👑 Admin Badge (শুধু অ্যাডমিন দেখবে; বাম-উপরের কোণটা এখন লাভ বাটনের — তাই ডান-নিচে)
+                // 🎨 নতুন কার্ড-ব্যাজ (ফ্রেন্ড-স্টাইল, নিজের রঙে):
+                // 🏷️ ভাষা/ক্যাটাগরি ব্যাজ (বাম-উপরে) — "Hindi Dubbed"/"Bangla"/"Web Series" ইত্যাদি
+                let catList = (m.categories || []).filter(function(c) { return c !== 'Adult Content'; });
+                let langBadge = catList.length ? `<div class="lang-badge"><i class="fa-solid fa-clapperboard"></i> ${catList[0]}</div>` : '';
+                // 📺 কোয়ালিটি পিল (ডান-নিচে) — ফাইলগুলোর কোয়ালিটি থেকে "480p • 720p • 1080p" ধরনের
+                let pills = qualityPillsFrom(filesArr.map(function(f) { return f.quality; }), m.quality);
+                // ⏱ "X মিনিট/ঘণ্টা/দিন আগে" — আপলোডের সময় থেকে (created_at)
+                let agoTxt = timeAgo(m.created_at);
+
+                // 👑 Admin Badge (শুধু অ্যাডমিন দেখবে; এখন বাম-উপরের নিচে — ভাষা ব্যাজের নিচে)
                 let adminViewBadge = '';
                 if(isAdmin) {
                     adminViewBadge = `<div class="admin-view-badge"><i class="fa-solid fa-crown"></i> ${m.clicks || 0}</div>`;
@@ -3793,6 +4285,8 @@ async def web_ui(request: Request):
                     ${lockOverlay}
                     <div class="part-badge"><i class="fa-solid fa-layer-group"></i> ${fileLabel}</div>
                     ${viewsBadge}
+                    ${langBadge}
+                    ${pills ? `<div class="quality-pills"><i class="fa-solid fa-film"></i> ${pills}</div>` : ''}
                     ${adminViewBadge}
                 </div>
                 <div class="movie-info">
@@ -3800,6 +4294,7 @@ async def web_ui(request: Request):
                     <div class="movie-meta-row">
                         <div class="left-meta">
                             <span class="year-badge">${m.year || 'N/A'}</span>
+                            ${agoTxt ? `<span class="time-ago">• ${agoTxt}</span>` : ''}
                         </div>
                         <div class="right-meta">
                             ${(m.categories || []).slice(0, 2).map(function(c) { return `<span class="cat-small-tag">${c}</span>`; }).join('')}
@@ -3917,7 +4412,7 @@ async def web_ui(request: Request):
             async function countView(m) { try { let mid = detailMovieId(m); if (!mid || mid === 'undefined' || mid === 'null') return; const res = await fetch('/api/web/view', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: mid, initData: INIT_DATA})}); const d = await res.json(); if (d && d.ok && typeof d.views === 'number') { let el = document.getElementById('detailViewsNum'); if (el) el.innerText = d.views; } } catch(e) {} }
             function closeDetails() {
                 // 🔙 আগের ট্যাবে (হোম/সার্চ/ফেভ...) ফেরা + স্ক্রল হুবহু আগের জায়গায় — ফিড আর রিলোড হয় না
-                let navMap = {home:0, search:1, fav:2, favorites:2, surprise:3, profile:4};
+                let navMap = {home:0, search:1, history:2, fav:3, favorites:3, saved:3, profile:4};  // Surprise ট্যাব সরানো হয়েছে — নতুন নেভ: Home, Search, History, Saved, Profile
                 let navs = document.querySelectorAll('.nav-item');
                 let idx = (navMap[detailsReturnTab] !== undefined) ? navMap[detailsReturnTab] : 0;
                 switchTab(detailsReturnTab || 'home', navs[idx] || null, {noReload: true, noScrollTop: true});
@@ -4498,7 +4993,312 @@ async def web_ui(request: Request):
             /* 💾 সেভ লেটার লিস্ট (ডিটেইলস পেজ থেকে সেভ করা মুভিগুলো) */
             async function loadSavedList() { const list = document.getElementById('movieListSaved'); if (!list) return; list.innerHTML = '<div class="skeleton"></div>'; try { const res = await fetch('/api/web/saved/' + uid); const data = await res.json(); savedMovies = data; list.innerHTML = data.length > 0 ? data.map(function(m, index) { return createMovieCard(m, index, 'saved'); }).join('') : '<p style="text-align:center; color:#64748b; padding:30px;">সেভ করা কিছু নেই!</p>'; } catch(e) { list.innerHTML = ''; } }
             async function toggleFav(title, btnEl) { try { const res = await fetch('/api/fav/toggle', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({uid: uid, title: title, initData: INIT_DATA})}); const data = await res.json(); if(data.isFav) { btnEl.classList.add('active'); userFavs.push(title); } else { btnEl.classList.remove('active'); userFavs = userFavs.filter(function(t) { return t !== title; }); } } catch(e) {} }
-            async function loadSurprise() { try { const res = await fetch('/api/random'); const data = await res.json(); if(data.movie) { currentViewMovies = [data.movie]; openDetail(0); } else { tg.showAlert("⚠️ ডাটাবেসে কোনো মুভি নেই!"); } } catch(e) {} }
+            /* ═══════════════ 🎨 v2 নতুন ফিচার-সেটের JS (স্পটলাইট, আজকের আপলোড, হিস্ট্রি,
+               আপকামিং+অ্যালার্ট, লাইভ সার্চ সাজেশন, মুভি রিকোয়েস্ট) — Surprise ট্যাব সরানো হয়েছে ═══════════════ */
+
+            // ⏱ রিলেটিভ টাইম — "X মিনিট আগে" ধরনের টেক্সট (আপলোড সময় থেকে)
+            function timeAgo(ts) {
+                try {
+                    if (!ts) return '';
+                    let s = String(ts);
+                    let d = new Date((s.endsWith('Z') || /[+\\-]\\d{2}:?\\d{2}$/.test(s)) ? s : s + 'Z');
+                    if (isNaN(d.getTime())) return '';
+                    let diff = Math.floor((Date.now() - d.getTime()) / 1000);
+                    if (diff < 0) diff = 0;
+                    if (diff < 60) return 'এখনই';
+                    if (diff < 3600) return Math.floor(diff / 60) + ' মিনিট আগে';
+                    if (diff < 86400) return Math.floor(diff / 3600) + ' ঘণ্টা আগে';
+                    if (diff < 604800) return Math.floor(diff / 86400) + ' দিন আগে';
+                    return d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'short' });
+                } catch(e) { return ''; }
+            }
+
+            // 📺 কোয়ালিটি পিল — ফাইল-কোয়ালিটি থেকে "480p • 720p • 1080p" ধরনের স্ট্রিং
+            function qualityPillsFrom(quals, fallback) {
+                try {
+                    let set = [];
+                    (quals || []).concat([fallback || '']).forEach(function(q) {
+                        if (!q) return;
+                        let mm = String(q).match(/^(\\d{3,4})p$/i);
+                        if (mm) { let v = mm[1] + 'p'; if (set.indexOf(v) === -1) set.push(v); }
+                    });
+                    if (!set.length) return '';
+                    set.sort(function(a, b) { return parseInt(a) - parseInt(b); });
+                    return set.slice(-3).join(' • ');
+                } catch(e) { return ''; }
+            }
+
+            // ✨ স্পটলাইট স্লাইডার — ট্রেন্ডিং থেকে সর্বোচ্চ ৫টা, অটো-ক্রস-ফেড + ডট নেভিগেশন
+            let spotIdx = 0; let spotTimer = null;
+            function renderSpotlight(movies) {
+                const wrap = document.getElementById('spotlightWrap');
+                const box = document.getElementById('spotlightSlider');
+                const dots = document.getElementById('spotDots');
+                if (!wrap || !box || !dots) return;
+                const top = (movies || []).slice(0, 5);
+                if (!top.length) { wrap.style.display = 'none'; return; }
+                window.__spotMovies = top;
+                spotIdx = 0;
+                box.innerHTML = top.map(function(m, i) {
+                    return '<div class="spot-card ' + (i === 0 ? 'active' : '') + '">' +
+                        '<img src="/api/image/' + m.photo_id + '" loading="lazy" alt="' + m.title + '">' +
+                        '<div class="spot-shade"></div>' +
+                        '<div class="spot-badge">🔥 #' + (i + 1) + ' SPOTLIGHT</div>' +
+                        '<div class="spot-info">' +
+                        '<div class="spot-title">' + m.title + '</div>' +
+                        '<div class="spot-meta"><i class="fa-solid fa-eye"></i> ' + (m.views || 0) + ' Views' + (m.year ? ' • ' + m.year : '') + (timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : '') + '</div>' +
+                        '<button class="spot-watch" onclick="spotOpen(' + i + ')"><i class="fa-solid fa-play"></i> Watch Now</button>' +
+                        '</div></div>';
+                }).join('');
+                dots.innerHTML = top.map(function(_, i) { return '<span class="spot-dot ' + (i === 0 ? 'active' : '') + '" onclick="spotGo(' + i + ')"></span>'; }).join('');
+                clearInterval(spotTimer);
+                spotTimer = setInterval(spotNext, 4200);
+            }
+            function spotShow(i) {
+                const cards = document.querySelectorAll('#spotlightSlider .spot-card');
+                const dots = document.querySelectorAll('#spotDots .spot-dot');
+                if (!cards.length) return;
+                spotIdx = (i + cards.length) % cards.length;
+                cards.forEach(function(c, idx) { c.classList.toggle('active', idx === spotIdx); });
+                dots.forEach(function(d, idx) { d.classList.toggle('active', idx === spotIdx); });
+            }
+            function spotNext() { spotShow(spotIdx + 1); }
+            function spotGo(i) { spotShow(i); clearInterval(spotTimer); spotTimer = setInterval(spotNext, 4200); }
+            function spotOpen(i) { const m = (window.__spotMovies || [])[i]; if (!m) return; openDetail(-1, 'spotlight', m); }
+
+            // 🔥 ২৪ ঘণ্টা টপ — ফুল-লিস্ট পেজ
+            function showTrendAll() {
+                const list = trendingMovies || [];
+                if (!list.length) { tg.showAlert('⚠️ এখনো ট্রেন্ডিং ডেটা জমেনি!'); return; }
+                currentViewMovies = list;
+                switchTab('trendAll');
+                document.getElementById('movieListTrendAll').innerHTML = list.map(function(m, index) { return createMovieCard(m, index, 'home'); }).join('');
+            }
+
+            // 🆕 আজকের আপলোড — হোম-স্ট্রিপ + ফুল-লিস্ট পেজ
+            let todayMovies = [];
+            async function loadToday() {
+                try {
+                    const res = await fetch('/api/movies/today');
+                    todayMovies = await res.json();
+                    const wrap = document.getElementById('todaySectionWrap');
+                    const box = document.getElementById('todaySlider');
+                    if (!todayMovies.length) { if (wrap) wrap.style.display = 'none'; return; }
+                    window.__todayMovies = todayMovies;
+                    box.innerHTML = todayMovies.map(function(m, i) {
+                        return '<div class="trending-card" onclick="openDetail(-1, \\'today\\', window.__todayMovies[' + i + '])">' +
+                            '<div class="poster-slider">' +
+                            '<img src="/api/image/' + m.photo_id + '" loading="lazy" alt="' + m.title + '">' +
+                            '<div class="badge-18-slider" style="background: linear-gradient(90deg,#22d3ee,#7c3aed); border: none;">NEW</div>' +
+                            '</div>' +
+                            '<div class="info-slider">' +
+                            '<div class="movie-title-slider">' + m.title + '</div>' +
+                            '<div class="movie-meta-slider"><span>👁 ' + (m.views || 0) + '</span><span>' + (timeAgo(m.created_at) || 'আজ') + '</span></div>' +
+                            '</div></div>';
+                    }).join('');
+                    wrap.style.display = 'block';
+                } catch(e) {}
+            }
+            function showTodayAll() {
+                if (!todayMovies.length) { tg.showAlert('⚠️ আজ এখনো কোনো মুভি আপলোড হয়নি!'); return; }
+                currentViewMovies = todayMovies;
+                switchTab('today');
+                document.getElementById('movieListToday').innerHTML = todayMovies.map(function(m, index) { return createMovieCard(m, index, 'home'); }).join('');
+            }
+
+            // 🕒 দেখার হিস্ট্রি — হোম-স্ট্রিপ + ফুল ট্যাব + অ্যানিমেটেড ক্লিয়ার
+            let historyMovies = [];
+            async function loadHistory() {
+                try {
+                    const res = await fetch('/api/web/history/' + uid);
+                    historyMovies = await res.json();
+                    renderHistoryStrip(); renderHistoryTab();
+                } catch(e) {}
+            }
+            function histCardHTML(m, i, wide) {
+                const pills = qualityPillsFrom((m.files || []).map(function(f) { return f.quality; }), m.quality);
+                return '<div class="hist-card" style="' + (wide ? 'min-width:100%; max-width:100%;' : '') + '" onclick="openDetail(-1, \\'history\\', window.__histMovies[' + i + '])">' +
+                    '<div style="position: relative;">' +
+                    '<img src="/api/image/' + (m.photo_id || '') + '" loading="lazy">' +
+                    '<div class="hist-badge">🎬 WATCHED</div>' +
+                    (pills ? '<div class="quality-pills"><i class="fa-solid fa-film"></i> ' + pills + '</div>' : '') +
+                    '</div>' +
+                    '<div class="hist-body">' +
+                    '<div class="hist-title">' + m.title + '</div>' +
+                    '<div class="hist-meta"><span>👁 ' + (m.views || 0) + ' Views</span><span class="hist-watch">Watch Now →</span></div>' +
+                    '</div></div>';
+            }
+            function renderHistoryStrip() {
+                const wrap = document.getElementById('historyStripWrap');
+                const box = document.getElementById('historyStrip');
+                if (!wrap || !box) return;
+                if (!historyMovies.length) { wrap.style.display = 'none'; box.innerHTML = ''; return; }
+                window.__histMovies = historyMovies;
+                box.innerHTML = historyMovies.map(function(m, i) { return histCardHTML(m, i, false); }).join('');
+                wrap.style.display = 'block';
+            }
+            function renderHistoryTab() {
+                const list = document.getElementById('movieListHistory');
+                if (!list) return;
+                if (!historyMovies.length) { list.innerHTML = '<p style="text-align:center; color:#64748b; padding:30px;">এখনো কোনো হিস্ট্রি নেই! মুভি দেখা শুরু করুন 🎬</p>'; return; }
+                window.__histMovies = historyMovies;
+                list.innerHTML = historyMovies.map(function(m, i) { return histCardHTML(m, i, true); }).join('');
+            }
+            async function clearHistory(btn) {
+                if (!historyMovies.length) { tg.showAlert('হিস্ট্রি আগেই খালি! 🧹'); return; }
+                const doClear = async function() {
+                    try { await fetch('/api/web/history/' + uid, { method: 'DELETE' }); } catch(e) {}
+                    document.querySelectorAll('#historyStrip .hist-card, #movieListHistory .hist-card').forEach(function(el, idx) {
+                        setTimeout(function() { el.style.opacity = '0'; el.style.transform = 'scale(.88)'; }, idx * 45);
+                    });
+                    setTimeout(function() { loadHistory(); }, Math.min(historyMovies.length * 45 + 380, 1300));
+                };
+                try {
+                    if (tg.showConfirm) tg.showConfirm('সব দেখার হিস্ট্রি মুছে ফেলবেন?', function(ok) { if (ok) doClear(); });
+                    else if (confirm('সব দেখার হিস্ট্রি মুছে ফেলবেন?')) doClear();
+                } catch(e) { doClear(); }
+            }
+
+            // 📅 আসন্ন মুভি ক্যাটালগ + 🔔 অ্যালার্ট সিস্টেম
+            let myAlerts = [];
+            let upcActiveFilter = 'all';
+            async function loadMyAlerts() { try { const res = await fetch('/api/alerts/' + uid); myAlerts = await res.json(); } catch(e) { myAlerts = []; } }
+            async function loadUpcomingBanner() {
+                try {
+                    const res = await fetch('/api/upcoming');
+                    const rows = await res.json();
+                    window.__upcAll = rows || [];
+                    const b = document.getElementById('upcBanner');
+                    if (rows.length && b) { document.getElementById('upcBannerCount').innerText = rows.length + 'টা আসন্ন নতুন মুভি'; b.classList.add('show'); }
+                } catch(e) {}
+            }
+            function openUpcModal() { document.getElementById('upcModal').style.display = 'flex'; loadUpcCatalog(); }
+            async function loadUpcCatalog() {
+                document.getElementById('upcGrid').innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#64748b; padding:20px;">লোড হচ্ছে...</div>';
+                try {
+                    const res = await fetch('/api/upcoming');
+                    window.__upcAll = await res.json();
+                    renderUpcGrid();
+                } catch(e) { document.getElementById('upcGrid').innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#64748b; padding:20px;">লোড করা যায়নি!</div>'; }
+            }
+            function upcFilter(f, btn) {
+                upcActiveFilter = f;
+                document.querySelectorAll('#upcChips .upc-chip').forEach(function(c) { c.classList.remove('active'); });
+                btn.classList.add('active');
+                renderUpcGrid();
+            }
+            function upcCountdown(dateStr) {
+                try {
+                    if (!dateStr) return '';
+                    const d = new Date(dateStr); d.setHours(0, 0, 0, 0);
+                    const t = new Date(); t.setHours(0, 0, 0, 0);
+                    const diff = Math.ceil((d - t) / 86400000);
+                    if (isNaN(diff)) return '';
+                    if (diff <= 0) return '🔥 রিলিজ হয়ে গেছে!';
+                    if (diff === 1) return '⚡ আগামীকাল রিলিজ';
+                    return '⏰ ' + diff + ' দিন বাকি';
+                } catch(e) { return ''; }
+            }
+            function upcLangOf(title) {
+                const t = (title || '').toLowerCase();
+                if (/(bangla|bengali|বাংলা)/.test(t)) return '🇧🇩 বাংলা';
+                if (/(hindi|south|telugu|tamil|punjabi|malayalam|kannada)/.test(t)) return '🇮🇳 হিন্দি/সাউথ';
+                if (/(english|hollywood|eng)/.test(t)) return '🌐 ইংরেজি';
+                return '🎬 মুভি';
+            }
+            function renderUpcGrid() {
+                const rows = window.__upcAll || [];
+                let list = rows;
+                if (upcActiveFilter !== 'all') {
+                    const map = { bangla: /(bangla|bengali|বাংলা)/i, indian: /(hindi|south|telugu|tamil|punjabi|malayalam|kannada)/i, english: /(english|hollywood|eng)/i };
+                    list = rows.filter(function(r) { return map[upcActiveFilter].test(r.title || ''); });
+                }
+                const grid = document.getElementById('upcGrid');
+                if (!list.length) { grid.innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#64748b; padding:24px;">এই ফিল্টারে আসন্ন মুভি নেই!</div>'; return; }
+                window.__upcList = list;
+                grid.innerHTML = list.map(function(r, i) {
+                    const on = myAlerts.indexOf(String(r._id)) !== -1;
+                    const dt = (r.release_date || '').slice(0, 10);
+                    return '<div class="upc-card">' +
+                        '<div class="upc-card-img"><img src="/api/image/' + (r.photo_id || '') + '" loading="lazy">' +
+                        '<span class="upc-lang">' + upcLangOf(r.title) + '</span>' +
+                        (dt ? '<span class="upc-date">📅 ' + dt + '</span>' : '') +
+                        '</div>' +
+                        '<div class="upc-body">' +
+                        '<div class="upc-title">' + (r.title || '') + '</div>' +
+                        '<div class="upc-count">' + upcCountdown(r.release_date) + '</div>' +
+                        '<button class="upc-alert ' + (on ? 'on' : '') + '" onclick="upcAlertToggle(' + i + ')">' + (on ? '🔔 Alert অন আছে ✓' : '🔔 Alert দিন') + '</button>' +
+                        '</div></div>';
+                }).join('');
+            }
+            async function upcAlertToggle(i) {
+                const r = (window.__upcList || [])[i]; if (!r) return;
+                try {
+                    const res = await fetch('/api/alert/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: INIT_DATA, upc_id: String(r._id), title: r.title || '' }) });
+                    const d = await res.json();
+                    if (d && d.ok) {
+                        if (d.on) { myAlerts.push(String(r._id)); mbVibrate('success'); tg.showAlert('🔔 Alert অন করা হয়েছে! মুভি আপলোড হতেই বট আপনাকে জানিয়ে দেবে।'); }
+                        else { myAlerts = myAlerts.filter(function(x) { return x !== String(r._id); }); }
+                        renderUpcGrid();
+                    } else { tg.showAlert('⚠️ Alert সেভ করা যায়নি, আবার চেষ্টা করুন।'); }
+                } catch(e) { tg.showAlert('⚠️ নেটওয়ার্ক সমস্যা!'); }
+            }
+
+            // 🔎 লাইভ সার্চ সাজেশন — ২-৩ অক্ষর লিখলেই পোস্টারসহ সাজেশন ড্রপডাউন
+            let suggestTimer = null;
+            function debounceSuggest(v, boxId) {
+                clearTimeout(suggestTimer);
+                const box = document.getElementById(boxId);
+                if (!v || v.trim().length < 2) { if (box) box.style.display = 'none'; return; }
+                suggestTimer = setTimeout(function() { fetchSuggest(v.trim(), boxId); }, 220);
+            }
+            async function fetchSuggest(q, boxId) {
+                try {
+                    const res = await fetch('/api/search/suggest?q=' + encodeURIComponent(q));
+                    const data = await res.json();
+                    renderSuggest(data.results || [], boxId);
+                } catch(e) {}
+            }
+            function renderSuggest(rows, boxId) {
+                const box = document.getElementById(boxId); if (!box) return;
+                if (!rows.length) { box.style.display = 'none'; return; }
+                window.__sugRows = rows;
+                box.innerHTML = rows.map(function(r, i) {
+                    return '<div class="sug-item" onclick="pickSuggest(' + i + ', \\'' + boxId + '\\')">' +
+                        '<img src="/api/image/' + (r.photo_id || '') + '" loading="lazy">' +
+                        '<div class="sug-txt">' +
+                        '<div class="sug-title">' + (r.title || '') + '</div>' +
+                        '<div class="sug-meta">' + ((r.qualities && r.qualities[0]) || r.quality || 'HD') + (r.year ? ' • ' + r.year : '') + ' • 👁 ' + (r.clicks || 0) + '</div>' +
+                        '</div>' +
+                        '<i class="fa-solid fa-circle-play sug-play"></i></div>';
+                }).join('');
+                box.style.display = 'block';
+            }
+            function pickSuggest(i, boxId) {
+                const r = (window.__sugRows || [])[i]; if (!r) return;
+                const box = document.getElementById(boxId); if (box) box.style.display = 'none';
+                openDetail(-1, 'suggest', { title: r.title, photo_id: r.photo_id, quality: r.quality, year: r.year, categories: [], views: r.clicks || 0, files: r.doc_id ? [{ id: r.doc_id, quality: r.quality || 'Main' }] : [] });
+            }
+            function goSearchFromHome() {
+                const v = document.getElementById('searchInput').value.trim();
+                const hb = document.getElementById('suggestBoxHome'); if (hb) hb.style.display = 'none';
+                document.getElementById('searchInputMain').value = v;
+                switchTab('search');
+                if (v) searchMovies(1);
+            }
+
+            // 📩 মুভি রিকোয়েস্ট — সরাসরি অ্যাডমিন প্যানেলে জমা হবে + বটে মেসেজ যাবে
+            function openRequestModal() { document.getElementById('reqTitle').value = ''; document.getElementById('reqModal').style.display = 'flex'; }
+            async function sendRequest() {
+                const t = document.getElementById('reqTitle').value.trim();
+                if (t.length < 2) { tg.showAlert('⚠️ মুভির নাম লিখুন!'); return; }
+                try {
+                    const res = await fetch('/api/request/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: INIT_DATA, title: t }) });
+                    const d = await res.json();
+                    if (d && d.ok) { closeModal('reqModal'); mbVibrate('success'); tg.showAlert('✅ রিকোয়েস্ট পাঠানো হয়েছে! আপনার চাওয়া মুভিটা দ্রুত আপলোড করার চেষ্টা করা হবে। 🎬'); }
+                    else tg.showAlert('⚠️ পাঠানো যায়নি, আবার চেষ্টা করুন।');
+                } catch(e) { tg.showAlert('⚠️ নেটওয়ার্ক সমস্যা!'); }
+            }
             document.getElementById('searchInput').addEventListener('focus', function() { document.querySelector('.nav-item:nth-child(2)').click(); setTimeout(function() { document.getElementById('searchInputMain').focus(); }, 100); });
             
 
@@ -4639,7 +5439,7 @@ async def web_ui(request: Request):
             }
             
             // বুটস্ট্র্যাপ অর্ডার: আগে ডিপ-লিংক চেক (is_new ঠিক করার জন্য), তারপর ইউজার রেজিস্ট্রেশন ও লিস্ট লোড
-            (async function(){ updateTopAdBar(); await openFromDeepLink(); loadAdSettings(); recoverPendingGate(); fetchUserInfo(); loadHomeMovies(1); loadFavorites(); loadTrending(); setInterval(loadAdSettings, 5*60*1000); })();
+            (async function(){ updateTopAdBar(); await openFromDeepLink(); loadAdSettings(); recoverPendingGate(); fetchUserInfo(); loadHomeMovies(1); loadFavorites(); loadTrending(); loadMyAlerts(); loadUpcomingBanner(); loadHistory(); loadToday(); setInterval(loadAdSettings, 5*60*1000); })();
         </script>
     </body></html>'''
     
@@ -5460,7 +6260,7 @@ async def web_view(d: MovieActionModel):
     wuid, _ = tg_user_from_init(d.initData)
     if not wuid or not validate_tg_data(d.initData): return {"ok": False, "counted": False}
     try:
-        movie = await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"title": 1})
+        movie = await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"title": 1, "photo_id": 1})
         if not movie: return {"ok": False, "counted": False}
         now = datetime.datetime.utcnow()
         day = now.strftime("%Y-%m-%d")
@@ -5476,6 +6276,14 @@ async def web_view(d: MovieActionModel):
         if counted:
             try: await db.movies.update_one({"_id": ObjectId(d.movie_id)}, {"$inc": {"views": 1}})
             except Exception: pass
+        # 🕒 দেখার হিস্ট্রি (নতুন ফিচার): পোস্ট খুললেই ইউজারের হিস্ট্রিতে উঠবে — মিনি-অ্যাপের History ট্যাব/হোম-স্ট্রিপ এটা থেকেই আসে
+        try:
+            await db.view_history.update_one(
+                {"uid": wuid, "title": movie["title"]},
+                {"$set": {"movie_id": d.movie_id, "photo_id": movie.get("photo_id"), "updated_at": now},
+                 "$setOnInsert": {"created_at": now}},
+                upsert=True)
+        except Exception: pass
         # এই পোস্টের (একই টাইটেলের সব পার্ট মিলিয়ে) সর্বশেষ ভিউ কাউন্ট রিটার্ন
         agg = await db.movies.aggregate([{"$match": {"title": movie["title"]}}, {"$group": {"_id": None, "views": {"$sum": "$views"}}}]).to_list(1)
         return {"ok": True, "counted": counted, "views": (agg[0]["views"] if agg else 0)}
@@ -5582,6 +6390,201 @@ async def web_get_saved(uid: int):
     movies = await db.movies.aggregate(pipeline).to_list(len(saved_titles))
     for m in movies: m["is_adult"] = is_adult_movie(m)
     return movies
+
+# ==========================================
+# 🆕 নতুন ফিচার-সেটের API: আজকের আপলোড + লাইভ সার্চ সাজেশন + দেখার হিস্ট্রি +
+#    আপকামিং/অ্যালার্ট + মুভি রিকোয়েস্ট (মিনি-অ্যাপ v2)
+# ==========================================
+
+@app.get("/api/movies/today")
+async def get_today_movies():
+    # 🆕 আজ (UTC দিনের শুরু থেকে) আপলোড হওয়া মুভি — টাইটেল-গ্রুপ করা, 🔞 অ্যাডাল্ট বাদ
+    try:
+        today_start = datetime.datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        pipeline = [
+            {"$match": {"created_at": {"$gte": today_start}, "$nor": ADULT_MATCH_OR}},
+            {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
+            {"$sort": {"created_at": -1}}, {"$limit": 30},
+            {"$addFields": {"title": "$_id"}}
+        ]
+        movies = await db.movies.aggregate(pipeline).to_list(30)
+        for m in movies:
+            m["is_adult"] = is_adult_movie(m)
+            m["files"] = sort_series_files(m["files"])
+        return movies
+    except Exception:
+        return []
+
+@app.get("/api/search/suggest")
+async def search_suggest(q: str = ""):
+    # 🔎 লাইভ সার্চ সাজেশন (২-৩ অক্ষরেই): বটের গ্রুপ-সার্চের স্মার্ট ম্যাচিং পুনঃব্যবহার —
+    # টাইটেল + পোস্টার + কোয়ালিটি + সালসহ সাজেশন ফেরত যায়
+    try:
+        q = (q or "").strip()
+        if len(q) < 2: return {"results": []}
+        rows = await search_movies_smart(q, limit=8, enforce_digits=False)
+        return {"results": rows}
+    except Exception:
+        return {"results": []}
+
+@app.get("/api/web/history/{uid}")
+async def web_get_history(uid: int):
+    # 🕒 ইউজারের দেখার হিস্ট্রি (সর্বশেষ ৩০টা, সর্বশেষে দেখাটা আগে) — টাইটেল-গ্রুপ করা মুভি ডক
+    try:
+        rows = await db.view_history.find({"uid": uid}).sort("updated_at", -1).limit(30).to_list(30)
+        titles = [r.get("title") for r in rows if r.get("title")]
+        if not titles: return []
+        pipeline = [
+            {"$match": {"title": {"$in": titles}}},
+            {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
+        ]
+        movies = await db.movies.aggregate(pipeline).to_list(len(titles))
+        order = {t: i for i, t in enumerate(titles)}
+        movies.sort(key=lambda mm: order.get(mm["_id"], 999))
+        for m in movies:
+            m["is_adult"] = is_adult_movie(m)
+            m["files"] = sort_series_files(m["files"])
+        return movies
+    except Exception:
+        return []
+
+@app.delete("/api/web/history/{uid}")
+async def web_clear_history(uid: int):
+    # 🧹 হিস্ট্রি ক্লিয়ার — ইউজার নিজের পুরো হিস্ট্রি মুছতে পারবে
+    try:
+        await db.view_history.delete_many({"uid": uid})
+        return {"ok": True}
+    except Exception:
+        return {"ok": False}
+
+@app.get("/api/upcoming")
+async def get_upcoming():
+    # 🌟 অ্যাডমিন-যোগ করা আসন্ন মুভি (বটের /addupcoming দিয়ে যোগ হয়) — মিনি-অ্যাপের ক্যাটালগ মোডালে দেখাবে
+    try:
+        rows = await db.upcoming.find({}).sort("_id", -1).limit(60).to_list(60)
+        for r in rows: r["_id"] = str(r["_id"])
+        return rows
+    except Exception:
+        return []
+
+class AlertToggleModel(BaseModel):
+    initData: str
+    upc_id: str
+    title: str = ""
+
+@app.post("/api/alert/toggle")
+async def alert_toggle(d: AlertToggleModel):
+    # 🔔 আসন্ন মুভিতে অ্যালার্ট অন/অফ — মুভি আপলোড হলে অ্যালার্ট ইউজার অটোমেটিক নোটিফিকেশন পাবে
+    wuid, _ = tg_user_from_init(d.initData)
+    if not wuid or not validate_tg_data(d.initData): return {"ok": False}
+    try:
+        exist = await db.movie_alerts.find_one({"uid": wuid, "upc_id": d.upc_id})
+        if exist:
+            await db.movie_alerts.delete_one({"_id": exist["_id"]})
+            return {"ok": True, "on": False}
+        await db.movie_alerts.insert_one({"uid": wuid, "upc_id": d.upc_id, "title": d.title or "", "title_norm": _norm_title(d.title or ""), "created_at": datetime.datetime.utcnow()})
+        return {"ok": True, "on": True}
+    except Exception:
+        return {"ok": False}
+
+@app.get("/api/alerts/{uid}")
+async def get_alerts(uid: int):
+    # 🔔 এই ইউজার কোন কোন আপকামিং মুভিতে অ্যালার্ট দিয়েছে (মিনি-অ্যাপ বাটনের অবস্থা দেখাতে)
+    try:
+        rows = await db.movie_alerts.find({"uid": uid}).to_list(100)
+        return [str(r.get("upc_id")) for r in rows if r.get("upc_id")]
+    except Exception:
+        return []
+
+class MovieRequestModel(BaseModel):
+    initData: str
+    title: str
+
+@app.post("/api/request/create")
+async def request_create(d: MovieRequestModel):
+    # 📩 মুভি রিকোয়েস্ট: ইউজার চাওয়া মুভি জমা হয় + মালিকের বটে সাথে সাথে মেসেজ যায়
+    wuid, tu = tg_user_from_init(d.initData)
+    if not wuid or not validate_tg_data(d.initData): return {"ok": False}
+    title = (d.title or "").strip()[:120]
+    if len(title) < 2: return {"ok": False, "msg": "মুভির নাম লিখুন"}
+    uname = ("@" + tu["username"]) if (tu and tu.get("username")) else ""
+    try:
+        await db.movie_requests.insert_one({"uid": wuid, "name": (tu.get("first_name") or "") if tu else "", "username": uname, "title": title, "status": "pending", "created_at": datetime.datetime.utcnow()})
+    except Exception:
+        return {"ok": False}
+    try:
+        await bot.send_message(OWNER_ID, f"📩 <b>নতুন মুভি রিকোয়েস্ট!</b>\n\n🎬 <b>{title}</b>\n👤 {(tu.get('first_name') or '') if tu else ''} (ID: <code>{wuid}</code>) {uname}\n\n⚙️ প্যানেল → রিকোয়েস্ট ট্যাবে সব দেখা যাবে।", parse_mode="HTML", disable_web_page_preview=True)
+    except Exception: pass
+    return {"ok": True}
+
+@app.get("/api/admin/requests")
+async def admin_get_requests(auth: bool = Depends(verify_admin)):
+    # 📋 প্যানেলের "রিকোয়েস্ট" ট্যাব — সর্বশেষ ২০০টা রিকোয়েস্ট
+    rows = await db.movie_requests.find({}).sort("created_at", -1).limit(200).to_list(200)
+    for r in rows: r["_id"] = str(r["_id"])
+    return rows
+
+class RequestUpdateModel(BaseModel):
+    id: str
+    title: str = None
+    status: str = None
+
+@app.post("/api/admin/request/update")
+async def admin_request_update(d: RequestUpdateModel, auth: bool = Depends(verify_admin)):
+    # ✏️ অ্যাডমিন রিকোয়েস্ট বদলাতে পারবে: টাইটেল এডিট + স্ট্যাটাস (pending ↔ done)
+    upd = {}
+    if d.title is not None and d.title.strip(): upd["title"] = d.title.strip()[:120]
+    if d.status in ("pending", "done"): upd["status"] = d.status
+    if not upd: return {"ok": False}
+    try:
+        await db.movie_requests.update_one({"_id": ObjectId(d.id)}, {"$set": upd})
+        return {"ok": True}
+    except Exception:
+        return {"ok": False}
+
+@app.delete("/api/admin/request/{rid}")
+async def admin_request_delete(rid: str, auth: bool = Depends(verify_admin)):
+    try:
+        await db.movie_requests.delete_one({"_id": ObjectId(rid)})
+        return {"ok": True}
+    except Exception:
+        return {"ok": False}
+
+
+# ==========================================
+# 🔔 মুভি অ্যালার্ট নোটিফায়ার (নতুন ফিচার): ইউজার মিনি-অ্যাপে আসন্ন মুভিতে "Alert দিন" চাপলে
+# movie_alerts-এ চাবি জমা হয়। নতুন মুভি আপলোড হতেই টাইটেল মিলিয়ে (নরমালাইজ + fuzzy-match)
+# যাদের অ্যালার্ট অন ছিল তাদের বটে মেসেজ + Watch Now বাটন যায় — এক ইউজার একবারই।
+# ==========================================
+def _norm_title(t):
+    try: return re.sub(r'\s+', ' ', str(t or '').strip().lower())
+    except Exception: return str(t or '').strip().lower()
+
+async def notify_alert_users(title, movie_id=None):
+    try:
+        norm = _norm_title(title)
+        if not norm: return 0
+        alerts = await db.movie_alerts.find({}).to_list(500)
+        sent = 0
+        for a in alerts:
+            an = _norm_title(a.get("title"))
+            if not an: continue
+            ratio = difflib.SequenceMatcher(None, norm, an).ratio()
+            matched = (norm == an) or (an in norm) or (norm in an) or ratio >= 0.82
+            if not matched: continue
+            try:
+                deep = f"https://t.me/{BOT_USERNAME}?startapp={movie_id}" if movie_id else (APP_URL or f"https://t.me/{BOT_USERNAME}")
+                kb = types.InlineKeyboardMarkup(inline_keyboard=[[types.InlineKeyboardButton(text="🎬 এখনই দেখুন", url=deep)]])
+                await bot.send_message(a["uid"], f"🔔 <b>মুভি অ্যালার্ট!</b>\n\nআপনি যে মুভিটার জন্য অপেক্ষা করছিলেন সেটা এসে গেছে!\n\n🎬 <b>{title}</b>\n\nনিচের বাটনে ট্যাপ করে এখনই দেখুন 👇", parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+                sent += 1
+            except Exception: pass
+            try: await db.movie_alerts.delete_one({"_id": a["_id"]})
+            except Exception: pass
+        if sent: print(f"🔔 Alert sent to {sent} user(s) for '{title}'")
+        return sent
+    except Exception as e:
+        print(f"alert notify error: {e}")
+        return 0
 
 # ==========================================
 # 11. Main Application Startup
