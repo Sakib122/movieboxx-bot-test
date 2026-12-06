@@ -923,13 +923,13 @@ GROUP_SEARCH_DEBUG = os.getenv("GROUP_SEARCH_DEBUG", "0") == "1"
 
 # এই সাধারণ চ্যাট-শব্দগুলো সার্চ-ম্যাচে ধরা হয় না ('রঘু ডাকাত টা দেও' → 'রঘু ডাকাত' খোঁজে)
 GROUP_SEARCH_FILLERS = {
-    "মুভি", "মুবি", "movie", "movies", "film", "নাম", "name", "দেখাও", "দেখো",
+    "মুভি", "মুভি", "movie", "movies", "film", "নাম", "name", "দেখাও", "দেখো",
     "দেও", "দাও", "চাই", "chai", "লিংক", "link", "please", "pls", "plx",
     "ভাই", "bro", "কই", "এর", "টা", "টি", "দিবে", "দিবো", "দিও", "send", "do",
     "নতুন", "আছে", "হবে", "দেখি", "চলো", "কি", "কী", "নাকি", "লাগবে", "খুঁজছি",
     "খুজতেছি", "চাচ্ছি", "need", "want", "give", "old", "new", "একটা", "টার",
     # 🗣️ ভাষা/কোয়ালিটি-শব্দও চ্যাট-শব্দ — "2026 হিন্দি ডাব" জাতীয় সার্চও বটের মতোই রেসপন্স পাক
-    "হিন্দি", "হিন্দী", "বাংলা", "তামিল", "তেলুগু", "ইংলিশ", "ইংরেজি", "ইংরাজি",
+    "হিন্দি", "হিন্দি", "বাংলা", "তামিল", "তেলুগু", "ইংলিশ", "ইংরেজি", "ইংরাজি",
     "ডাব", "ডাবড", "ডাবিং", "hindi", "bangla", "bengali", "tamil", "telugu",
     "english", "dub", "dubbed", "dubbing", "hd", "full", "সিনেমা", "cinema", "ওয়েবসিরিজ",
 }
@@ -3444,6 +3444,51 @@ async def web_ui(request: Request):
             .req-send { width: 100%; background: linear-gradient(90deg, #f59e0b, #ef4444); border: none; color: #fff; font-weight: 900; font-size: 14px; padding: 13px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif; }
             .req-send:active { transform: scale(0.97); }
 
+            /* ═════════════════════════════════════════════════════════════
+               THEME v5 REFINEMENT — premium navy-cyan ekbastro:
+               1) poster-card text readability (title/lang/quality badge clear)
+               2) cat-chips: single-row horizontal scroll (friend-style)
+               3) sob purono red/gold accent ek jaaygay navy-cyan
+               ═════════════════════════════════════════════════════════════ */
+
+            /* 1) Home feed card — lekhata shobsom naazar porbe */
+            .movie-title { font-size: 14.5px !important; font-weight: 800 !important; letter-spacing: 0.2px; color: #F8FAFC !important; }
+            .movie-info { background: rgba(7, 13, 26, 0.92) !important; border-top: 1px solid rgba(34, 211, 238, 0.12); }
+            body.oled-mode .movie-info { background: rgba(3, 5, 9, 0.92) !important; }
+            .lang-badge { background: rgba(3, 10, 22, 0.94) !important; color: #FFFFFF !important; border: 1px solid rgba(34, 211, 238, 0.55) !important; font-size: 10px !important; padding: 4px 8px !important; backdrop-filter: blur(6px); }
+            .quality-pills { background: rgba(3, 10, 22, 0.94) !important; color: #FFFFFF !important; border: 1px solid rgba(56, 189, 248, 0.5) !important; font-size: 10px !important; padding: 4px 8px !important; backdrop-filter: blur(6px); }
+            .mini-title { color: #F8FAFC; }
+            .spot-meta { color: #A9B7D6 !important; }
+
+            /* 2) Category chips — ek laine horizontal scroll (friend-er moto), ghure dekha sohoje */
+            .cat-row { flex-wrap: nowrap !important; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding: 13px 15px 9px 15px; scroll-snap-type: x proximity; }
+            .cat-row::-webkit-scrollbar { display: none; }
+            .cat-chip { flex-shrink: 0; scroll-snap-align: start; padding: 8px 15px; font-weight: 700; }
+
+            /* 3) Section icon + wrapper — shudhu navy-cyan family */
+            .section-header i { color: #22D3EE !important; }
+            .trending-section-wrapper { background: rgba(12, 20, 38, 0.55) !important; border-color: #1D2C4A !important; }
+            body.oled-mode .trending-section-wrapper { background: #030509 !important; border-color: #101620 !important; }
+
+            /* 4) Pinned badge + NEW/rank badge recolor */
+            .spot-badge { background: linear-gradient(90deg, #22D3EE, #3B82F6) !important; box-shadow: 0 4px 14px rgba(34, 211, 238, 0.45) !important; }
+            .mini-new { background: linear-gradient(135deg, #22D3EE, #3B82F6) !important; color: #04202B !important; }
+            .mini-rank { background: rgba(3, 10, 22, 0.9) !important; border: 1px solid rgba(34, 211, 238, 0.5); color: #67E8F9 !important; }
+
+            /* 5) History card recolor */
+            .hist-card { background: #0A1220 !important; border-color: #1D2C4A !important; }
+            body.oled-mode .hist-card { background: #030509 !important; border-color: #101620 !important; }
+            .hist-badge { background: linear-gradient(90deg, #22D3EE, #3B82F6) !important; }
+            .hist-watch { color: #67E8F9 !important; }
+
+            /* 6) Request modal recolor */
+            .req-input:focus { border-color: #22D3EE !important; box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.15) !important; }
+            .req-send { background: linear-gradient(90deg, #3B82F6, #8B5CF6) !important; }
+
+            /* 7) Upcoming chip-er count pill (sob kota category-e kota movie ache) */
+            .upc-chip b { background: rgba(34, 211, 238, 0.18); border-radius: 99px; padding: 1px 7px; font-size: 10px; font-weight: 800; margin-left: 2px; color: #67E8F9; }
+            .upc-chip.active b { background: rgba(255, 255, 255, 0.3); color: #fff; }
+
         </style>
     </head>
     <body>
@@ -3474,6 +3519,10 @@ async def web_ui(request: Request):
                 <div class="cat-chip" onclick="verify18(this)">ADULT CONTENT</div>
             </div>
             
+            <!-- 🏠 হোম-ফিড এক্সট্রা সেকশন (ব্যানার/পিন/ট্রেন্ডিং/আজকের আপলোড/TMDB আপকামিং):
+                 ক্যাটাগরি চিপে ক্লিক করলেই পুরোটা সাথে সাথে লুকিয়ে গিয়ে নিচে ক্যাটাগরির মুভি লিস্ট চলে আসবে —
+                 ২৪ ঘণ্টা/আজকের পোস্ট স্ক্রল করে খুঁজতে হবে না (মালিকের নির্দেশ) -->
+            <div id="homeFeedExtras">
             <!-- 📅 আসন্ন মুভি ব্যানার (নতুন): ক্লিক করলে আসন্ন ক্যাটালগ মোডাল — Alert অন করলে মুভি আপলোড হতেই বটে নোটিফিকেশন -->
             <div class="upc-banner" id="upcBanner" onclick="openUpcModal()">
                 <div class="upc-banner-txt">📅 <b id="upcBannerCount">আসন্ন নতুন মুভি</b> আসছে (বাংলা/হিন্দি/তামিল/ইংরেজি/সাউথ) — এখনই Alert অন করে রাখুন!</div>
@@ -3521,7 +3570,7 @@ async def web_ui(request: Request):
               <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; padding: 0 4px;">
                 <div style="display: flex; align-items: center; gap: 6px;">
                   <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 10px #22c55e;"></span>
-                  <span style="font-size: 13px; font-weight: 800; background: linear-gradient(90deg, #fbbf24, #ef4444); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">🔥 আপকামিং মুভি রিলিজ</span>
+                  <span style="font-size: 13px; font-weight: 800; background: linear-gradient(90deg, #22D3EE, #818CF8); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">🔥 আপকামিং মুভি রিলিজ</span>
                 </div>
                 <button onclick="event.stopPropagation(); openUpcModal()" style="font-size: 10px; font-weight: 800; color: #67E8F9; background: rgba(34, 211, 238, 0.12); padding: 4px 10px; border-radius: 99px; border: 1px solid rgba(34, 211, 238, 0.4); cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif;">ক্লিক করে বিস্তারিত দেখুন →</button>
               </div>
@@ -3556,6 +3605,7 @@ async def web_ui(request: Request):
                 </div>
               </div>
             </div>
+            </div><!-- /homeFeedExtras -->
 
             <style>
               #tmdb-carousel::-webkit-scrollbar { display: none; }
@@ -3633,7 +3683,7 @@ async def web_ui(request: Request):
                 document.getElementById("modal-countdown").innerText = "⏳ কাউন্টডাউন: " + getBadgeText(m.diffDays);
                 document.getElementById("modal-overview").innerText = m.overview || "এই মুভির কাহিনী সংক্ষেপ এখনো প্রকাশ করা হয়নি। খুব শীঘ্রই আপডেট করা হবে!";
                 const ab = document.getElementById("tmdbAlertBtn");
-                if (ab) { const on = myAlerts.indexOf('tmdb_' + m.id) !== -1; ab.textContent = on ? '🔔 Alert অন আছে ✓' : '🔔 রিলিজ অ্যালার্ট অন করুন'; ab.style.background = on ? 'linear-gradient(90deg, #059669, #10b981)' : 'linear-gradient(90deg, #f59e0b, #dc2626)'; }
+                if (ab) { const on = myAlerts.indexOf('tmdb_' + m.id) !== -1; ab.textContent = on ? '🔔 Alert অন আছে ✓' : '🔔 রিলিজ অ্যালার্ট অন করুন'; ab.style.background = on ? 'linear-gradient(90deg, #059669, #10b981)' : 'linear-gradient(90deg, #22D3EE, #0EA5E9)'; }
 
                 const modal = document.getElementById("tmdb-modal");
                 modal.style.display = "flex";
@@ -3650,7 +3700,7 @@ async def web_ui(request: Request):
                     if (d.on) { myAlerts.push(key); mbVibrate('success'); tg.showAlert('🔔 Alert অন করা হয়েছে! মুভিটা অ্যাপে আপলোড হতেই বট আপনাকে জানিয়ে দেবে। 🎬'); }
                     else { myAlerts = myAlerts.filter(function(x) { return x !== key; }); tg.showAlert('🔕 Alert বন্ধ করা হয়েছে।'); }
                     const ab = document.getElementById("tmdbAlertBtn");
-                    if (ab) { ab.textContent = d.on ? '🔔 Alert অন আছে ✓' : '🔔 রিলিজ অ্যালার্ট অন করুন'; ab.style.background = d.on ? 'linear-gradient(90deg, #059669, #10b981)' : 'linear-gradient(90deg, #f59e0b, #dc2626)'; }
+                    if (ab) { ab.textContent = d.on ? '🔔 Alert অন আছে ✓' : '🔔 রিলিজ অ্যালার্ট অন করুন'; ab.style.background = d.on ? 'linear-gradient(90deg, #059669, #10b981)' : 'linear-gradient(90deg, #22D3EE, #0EA5E9)'; }
                   } else tg.showAlert('⚠️ Alert সেভ করা যায়নি, আবার চেষ্টা করুন।');
                 } catch(e) { tg.showAlert('⚠️ নেটওয়ার্ক সমস্যা!'); }
               };
@@ -3764,10 +3814,10 @@ async def web_ui(request: Request):
             })();
             </script>
 
-            <!-- ✅ RECENTLY ADDED HEADER (💰 ট্রেন্ডিং-এর নিচের 300x250 ব্যানার সরানো হয়েছে — অ্যাড এখন উপরে স্টিকি টপ বারে) -->
+            <!-- ✅ RECENTLY ADDED HEADER — ক্যাটাগরি ক্লিক করলে এই হেডারেই ক্যাটাগরির নাম বসে যায় (যেমন: 🇧🇩 বাংলা মুভি) -->
             <div style="padding: 0 15px 10px 15px;">
                 <div class="section-header" style="margin-bottom: 5px; margin-left: 0px;">
-                    <i class="fa-solid fa-clock"></i> Recently Added
+                    <i class="fa-solid fa-clock" id="recentlyHeaderIcon"></i>&nbsp;<span id="recentlyHeaderText">Recently Added</span>
                 </div>
             </div>
 
@@ -3837,18 +3887,9 @@ async def web_ui(request: Request):
             <div class="modal-content">
                 <button class="close-icon" onclick="closeModal('upcModal')"><i class="fa-solid fa-xmark"></i></button>
                 <h2 style="color:#7dd3fc; font-size: 18px;">📅 আপকামিং মুভি ক্যাটালগ</h2>
-                <div class="upc-note">📢 <b>Alert কিভাবে কাজ করে?</b> আপনি যখনই কোনো মুভিতে <b>🔔 Alert</b> বাটনে ক্লিক করবেন — সেই মুভিটা আমাদের অ্যাপে আপলোড করা হমাত্রই <b>সাথে সাথে আপনার কাছে নোটিফিকেশন (Alert) চলে যাবে!</b> তাই প্রিয় মুভিগুলোতে আগেই Alert অন করে রাখুন। 🔔</div>
-                <div class="upc-chips" id="upcChips">
-                    <button class="upc-chip active" onclick="upcFilter('all', this)">✨ সব</button>
-                    <button class="upc-chip" onclick="upcFilter('bn', this)">🇧🇩 বাংলা</button>
-                    <button class="upc-chip" onclick="upcFilter('hi', this)">🇮🇳 হিন্দি</button>
-                    <button class="upc-chip" onclick="upcFilter('ta', this)">🇮🇳 তামিল</button>
-                    <button class="upc-chip" onclick="upcFilter('te', this)">🇮🇳 তেলেগু</button>
-                    <button class="upc-chip" onclick="upcFilter('ml', this)">🇮🇳 মালয়ালম</button>
-                    <button class="upc-chip" onclick="upcFilter('kn', this)">🇮🇳 কন্নড়</button>
-                    <button class="upc-chip" onclick="upcFilter('en', this)">🌐 ইংরেজি</button>
-                    <button class="upc-chip" onclick="upcFilter('ko', this)">🇰🇷 কোরিয়ান</button>
-                </div>
+                <div class="upc-note">📢 <b>Alert কিভাবে কাজ করে?</b> আপনি যখনই কোনো মুভিতে <b>🔔 Alert</b> বাটনে ক্লিক করবেন — সেই মুভিটা আমাদের অ্যাপে আপলোড করা হওমাত্রই <b>সাথে সাথে আপনার কাছে নোটিফিকেশন (Alert) চলে যাবে!</b> তাই প্রিয় মুভিগুলোতে আগেই Alert অন করে রাখুন। 🔔</div>
+                <!-- 🏷️ ফ্রেন্ড-স্টাইল গ্রুপ-চিপ (সংখ্যাসহ): সব / বাংলা / হিন্দি / হিন্দি-সাউথ / ইংলিশ / অন্যান্য — চিপগুলো JS থেকে সংখ্যা ধরে বানানো হয় -->
+                <div class="upc-chips" id="upcChips"></div>
                 <div class="upc-grid" id="upcGrid"><div style="grid-column: 1/-1; text-align: center; color: #64748b; padding: 20px;">লোড হচ্ছে...</div></div>
             </div>
         </div>
@@ -4076,6 +4117,8 @@ async def web_ui(request: Request):
             // হোম কনটেন্টে padding-top দিয়ে যাতে অ্যাড বার কোনো কার্ড ঢেকে না দেয়
             function updateTopAdBar() {
                 let bar = document.getElementById('topAdBar'); if (!bar) return;
+                /* 🛠 ফিক্স: ব্যানার-টগল OFF থাকলে খালি কালো স্ট্রিপ দেখাবে না — বার পুরোপুরি লুকাবে */
+                if (AD_BANNERS_ON === false) { bar.classList.remove('show'); let homeSec = document.getElementById('tabHome'); if (homeSec) homeSec.style.paddingTop = ''; return; }
                 let header = document.querySelector('header');
                 if (header) bar.style.top = header.offsetHeight + 'px';
                 let active = document.querySelector('.page-section.active');
@@ -4090,7 +4133,7 @@ async def web_ui(request: Request):
                 document.querySelectorAll('.page-section').forEach(function(el) { el.classList.remove('active'); });
                 document.querySelectorAll('.nav-item').forEach(function(el) { el.classList.remove('active'); });
                 // 🔙 noReload: ব্যাক করে ফেরার সময় হোম ফিড আবার লোড/রিসেট হবে না — আগের অবস্থাই থাকবে
-                if(tabName === 'home' && !opts.noReload) { activeCat = 'Home'; homeCurrentPage = 1; document.querySelectorAll('.cat-chip').forEach(function(el) { el.classList.remove('active'); }); var fc = document.querySelector('.cat-chip'); if(fc) fc.classList.add('active'); }
+                if(tabName === 'home' && !opts.noReload) { activeCat = 'Home'; homeCurrentPage = 1; document.querySelectorAll('.cat-chip').forEach(function(el) { el.classList.remove('active'); }); var fc = document.querySelector('.cat-chip'); if(fc) fc.classList.add('active'); applyCatMode(); }
                 document.getElementById('tab' + tabName.charAt(0).toUpperCase() + tabName.slice(1)).classList.add('active');
                 if(btnEl) btnEl.classList.add('active');
                 if(tabName === 'home' && !opts.noReload) loadHomeMovies(1);
@@ -4098,7 +4141,46 @@ async def web_ui(request: Request):
                 updateTopAdBar();
                 if (!opts.noScrollTop) window.scrollTo({top:0, behavior:'smooth'});
             }
-            function filterCat(cat, btnEl) { activeCat = cat; homeCurrentPage = 1; document.querySelectorAll('.cat-chip').forEach(function(el) { el.classList.remove('active'); }); btnEl.classList.add('active'); loadHomeMovies(1); }
+            /* 🏷️ ক্যাটাগরির বাংলা নাম + আইকন — ক্যাটাগরি ক্লিক করলে "Recently Added" হেডার বদলে এই নাম দেখাবে */
+            const CAT_BN_LABEL = {
+                'Home':          ['fa-clock', 'Recently Added'],
+                'Bangla':        ['fa-clapperboard', '🇧🇩 বাংলা মুভি'],
+                'Bangla Dubbed': ['fa-clapperboard', '🇧🇩 বাংলা ডাবড মুভি'],
+                'Hindi Dubbed':  ['fa-clapperboard', '🇮🇳 হিন্দি ডাবড মুভি'],
+                'Hollywood':     ['fa-clapperboard', '🌐 হলিউড মুভি'],
+                'Web Series':    ['fa-tv', '📺 ওয়েব সিরিজ'],
+                'K-Drama':       ['fa-tv', '🇰🇷 কে-ড্রামা'],
+                'Anime':         ['fa-dragon', '🇯🇵 অ্যানিমে'],
+                'Horror':        ['fa-ghost', '👻 হরর মুভি'],
+                'Adult Content': ['fa-triangle-exclamation', '🔞 ১৮+ কনটেন্ট'],
+            };
+            /* 🎯 ক্যাটাগরি অটো-জাম্প (মালিকের নির্দেশ): BANGLA/HINDI চিপে ক্লিক করলেই ২৪ ঘণ্টা/আজকের পোস্ট/পিন/ব্যানার
+               সব লুকিয়ে যাবে, "Recently Added" হেডার বদলে ক্যাটাগরির নাম (যেমন "বাংলা মুভি") বসবে আর নিচে সরাসরি সেই ক্যাটাগরির মুভিগুলো দেখাবে।
+               HOME চিপে ক্লিক করলে আগের মতো সব সেকশনসহ পুরো হোম-ফিড ফিরে আসবে। */
+            function applyCatMode() {
+                const isHome = (activeCat === 'Home');
+                const ex = document.getElementById('homeFeedExtras');
+                if (ex) ex.style.display = isHome ? 'block' : 'none';
+                const info = CAT_BN_LABEL[activeCat] || CAT_BN_LABEL['Home'];
+                const ic = document.getElementById('recentlyHeaderIcon');
+                const tx = document.getElementById('recentlyHeaderText');
+                if (ic) ic.className = 'fa-solid ' + info[0];
+                if (tx) tx.textContent = info[1];
+            }
+            function filterCat(cat, btnEl) {
+                activeCat = cat; homeCurrentPage = 1;
+                document.querySelectorAll('.cat-chip').forEach(function(el) { el.classList.remove('active'); });
+                if (btnEl) btnEl.classList.add('active');
+                applyCatMode();
+                loadHomeMovies(1);
+                /* 🎯 অটো-জাম্প: ক্যাটাগরির লিস্টে চোখ সরাসরি যাবে — নিচে স্ক্রল করতে হবে না; HOME-এ ফিরলে টপে */
+                setTimeout(function() {
+                    if (cat !== 'Home') {
+                        const anchor = document.getElementById('recentlyHeaderText');
+                        if (anchor && anchor.scrollIntoView) anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    } else { window.scrollTo({ top: 0, behavior: 'smooth' }); }
+                }, 150);
+            }
             
             function verify18(btnEl) { active18Btn = btnEl; if(localStorage.getItem('isAdult')) { if(btnEl) filterCat('Adult Content', btnEl); } else { document.getElementById('ageModal').style.display = 'flex'; } }
             // 🔞 "হ্যাঁ, আমি ১৮+" চাপলে: ভেরিফাই সেভ → হোম + সার্চ (সার্চ লেখা থাকলে) + ফেভরিট — সব লিস্ট রিফ্রেশ,
@@ -4360,8 +4442,9 @@ async def web_ui(request: Request):
             // এপিসোড নামের ধরন ধরা: সব কোয়ালিটি "EP ..." হলে চিপে "EP 1-10" লেখা হবে, "Part ..." হলে "Part 1-10", নাহলে শুধু "1-10"
             function detectSeriesLabel(files) {
                 try {
-                    if (files.length && files.every(function(f) { return /^ep\b/i.test((f.quality || '').trim()); })) return 'EP';
-                    if (files.length && files.every(function(f) { return /^part\b/i.test((f.quality || '').trim()); })) return 'Part';
+                    /* 🚠 ফিক্স: Python স্ট্রিংে \b ব্যাক্স্পেস ব্যাক্সপেইন হয়ে রেজেক্স ভাঙা পড়ত — এখন indexOf দিয়ে নিরাপদ */
+                    if (files.length && files.every(function(f) { const q = (f.quality || '').trim().toLowerCase(); return q === 'ep' || q.indexOf('ep ') === 0 || q.indexOf('ep:') === 0; })) return 'EP';
+                    if (files.length && files.every(function(f) { const q = (f.quality || '').trim().toLowerCase(); return q === 'part' || q.indexOf('part ') === 0 || q.indexOf('part:') === 0; })) return 'Part';
                 } catch(e) {}
                 return '';
             }
@@ -5302,20 +5385,40 @@ async def web_ui(request: Request):
                 });
                 return adm.concat(tm);
             }
-            /* 🏷️ অ্যাডমিন আপকামিং টাইটেল থেকে ভাষা চেনা — প্রতিটা ভাষা আলাদা ক্যাটাগরিতে যাবে */
+                        /* 🏷️ অ্যাডমিন আপকামিং টাইটেল থেকে ভাষা চেনা — প্রতিটা ভাষা আলাদা ক্যাটাগরিতে যাবে */
             function upcLangKeyOf(title) {
                 const t = (title || '').toLowerCase();
                 if (/(bangla|bengali|বাংলা)/.test(t)) return 'bn';
                 if (/(tamil|তামিল)/.test(t)) return 'ta';
                 if (/(telugu|তেলেগু)/.test(t)) return 'te';
                 if (/(malayalam|মালয়ালম)/.test(t)) return 'ml';
-                if (/(kannada|কন্নড়)/.test(t)) return 'kn';
+                if (/(kannada|কন্নড)/.test(t)) return 'kn';
+                if (/(punjabi|পাঞ্জাবি)/.test(t)) return 'pa';
                 if (/(korean|কোরিয়ান)/.test(t)) return 'ko';
                 if (/(english|hollywood|ইংরেজি)/.test(t)) return 'en';
-                if (/(hindi|south|punjabi|হিন্দি|সাউথ|dubbed)/.test(t)) return 'hi';
+                if (/(hindi|south|হিন্দি|সাউথ|dubbed)/.test(t)) return 'hi';
                 return '';
             }
-            const UPC_LANG_LABEL = { bn: '🇧🇩 বাংলা', hi: '🇮🇳 হিন্দি', ta: '🇮🇳 তামিল', te: '🇮🇳 তেলেগু', ml: '🇮🇳 মালয়ালম', kn: '🇮🇳 কন্নড়', en: '🌐 ইংরেজি', ko: '🇰🇷 কোরিয়ান', other: '🎬 মুভি' };
+            /* 🗂️ ফ্রেন্ড-স্টাইল গ্রুপিং: বাংলা / হিন্দি / হিন্দি-সাউথ / ইংলিশ / অন্যান্য — চিপে মুট সংখ্যাসহ দেখানো হয় */
+            function upcGroupOf(r) {
+                const L = r.lang || '';
+                if (L === 'bn') return 'bangla';
+                if (L === 'hi') return 'hindi';
+                if (['ta','te','ml','kn','pa','mr','gu','ur'].indexOf(L) !== -1) return 'south';
+                if (L === 'en') return 'english';
+                return 'other';
+            }
+            const UPC_GROUP_ORDER = ['all', 'bangla', 'hindi', 'south', 'english', 'other'];
+            const UPC_GROUP_META = {
+                all:     { label: '✨ সব' },
+                bangla:  { label: '🇧🇩 বাংলা' },
+                hindi:   { label: '🇮🇳 হিন্দি' },
+                south:   { label: '🇮🇳 হিন্দি/সাউথ' },
+                english: { label: '🌐 ইংলিশ' },
+                other:   { label: '🎬 অন্যান্য' }
+            };
+            const UPC_LANG_LABEL = { bn: '🇧🇩 বাংলা', hi: '🇮🇳 হিন্দি', ta: '🇮🇳 তামিল', te: '🇮🇳 তেলেগু', ml: '🇮🇳 মালয়ালম', kn: '🇮🇳 কন্নড', pa: '🇮🇳 পাঞ্জাবি', en: '🌐 ইংরেজি', ko: '🇰🇷 কোরিয়ান' };
+            function upcCardLangLabel(r) { return UPC_LANG_LABEL[r.lang] || UPC_GROUP_META[upcGroupOf(r)].label; }
             async function loadUpcCatalog() {
                 document.getElementById('upcGrid').innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#64748b; padding:20px;">লোড হচ্ছে...</div>';
                 try {
@@ -5324,12 +5427,8 @@ async def web_ui(request: Request):
                 } catch(e) { window.__upcAll = window.__upcAll || []; }
                 renderUpcGrid();
             }
-            function upcFilter(f, btn) {
-                upcActiveFilter = f;
-                document.querySelectorAll('#upcChips .upc-chip').forEach(function(c) { c.classList.remove('active'); });
-                btn.classList.add('active');
-                renderUpcGrid();
-            }
+            /* 🏷️ চিপ-ক্লিক: গ্রুপ-ইন্ডেক্স থেকে কী অ্যাক্টিভ হবে */
+            function upcFilterIdx(gi) { upcActiveFilter = UPC_GROUP_ORDER[gi] || 'all'; renderUpcGrid(); }
             function upcCountdown(dateStr) {
                 try {
                     if (!dateStr) return '';
@@ -5351,20 +5450,41 @@ async def web_ui(request: Request):
                 }
                 return upcCountdown(dateStr);
             }
+            /* 👑 King (শাহরুখ খান) সবার আগে — হিন্দি ক্যাটাগরি ও সব-লিস্টের একদম সামনে থাকবে (মালিকের নির্দেশ) */
+            function upcIsKing(r) {
+                const t = (r.title || '').trim().toLowerCase();
+                if (upcGroupOf(r) !== 'hindi') return false;
+                if (t === 'king') return true;
+                /* "King (2026)", "King: ...", "King - ..." — কিন্তু "King of Kotha" না */
+                return t.indexOf('king (') === 0 || t.indexOf('king:') === 0 || t.indexOf('king -') === 0;
+            }
             function renderUpcGrid() {
-                let list = upcUnifiedList();
-                if (upcActiveFilter !== 'all') list = list.filter(function(r) { return r.lang === upcActiveFilter; });
+                const all = upcUnifiedList();
+                /* 🏷️ চিপ সেট: গ্রুপ-ভিত্তিক + প্রতিটাতে মুট সংখ্যা (ফ্রেন্ডের বয়ের মতো) */
+                const counts = { all: all.length, bangla: 0, hindi: 0, south: 0, english: 0, other: 0 };
+                all.forEach(function(r) { counts[upcGroupOf(r)]++; });
+                const chipsBox = document.getElementById('upcChips');
+                if (chipsBox) {
+                    chipsBox.innerHTML = UPC_GROUP_ORDER.map(function(g) {
+                        const on = (upcActiveFilter === g) ? ' active' : '';
+                        return '<button class="upc-chip' + on + '" onclick="upcFilterIdx(' + UPC_GROUP_ORDER.indexOf(g) + ')">' + UPC_GROUP_META[g].label + ' <b>' + counts[g] + '</b></button>';
+                    }).join('');
+                }
+                let list = (upcActiveFilter === 'all') ? all.slice() : all.filter(function(r) { return upcGroupOf(r) === upcActiveFilter; });
                 list.sort(function(a, b) {
                     const da = a.date ? new Date(a.date).getTime() : Infinity;
                     const db = b.date ? new Date(b.date).getTime() : Infinity;
                     return da - db;
                 });
+                /* 👑 King সবার আগে */
+                const kings = list.filter(upcIsKing);
+                if (kings.length) list = kings.concat(list.filter(function(r) { return !upcIsKing(r); }));
                 const grid = document.getElementById('upcGrid');
-                if (!list.length) { grid.innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#64748b; padding:24px;">এই ক্যাটাগরিতে এখনো আপকামিং মুভি নেই!</div>'; return; }
+                if (!list.length) { grid.innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#64748b; padding:24px;">এই ক্যাটাগরিতে এখনো আপকামিং মুবি নেই!</div>'; return; }
                 window.__upcList = list;
                 grid.innerHTML = list.map(function(r, i) {
                     const on = myAlerts.indexOf(r.key) !== -1;
-                    const label = UPC_LANG_LABEL[r.lang] || UPC_LANG_LABEL.other;
+                    const label = upcCardLangLabel(r);
                     return '<div class="upc-card">' +
                         '<div class="upc-card-img"><img src="' + r.img + '" loading="lazy" onerror="this.style.opacity=0">' +
                         '<span class="upc-lang">' + label + '</span>' +
@@ -5383,7 +5503,7 @@ async def web_ui(request: Request):
                     const res = await fetch('/api/alert/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: INIT_DATA, upc_id: r.key, title: r.title || '' }) });
                     const d = await res.json();
                     if (d && d.ok) {
-                        if (d.on) { myAlerts.push(r.key); mbVibrate('success'); tg.showAlert('🔔 Alert অন করা হয়েছে! এই মুভিটা অ্যাপে আপলোড করা হমাত্রই সাথে সাথে আপনার কাছে নোটিফিকেশন চলে যাবে। 🎬'); }
+                        if (d.on) { myAlerts.push(r.key); mbVibrate('success'); tg.showAlert('🔔 Alert অন করা হয়েছে! এই মুভিটা অ্যাপে আপলোড করা হওমাত্রই সাথে সাথে আপনার কাছে নোটিফিকেশন চলে যাবে। 🎬'); }
                         else { myAlerts = myAlerts.filter(function(x) { return x !== r.key; }); tg.showAlert('🔕 Alert বন্ধ করা হয়েছে।'); }
                         renderUpcGrid();
                     } else { tg.showAlert('⚠️ Alert সেভ করা যায়নি, আবার চেষ্টা করুন।'); }
@@ -5600,7 +5720,7 @@ async def web_ui(request: Request):
             }
             
             // বুটস্ট্র্যাপ অর্ডার: আগে ডিপ-লিংক চেক (is_new ঠিক করার জন্য), তারপর ইউজার রেজিস্ট্রেশন ও লিস্ট লোড
-            (async function(){ updateTopAdBar(); await openFromDeepLink(); loadAdSettings(); recoverPendingGate(); fetchUserInfo(); loadHomeMovies(1); loadFavorites(); loadTrending(); loadPinned(); loadMyAlerts(); loadUpcomingBanner(); loadHistory(); loadToday(); setInterval(loadAdSettings, 5*60*1000); })();
+            (async function(){ updateTopAdBar(); applyCatMode(); await openFromDeepLink(); loadAdSettings(); recoverPendingGate(); fetchUserInfo(); loadHomeMovies(1); loadFavorites(); loadTrending(); loadPinned(); loadMyAlerts(); loadUpcomingBanner(); loadHistory(); loadToday(); setInterval(loadAdSettings, 5*60*1000); })();
         </script>
     </body></html>'''
     
@@ -5716,7 +5836,8 @@ async def attach_series_tags(movies):
 @app.get("/api/list")
 async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home"):
     if uid in banned_cache: return {"movies": [], "total_pages": 0}
-    limit = 20
+    # 📄 মালিকের নির্দেশ: হোম পেজে কম কমে ৪০টা মুভি দেখাবে — তারপর Page 2-তে যাবে (আগে ২০ ছিল)
+    limit = 40
     unlocked_ids = []
     if uid != 0:
         time_limit = datetime.datetime.utcnow() - datetime.timedelta(hours=24)
@@ -6319,6 +6440,7 @@ async def get_favs(uid: int):
     pipeline = [{"$match": {"title": {"$in": fav_titles}}}, {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}]
     movies = await db.movies.aggregate(pipeline).to_list(len(fav_titles))
     for m in movies:
+        m["title"] = m["_id"]  # 🚠 ফিক্স: গ্রুপ-আইডের দেখা টাইটেল "title"-এ কপী — নইলে ফেভারিট কার্ডে "undefined" দেখায়
         m["is_adult"] = is_adult_movie(m)
         m["files"] = sort_series_files(m["files"])  # 🎬 এপিসোড ন্যাচারাল সর্ট
     await attach_series_tags(movies)  # 🏷️ NEW/END ট্যাগ এমবেড
@@ -6549,7 +6671,9 @@ async def web_get_saved(uid: int):
     if not saved_titles: return []
     pipeline = [{"$match": {"title": {"$in": saved_titles}}}, {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}]
     movies = await db.movies.aggregate(pipeline).to_list(len(saved_titles))
-    for m in movies: m["is_adult"] = is_adult_movie(m)
+    for m in movies:
+        m["title"] = m["_id"]  # 🚠 ফিক্স: সেভ-লেটের কার্ডেও "undefined" এমন সমস্যা থাকলে না যেনে
+        m["is_adult"] = is_adult_movie(m)
     return movies
 
 # ==========================================
@@ -6603,6 +6727,8 @@ async def web_get_history(uid: int):
         order = {t: i for i, t in enumerate(titles)}
         movies.sort(key=lambda mm: order.get(mm["_id"], 999))
         for m in movies:
+            # 🛠 ফিক্স: টাইটেল-গ্রুপ করা রো-তে "title" কপি করা হতো না — কার্ডে "undefined" দেখাচ্ছিল
+            m["title"] = m["_id"]
             m["is_adult"] = is_adult_movie(m)
             m["files"] = sort_series_files(m["files"])
         return movies
@@ -6643,6 +6769,9 @@ async def get_pinned_movies():
         order = {t: i for i, t in enumerate(titles)}
         movies.sort(key=lambda mm: order.get(mm["_id"], 999))
         for m in movies:
+            # 🛠 ফিক্স: গ্রুপ-পাইপলাইনে টাইটেল "_id"-তে থাকে, "title"-এ কপি করা হতো না —
+            # ফলে পিন স্লাইডারের কার্ডে মুভির নামের বদলে "undefined" দেখাচ্ছিল (মালিকের রিপোর্ট)।
+            m["title"] = m["_id"]
             m["is_adult"] = is_adult_movie(m)
             m["files"] = sort_series_files(m["files"])
         return movies
