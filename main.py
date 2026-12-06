@@ -3313,94 +3313,107 @@ async def web_ui(request: Request):
          }
 
             /* ═══════════════════════════════════════════════════════════
-               🎨 THEME v3 — টোটাল ব্ল্যাক × সিনেমা-গোল্ড (মালিকের চূড়ান্ত নির্দেশ:
-               পুরোটাই কালো — পোস্টারের সাথে মানানসই, আকর্ষণীয় গোল্ড×রেড অ্যাকসেন্ট)
+               🎨 THEME v4 — প্রিমিয়াম নেভি-ব্লু (মালিকের নতুন নির্দেশ:
+               রেফারেন্স সাইটের মতো নরম ও হালকা — গাঢ় নেভি × সায়ান-ব্লু-পার্পল
+               অ্যাকসেন্ট; চোখের উপর কম চাপ, দেখতে প্রিমিয়াম)
                সব আগের স্টাইল অক্ষত — শুধু রঙ আর নতুন কম্পোনেন্ট।
                ═══════════════════════════════════════════════════════════ */
-            body { background: #000 !important; }
-            #welcomeScreen { background: radial-gradient(circle at 50% 25%, #1c1509 0%, #0b0805 55%, #000 100%) !important; }
-            .ws-brand { background: linear-gradient(45deg, #fbbf24, #f59e0b, #ef4444) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
-            header { background: rgba(0, 0, 0, 0.96) !important; border-bottom: 1px solid #22222a !important; }
-            body.oled-mode header { background: rgba(0, 0, 0, 0.96) !important; border-color: #1a1a1a !important; }
-            .logo { background: linear-gradient(45deg, #fbbf24, #ef4444) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
-            .hdr-request-btn { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); background: linear-gradient(135deg, #f59e0b, #ef4444); color: #fff; border: none; padding: 8px 15px; border-radius: 999px; font-weight: 800; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.35); font-family: 'Inter', sans-serif; }
+            body { background: #060B16 !important; }
+            #welcomeScreen { background: radial-gradient(circle at 50% 25%, #0F1E3C 0%, #081222 55%, #04070F 100%) !important; }
+            .ws-brand { background: linear-gradient(45deg, #38BDF8, #22D3EE, #818CF8) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
+            header { background: rgba(6, 11, 22, 0.96) !important; border-bottom: 1px solid #14203A !important; }
+            body.oled-mode header { background: rgba(3, 5, 9, 0.96) !important; border-color: #101620 !important; }
+            .logo { background: linear-gradient(45deg, #22D3EE, #818CF8) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
+            #topAdBar { background: rgba(6, 11, 22, 0.97) !important; border-color: #14203A !important; }
+            body.oled-mode #topAdBar { background: rgba(3, 5, 9, 0.97) !important; border-color: #101620 !important; }
+            .hdr-request-btn { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); background: linear-gradient(135deg, #3B82F6, #8B5CF6); color: #fff; border: none; padding: 8px 15px; border-radius: 999px; font-weight: 800; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 4px 14px rgba(99, 102, 241, 0.4); font-family: 'Inter', sans-serif; }
             .hdr-request-btn:active { transform: translateY(-50%) scale(0.94); }
-            .cat-chip { background: #121216 !important; border: 1px solid #2b2b33 !important; color: #b9b9c4 !important; }
-            .cat-chip.active { background: linear-gradient(45deg, #f59e0b, #ef4444) !important; border-color: #f59e0b !important; box-shadow: 0 0 14px rgba(245, 158, 11, 0.4) !important; color: #fff !important; }
-            .movie-card { background: #0b0b0f !important; }
-            body.oled-mode .movie-card { background: #050505 !important; }
-            .movie-card::before { background: linear-gradient(135deg, #b45309, #b91c1c, #f59e0b) !important; }
-            .movie-info { background: rgba(8, 8, 10, 0.78) !important; }
-            .movie-cat-tag { background: rgba(245, 158, 11, 0.9) !important; }
-            .nav-item.active { color: #fbbf24 !important; }
-            .bottom-nav { background: rgba(0, 0, 0, 0.96) !important; border-top: 1px solid #22222a !important; }
-            body.oled-mode .bottom-nav { background: rgba(0, 0, 0, 0.96) !important; border-color: #1a1a1a !important; }
-            .modal-content { background: #0e0e12 !important; border: 1px solid #2b2b33; }
-            body.oled-mode .modal-content { background: #050505 !important; }
-            .search-input { background: #121216 !important; border-color: #2b2b33 !important; }
-            body.oled-mode .search-input { background: #0a0a0a !important; }
-            .sending-open-btn { background: linear-gradient(45deg, #f59e0b, #ef4444) !important; }
+            .cat-chip { background: #0C1526 !important; border: 1px solid #1D2C4A !important; color: #A9B7D6 !important; }
+            .cat-chip.active { background: linear-gradient(135deg, #22D3EE, #6366F1) !important; border-color: transparent !important; box-shadow: 0 4px 14px rgba(34, 211, 238, 0.3) !important; color: #fff !important; }
+            .movie-card { background: #0A1220 !important; }
+            body.oled-mode .movie-card { background: #030509 !important; }
+            .movie-card::before { background: linear-gradient(135deg, #22D3EE, #3B82F6, #8B5CF6) !important; }
+            .movie-info { background: rgba(8, 14, 28, 0.82) !important; }
+            .movie-cat-tag { background: rgba(34, 211, 238, 0.85) !important; color: #04202B !important; }
+            .nav-item.active { color: #22D3EE !important; }
+            .bottom-nav { background: rgba(6, 11, 22, 0.96) !important; border-top: 1px solid #14203A !important; }
+            body.oled-mode .bottom-nav { background: rgba(3, 5, 9, 0.96) !important; border-color: #101620 !important; }
+            .modal-content { background: #0C1526 !important; border: 1px solid #1D2C4A; }
+            body.oled-mode .modal-content { background: #030509 !important; }
+            .search-input { background: #0C1526 !important; border-color: #1D2C4A !important; }
+            body.oled-mode .search-input { background: #030509 !important; }
+            .sending-open-btn { background: linear-gradient(45deg, #3B82F6, #8B5CF6) !important; }
+            .suggest-box { background: #0C1526 !important; border-color: #1D2C4A !important; }
+            .page-btn { background: #0C1526 !important; border-color: #1D2C4A !important; }
+            .page-btn.active { background: linear-gradient(135deg, #22D3EE, #6366F1) !important; border-color: transparent !important; box-shadow: 0 0 10px rgba(34, 211, 238, 0.3) !important; }
 
             /* 🏷️ কার্ড ব্যাজ-সেট: ভাষা ব্যাজ + কোয়ালিটি পিল + টাইম (কার্ড পরিষ্কার — ভিউ/ফাইল/সাল/ক্রাউন ব্যাজ সরানো) */
-            .lang-badge { position: absolute; top: 8px; left: 8px; background: rgba(0, 0, 0, 0.85); border: 1px solid rgba(245, 158, 11, 0.55); color: #fbbf24; font-size: 9.5px; font-weight: 800; padding: 4px 9px; border-radius: 6px; z-index: 7; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); letter-spacing: 0.3px; max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-            .quality-pills { position: absolute; bottom: 8px; right: 8px; background: linear-gradient(90deg, rgba(0, 0, 0, 0.92), rgba(69, 10, 10, 0.92)); border: 1px solid rgba(245, 158, 11, 0.5); color: #fde68a; font-size: 9.5px; font-weight: 800; padding: 4px 8px; border-radius: 6px; z-index: 7; display: flex; align-items: center; gap: 4px; max-width: 75%; white-space: nowrap; }
+            .lang-badge { position: absolute; top: 8px; left: 8px; background: rgba(4, 9, 18, 0.85); border: 1px solid rgba(56, 189, 248, 0.5); color: #7DD3FC; font-size: 9px; font-weight: 800; padding: 3px 7px; border-radius: 6px; z-index: 7; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); letter-spacing: 0.3px; max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .quality-pills { position: absolute; bottom: 8px; right: 8px; background: linear-gradient(90deg, rgba(7, 15, 30, 0.92), rgba(30, 58, 138, 0.9)); border: 1px solid rgba(56, 189, 248, 0.45); color: #BFDBFE; font-size: 9px; font-weight: 800; padding: 3px 7px; border-radius: 6px; z-index: 7; display: flex; align-items: center; gap: 4px; max-width: 75%; white-space: nowrap; }
             .movie-card .fav-btn { left: auto; right: 8px; top: 8px; }
             .time-ago { color: #8a8a94; font-size: 11px; font-weight: 600; }
             .sec-head-flex { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-            .see-all-btn { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.4); color: #fbbf24; font-size: 11px; font-weight: 800; padding: 4px 11px; border-radius: 999px; cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif; }
+            .see-all-btn { background: rgba(34, 211, 238, 0.12); border: 1px solid rgba(34, 211, 238, 0.4); color: #67E8F9; font-size: 11px; font-weight: 800; padding: 4px 11px; border-radius: 999px; cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif; }
             .see-all-btn:active { transform: scale(0.94); }
             .clear-btn { background: rgba(244, 63, 94, 0.1); border-color: rgba(244, 63, 94, 0.4); color: #fb7185; }
 
             /* 📌 পিন করা মুভি স্লাইডার (সর্বোচ্চ ৫টা — অ্যাডমিন প্যানেল থেকে পিন হয়) —
-               হরাইজন্টাল সোয়াইপ: আঙুল টেনে একটার পর একটা দেখা যায়; পুরো কার্ডে ক্লিক → মুভি পেজ */
-            .spotlight-wrap { margin: 6px 12px 14px; background: linear-gradient(135deg, rgba(30, 20, 6, 0.85), rgba(8, 8, 10, 0.94)); border: 1px solid #2b2b33; border-radius: 20px; padding: 12px; }
-            body.oled-mode .spotlight-wrap { background: #050505; border-color: #1a1a1a; }
+               অটো-স্লাইড + ‹ › অ্যারো + ডট নেভিগেশন; আঙুল টেনেও স্লাইড; পুরো কার্ডে ক্লিক → মুভি পেজ */
+            .spotlight-wrap { margin: 6px 12px 14px; background: linear-gradient(135deg, rgba(15, 30, 58, 0.75), rgba(6, 10, 20, 0.94)); border: 1px solid #1D2C4A; border-radius: 20px; padding: 12px; }
+            body.oled-mode .spotlight-wrap { background: #030509; border-color: #101620; }
             #spotlightSlider { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; -webkit-overflow-scrolling: touch; border-radius: 16px; }
             #spotlightSlider::-webkit-scrollbar { display: none; }
-            .spot-card { position: relative; flex: 0 0 84%; min-width: 84%; height: 205px; border-radius: 16px; overflow: hidden; background: #0b0b0f; scroll-snap-align: center; cursor: pointer; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55); }
+            .spot-card { position: relative; flex: 0 0 100%; min-width: 100%; height: 230px; border-radius: 16px; overflow: hidden; background: #0A1220; scroll-snap-align: start; cursor: pointer; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55); }
+            .spot-arrow { position: absolute; top: 50%; margin-top: -18px; width: 36px; height: 36px; border-radius: 50%; background: rgba(6, 11, 22, 0.68); border: 1px solid rgba(125, 211, 252, 0.4); color: #7DD3FC; font-size: 17px; font-weight: 900; cursor: pointer; z-index: 20; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px); transition: 0.2s; padding: 0; line-height: 1; }
+            .spot-arrow:active { transform: scale(0.9); background: rgba(34, 211, 238, 0.35); color: #fff; }
+            .spot-arrow.prev { left: 10px; }
+            .spot-arrow.next { right: 10px; }
+            .spot-dots { display: flex; gap: 6px; justify-content: center; margin-top: 10px; }
+            .spot-dot { width: 7px; height: 7px; border-radius: 99px; background: #24355C; border: none; cursor: pointer; padding: 0; transition: 0.25s; }
+            .spot-dot.on { background: #22D3EE; width: 22px; box-shadow: 0 0 8px rgba(34, 211, 238, 0.6); }
             .spot-card img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
             .spot-shade { position: absolute; inset: 0; background: linear-gradient(to top, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.35) 45%, transparent 78%); }
             .spot-badge { position: absolute; top: 10px; left: 10px; background: linear-gradient(90deg, #f59e0b, #ef4444); color: #fff; font-size: 10px; font-weight: 900; padding: 5px 11px; border-radius: 999px; letter-spacing: 0.6px; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.5); }
             .spot-info { position: absolute; bottom: 12px; left: 12px; right: 12px; }
             .spot-title { font-size: 16px; font-weight: 900; color: #fff; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8); }
             .spot-meta { font-size: 11px; color: #b9b9c4; margin-top: 4px; font-weight: 700; }
-            .spot-watch { margin-top: 10px; background: linear-gradient(90deg, #fbbf24, #ef4444); color: #1c0606; padding: 9px 18px; border-radius: 999px; font-weight: 900; font-size: 13px; box-shadow: 0 6px 18px rgba(245, 158, 11, 0.4); display: inline-flex; gap: 7px; align-items: center; font-family: 'Inter', sans-serif; }
+            .spot-watch { margin-top: 10px; background: linear-gradient(90deg, #3B82F6, #8B5CF6); color: #fff; padding: 9px 18px; border-radius: 999px; font-weight: 900; font-size: 13px; box-shadow: 0 6px 18px rgba(99, 102, 241, 0.45); display: inline-flex; gap: 7px; align-items: center; font-family: 'Inter', sans-serif; }
             .spot-card:active .spot-watch { transform: scale(0.96); }
 
-            /* 🆕 মিনি পোস্টার-কার্ড (২৪ ঘণ্টা টপ / আজকের আপলোড — ছোট বক্স, পোস্টার-প্রাইমারি) */
-            .mini-card { min-width: 104px; max-width: 104px; border-radius: 12px; overflow: hidden; background: #0b0b0f; border: 1px solid #2b2b33; flex-shrink: 0; position: relative; cursor: pointer; scroll-snap-align: start; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.6); transition: transform 0.15s, border-color 0.15s; }
-            body.oled-mode .mini-card { background: #050505; border-color: #1a1a1a; }
-            .mini-card:active { transform: scale(0.95); border-color: #f59e0b; }
-            .mini-card img { width: 100%; aspect-ratio: 2/3; object-fit: cover; display: block; background: #101014; }
-            .mini-rank { position: absolute; bottom: 6px; right: 6px; min-width: 22px; height: 20px; border-radius: 7px; background: linear-gradient(135deg, #fbbf24, #ef4444); color: #1c0606; font-size: 10px; font-weight: 900; display: flex; align-items: center; justify-content: center; padding: 0 5px; z-index: 6; }
-            .mini-new { position: absolute; top: 6px; left: 6px; background: linear-gradient(135deg, #f59e0b, #ef4444); color: #fff; font-size: 8.5px; font-weight: 900; padding: 3px 8px; border-radius: 7px; z-index: 6; }
-            .mini-18 { position: absolute; top: 6px; right: 6px; background: #ef4444; color: #fff; font-size: 8.5px; font-weight: 900; padding: 3px 8px; border-radius: 7px; z-index: 6; }
-            .mini-title { padding: 6px 7px 1px; font-size: 10.5px; font-weight: 800; color: #fff; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 29px; }
-            .mini-meta { padding: 1px 7px 7px; font-size: 9px; color: #8a8a94; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            /* 🆕 মিনি ল্যান্ডস্কেপ কার্ড (২৪ ঘণ্টা টপ / আজকের আপলোড — Recently Added-র মতো ১৬:৯ থাম্বনেইল) */
+            .mini-card { min-width: 232px; max-width: 232px; border-radius: 14px; overflow: hidden; background: #0A1220; border: 1px solid #1D2C4A; flex-shrink: 0; position: relative; cursor: pointer; scroll-snap-align: start; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5); transition: transform 0.15s, border-color 0.15s; }
+            body.oled-mode .mini-card { background: #030509; border-color: #101620; }
+            .mini-card:active { transform: scale(0.96); border-color: #22D3EE; }
+            .mini-card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; background: #0A1220; }
+            .mini-rank { position: absolute; bottom: 6px; right: 6px; min-width: 19px; height: 17px; border-radius: 6px; background: linear-gradient(135deg, #fbbf24, #ef4444); color: #1c0606; font-size: 9px; font-weight: 900; display: flex; align-items: center; justify-content: center; padding: 0 4px; z-index: 6; }
+            .mini-new { position: absolute; top: 6px; left: 6px; background: linear-gradient(135deg, #f59e0b, #ef4444); color: #fff; font-size: 8px; font-weight: 900; padding: 2.5px 7px; border-radius: 6px; z-index: 6; }
+            .mini-18 { position: absolute; top: 6px; right: 6px; background: #ef4444; color: #fff; font-size: 8px; font-weight: 900; padding: 2.5px 7px; border-radius: 6px; z-index: 6; }
+            .mini-title { padding: 7px 8px 1px; font-size: 12px; font-weight: 800; color: #fff; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 33px; }
+            .mini-meta { padding: 1px 8px 8px; font-size: 10px; color: #8FA3C8; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
             /* 📅 আসন্ন মুভি ব্যানার + ক্যাটালগ মোডাল */
-            .upc-banner { margin: 2px 12px 12px; display: none; align-items: center; justify-content: space-between; gap: 8px; background: linear-gradient(135deg, rgba(69, 26, 3, 0.55), rgba(8, 8, 10, 0.94)); border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 14px; padding: 11px 12px; cursor: pointer; }
+            .upc-banner { margin: 2px 12px 12px; display: none; align-items: center; justify-content: space-between; gap: 8px; background: linear-gradient(135deg, rgba(15, 30, 58, 0.55), rgba(6, 10, 20, 0.94)); border: 1px solid rgba(34, 211, 238, 0.4); border-radius: 14px; padding: 11px 12px; cursor: pointer; }
             .upc-banner.show { display: flex; }
-            body.oled-mode .upc-banner { background: #050505; border-color: rgba(245, 158, 11, 0.35); }
-            .upc-banner-txt { font-size: 12.5px; font-weight: 700; color: #fcd34d; flex: 1; line-height: 1.4; }
-            .upc-alert-btn { background: linear-gradient(90deg, #f59e0b, #dc2626); color: #fff; border: none; font-weight: 900; font-size: 11.5px; padding: 8px 15px; border-radius: 999px; cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif; }
+            body.oled-mode .upc-banner { background: #030509; border-color: rgba(34, 211, 238, 0.3); }
+            .upc-banner-txt { font-size: 12.5px; font-weight: 700; color: #A5D8FF; flex: 1; line-height: 1.4; }
+            .upc-alert-btn { background: linear-gradient(90deg, #22D3EE, #0EA5E9); color: #062A36; border: none; font-weight: 900; font-size: 11.5px; padding: 8px 15px; border-radius: 999px; cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif; }
             .upc-alert-btn:active { transform: scale(0.95); }
-            .upc-note { background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.3); color: #fde68a; font-size: 11.5px; padding: 9px 12px; border-radius: 10px; line-height: 1.5; margin-bottom: 12px; }
+            .upc-note { background: rgba(34, 211, 238, 0.08); border: 1px solid rgba(34, 211, 238, 0.3); color: #A5F3FC; font-size: 11.5px; padding: 9px 12px; border-radius: 10px; line-height: 1.6; margin-bottom: 12px; }
             .upc-chips { display: flex; gap: 7px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 6px; }
-            .upc-chip { background: #121216; border: 1px solid #2b2b33; color: #b9b9c4; font-size: 11.5px; font-weight: 800; padding: 7px 15px; border-radius: 999px; cursor: pointer; white-space: nowrap; flex-shrink: 0; font-family: 'Inter', sans-serif; }
-            .upc-chip.active { background: linear-gradient(45deg, #f59e0b, #ef4444); color: #fff; border-color: transparent; }
+            .upc-chip { background: #0C1526; border: 1px solid #1D2C4A; color: #A9B7D6; font-size: 11.5px; font-weight: 800; padding: 7px 14px; border-radius: 999px; cursor: pointer; white-space: nowrap; flex-shrink: 0; font-family: 'Inter', sans-serif; }
+            .upc-chip.active { background: linear-gradient(135deg, #22D3EE, #6366F1); color: #fff; border-color: transparent; }
             .upc-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 9px; }
-            .upc-card { background: rgba(14, 14, 18, 0.95); border: 1px solid #26262d; border-radius: 12px; overflow: hidden; }
-            body.oled-mode .upc-card { background: #050505; border-color: #1a1a1a; }
-            .upc-card-img { position: relative; aspect-ratio: 2/3; background: #0b0b0f; }
+            .upc-card { background: rgba(10, 18, 32, 0.95); border: 1px solid #1D2C4A; border-radius: 12px; overflow: hidden; }
+            body.oled-mode .upc-card { background: #030509; border-color: #101620; }
+            .upc-card-img { position: relative; aspect-ratio: 2/3; background: #0A1220; }
             .upc-card-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
-            .upc-lang { position: absolute; top: 5px; left: 5px; background: rgba(0, 0, 0, 0.85); border: 1px solid rgba(245, 158, 11, 0.4); color: #fbbf24; font-size: 7.5px; font-weight: 800; padding: 2px 5px; border-radius: 5px; white-space: nowrap; }
-            .upc-date { position: absolute; bottom: 5px; left: 5px; background: rgba(250, 204, 21, 0.95); color: #422006; font-size: 8px; font-weight: 900; padding: 2px 6px; border-radius: 5px; }
+            .upc-lang { position: absolute; top: 4px; left: 4px; background: rgba(4, 9, 18, 0.85); border: 1px solid rgba(56, 189, 248, 0.45); color: #7DD3FC; font-size: 7px; font-weight: 800; padding: 1.5px 4px; border-radius: 4px; white-space: nowrap; }
+            .upc-date { position: absolute; bottom: 4px; left: 4px; background: rgba(34, 211, 238, 0.92); color: #05252F; font-size: 7.5px; font-weight: 900; padding: 1.5px 4.5px; border-radius: 4px; }
             .upc-body { padding: 7px 8px 9px; }
             .upc-title { font-size: 11px; font-weight: 800; color: #fff; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 29px; }
             .upc-count { font-size: 9.5px; color: #fb7185; font-weight: 800; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-            .upc-alert { width: 100%; margin-top: 7px; background: linear-gradient(90deg, #f59e0b, #dc2626); border: none; color: #fff; font-weight: 900; font-size: 10px; padding: 8px 4px; border-radius: 8px; cursor: pointer; font-family: 'Inter', sans-serif; }
-            .upc-alert.on { background: linear-gradient(90deg, #059669, #10b981); }
+            .upc-alert { width: 100%; margin-top: 7px; background: linear-gradient(90deg, #22D3EE, #0EA5E9); border: none; color: #062A36; font-weight: 900; font-size: 9.5px; padding: 7px 4px; border-radius: 8px; cursor: pointer; font-family: 'Inter', sans-serif; }
+            .upc-alert.on { background: linear-gradient(90deg, #059669, #10b981); color: #fff; }
 
             /* 🔎 লাইভ সার্চ সাজেশন ড্রপডাউন */
             .suggest-box { display: none; margin: 0 15px 8px; background: #0e0e12; border: 1px solid #2b2b33; border-radius: 14px; overflow: hidden; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.7); max-height: 340px; overflow-y: auto; }
@@ -3463,17 +3476,22 @@ async def web_ui(request: Request):
             
             <!-- 📅 আসন্ন মুভি ব্যানার (নতুন): ক্লিক করলে আসন্ন ক্যাটালগ মোডাল — Alert অন করলে মুভি আপলোড হতেই বটে নোটিফিকেশন -->
             <div class="upc-banner" id="upcBanner" onclick="openUpcModal()">
-                <div class="upc-banner-txt">📅 <b id="upcBannerCount">আসন্ন নতুন মুভি</b> আসছে (বাংলা/হিন্দি/সাউথ/ইংরেজি) — এখনই Alert অন করে রাখুন!</div>
+                <div class="upc-banner-txt">📅 <b id="upcBannerCount">আসন্ন নতুন মুভি</b> আসছে (বাংলা/হিন্দি/তামিল/ইংরেজি/সাউথ) — এখনই Alert অন করে রাখুন!</div>
                 <button class="upc-alert-btn" onclick="event.stopPropagation(); openUpcModal()">🔔 Alert</button>
             </div>
 
-            <!-- 📌 পিন করা মুভি (সর্বোচ্চ ৫টা) — অ্যাডমিন প্যানেল থেকে পিন করা; আঙুল টেনে স্লাইড + পুরো কার্ডে ক্লিক → মুভি পেজ -->
+            <!-- 📌 পিন করা মুভি (সর্বোচ্চ ৫টা) — অটো-স্লাইড + ‹› অ্যারো + ডট; আঙুল টেনেও স্লাইড; পুরো কার্ডে ক্লিক → মুভি পেজ -->
             <div class="spotlight-wrap" id="spotlightWrap" style="display:none;">
                 <div class="sec-head-flex" style="margin-bottom: 10px;">
-                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-thumbtack" style="color:#fbbf24;"></i> 📌 পিন করা মুভি</div>
-                    <span style="font-size: 10px; font-weight: 700; color: #8a8a94;">এই মুভিগুলো দেখার সাজেস্ট রইলো ✨</span>
+                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-thumbtack" style="color:#22D3EE;"></i> 📌 পিন করা মুভি</div>
+                    <span style="font-size: 10px; font-weight: 700; color: #7FA3D8;">এই মুভিগুলো দেখার সাজেস্ট রইলো ✨</span>
                 </div>
-                <div id="spotlightSlider" class="spot-scroll"><div style="width: 100%; text-align: center; color: #64748b; padding: 60px 0;">Loading...</div></div>
+                <div style="position: relative;">
+                    <div id="spotlightSlider" class="spot-scroll"><div style="width: 100%; text-align: center; color: #64748b; padding: 60px 0;">Loading...</div></div>
+                    <button class="spot-arrow prev" onclick="event.stopPropagation(); spotMove(-1)" aria-label="আগের মুভি">‹</button>
+                    <button class="spot-arrow next" onclick="event.stopPropagation(); spotMove(1)" aria-label="পরের মুভি">›</button>
+                </div>
+                <div class="spot-dots" id="spotDots"></div>
             </div>
 
             <!-- ✅ TRENDING NOW SLIDER — ২৪ ঘণ্টার টপ ট্রেন্ডিং + "সব দেখুন" -->
@@ -3505,30 +3523,30 @@ async def web_ui(request: Request):
                   <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 10px #22c55e;"></span>
                   <span style="font-size: 13px; font-weight: 800; background: linear-gradient(90deg, #fbbf24, #ef4444); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">🔥 আপকামিং মুভি রিলিজ</span>
                 </div>
-                <span style="font-size: 10px; font-weight: 700; color: #fbbf24; background: rgba(251, 191, 36, 0.12); padding: 2px 8px; border-radius: 99px; border: 1px solid rgba(251, 191, 36, 0.3);">ক্লিক করে বিস্তারিত দেখুন</span>
+                <button onclick="event.stopPropagation(); openUpcModal()" style="font-size: 10px; font-weight: 800; color: #67E8F9; background: rgba(34, 211, 238, 0.12); padding: 4px 10px; border-radius: 99px; border: 1px solid rgba(34, 211, 238, 0.4); cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif;">ক্লিক করে বিস্তারিত দেখুন →</button>
               </div>
               <div id="tmdb-carousel" style="display: flex; gap: 9px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x mandatory; padding: 2px 2px 8px 2px;">
-                <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(255,255,255,0.06); animation: pulse 1.5s infinite;"></div>
-                <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(255,255,255,0.06); animation: pulse 1.5s infinite;"></div>
-                <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(255,255,255,0.06); animation: pulse 1.5s infinite;"></div>
+                <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(29, 44, 74, 0.6); animation: pulse 1.5s infinite;"></div>
+                <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(29, 44, 74, 0.6); animation: pulse 1.5s infinite;"></div>
+                <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(29, 44, 74, 0.6); animation: pulse 1.5s infinite;"></div>
               </div>
               <!-- 🔧 বিস্তারিত মোডাল এখন ফিক্সড ওভারলে (স্ক্রিনের মাঝে) — আগে নিচের অংশে খুলত, অনেক সময় দেখাই যেত না -->
               <div id="tmdb-modal" onclick="if(event.target === this) window.closeUpcomingModal();" style="display: none; position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,0.82); padding: 16px; box-sizing: border-box; align-items: center; justify-content: center;">
-                <div style="background: #0e0e12; border: 1px solid rgba(245,158,11,0.4); border-radius: 20px; padding: 14px; width: 100%; max-width: 420px; max-height: 82vh; overflow-y: auto; box-shadow: 0 20px 60px rgba(0,0,0,0.9); box-sizing: border-box;">
+                <div style="background: #0C1526; border: 1px solid rgba(56,189,248,0.4); border-radius: 20px; padding: 14px; width: 100%; max-width: 420px; max-height: 82vh; overflow-y: auto; box-shadow: 0 20px 60px rgba(0,0,0,0.9); box-sizing: border-box;">
                 <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
                   <div style="display: flex; gap: 10px;">
                     <img id="modal-img" src="" style="width: 75px; height: 110px; border-radius: 12px; object-fit: cover; border: 1px solid rgba(255,255,255,0.15); flex-shrink: 0;" />
                     <div>
-                      <span id="modal-lang" style="font-size: 9px; font-weight: 800; background: #b45309; color: #fff; padding: 2px 6px; border-radius: 6px;"></span>
+                      <span id="modal-lang" style="font-size: 9px; font-weight: 800; background: #0E7490; color: #fff; padding: 2px 6px; border-radius: 6px;"></span>
                       <h4 id="modal-title" style="margin: 4px 0 2px 0; font-size: 14px; font-weight: 800; color: #fff; line-height: 1.25;"></h4>
-                      <p id="modal-date" style="margin: 0; font-size: 11px; font-weight: 700; color: #fbbf24;"></p>
+                      <p id="modal-date" style="margin: 0; font-size: 11px; font-weight: 700; color: #67E8F9;"></p>
                       <p id="modal-countdown" style="margin: 4px 0 0 0; font-size: 11px; font-weight: 800; color: #fb7185;"></p>
                     </div>
                   </div>
                   <button onclick="window.closeUpcomingModal()" style="background: rgba(255,255,255,0.1); border: none; color: #fff; width: 26px; height: 26px; border-radius: 50%; font-size: 14px; font-weight: bold; cursor: pointer; flex-shrink: 0;">✕</button>
                 </div>
-                <button id="tmdbAlertBtn" onclick="window.tmdbAlertToggle()" style="margin-top: 10px; width: 100%; background: linear-gradient(90deg, #f59e0b, #dc2626); border: none; color: #fff; font-weight: 900; font-size: 12px; padding: 11px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif;">🔔 রিলিজ অ্যালার্ট অন করুন</button>
-                <div style="margin-top: 10px; background: rgba(244, 63, 94, 0.12); border: 1px solid rgba(244, 63, 94, 0.3); border-radius: 12px; padding: 8px 10px; font-size: 11px; color: #fecdd3; line-height: 1.4;">
+                <button id="tmdbAlertBtn" onclick="window.tmdbAlertToggle()" style="margin-top: 10px; width: 100%; background: linear-gradient(90deg, #22D3EE, #0EA5E9); border: none; color: #062A36; font-weight: 900; font-size: 12px; padding: 11px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif;">🔔 রিলিজ অ্যালার্ট অন করুন</button>
+                <div style="margin-top: 10px; background: rgba(34, 211, 238, 0.09); border: 1px solid rgba(34, 211, 238, 0.3); border-radius: 12px; padding: 8px 10px; font-size: 11px; color: #A5F3FC; line-height: 1.4;">
                   📢 <b>আপকামিং নোটিশ:</b> এটি একটি আপকামিং মুভি। থিয়েটার বা ওটিটি (OTT)-তে রিলিজ হওয়া মাত্রই আমাদের অ্যাপে ফুল HD কোয়ালিটিতে দেখতে পাবেন!
                 </div>
                 <div style="margin-top: 8px;">
@@ -3548,15 +3566,15 @@ async def web_ui(request: Request):
                 scroll-snap-align: start;
                 border-radius: 12px;
                 overflow: hidden;
-                background: rgba(16, 16, 20, 0.95);
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                box-shadow: 0 8px 20px rgba(0,0,0,0.6);
+                background: rgba(10, 18, 32, 0.95);
+                border: 1px solid #1D2C4A;
+                box-shadow: 0 8px 20px rgba(0,0,0,0.5);
                 flex-shrink: 0;
                 position: relative;
                 cursor: pointer;
                 transition: transform 0.15s ease, border-color 0.15s ease;
               }
-              .tmdb-card:active { transform: scale(0.96); border-color: #fbbf24; }
+              .tmdb-card:active { transform: scale(0.96); border-color: #22D3EE; }
             </style>
 
             <script>
@@ -3696,6 +3714,7 @@ async def web_ui(request: Request):
                     return a.diffDays - b.diffDays;
                   });
 
+                  window.__tmdbAll = unique.slice(0, 60); /* 🆕 ইউনিফাইড ক্যাটালগ মোডালের জন্য পুরো TMDB লিস্ট জমা */
                   const displayList = unique.slice(0, 16);
 
                   if (!displayList.length) {
@@ -3710,10 +3729,10 @@ async def web_ui(request: Request):
                     const relDate = formatDisplayDate(m.release_date);
 
                     return '<div class="tmdb-card" onclick="window.openUpcomingDetails(' + m.id + ')">' +
-                      '<div style="position: relative; width: 100%; height: 132px; overflow: hidden; background: #0b0f19;">' +
+                      '<div style="position: relative; width: 100%; height: 132px; overflow: hidden; background: #0A1220;">' +
                       '<img src="' + poster + '" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />' +
-                      '<span style="position: absolute; top: 5px; left: 5px; font-size: 8px; font-weight: 800; background: rgba(0,0,0,0.85); color: #fbbf24; padding: 2px 5px; border-radius: 5px; border: 1px solid rgba(251,191,36,0.4); backdrop-filter: blur(4px);">' + lang + '</span>' +
-                      '<span style="position: absolute; bottom: 5px; inset-x: 5px; font-size: 8px; font-weight: 800; background: linear-gradient(90deg, rgba(245,158,11,0.95), rgba(239,68,68,0.95)); color: #fff; text-align: center; padding: 2px 4px; border-radius: 5px; box-shadow: 0 2px 6px rgba(0,0,0,0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + countdown + '</span>' +
+                      '<span style="position: absolute; top: 4px; left: 4px; font-size: 7.5px; font-weight: 800; background: rgba(4,9,18,0.85); color: #7DD3FC; padding: 1.5px 4px; border-radius: 4px; border: 1px solid rgba(56,189,248,0.45); backdrop-filter: blur(4px);">' + lang + '</span>' +
+                      '<span style="position: absolute; bottom: 4px; inset-x: 4px; font-size: 7.5px; font-weight: 800; background: linear-gradient(90deg, rgba(245,158,11,0.95), rgba(239,68,68,0.95)); color: #fff; text-align: center; padding: 1.5px 3.5px; border-radius: 4px; box-shadow: 0 2px 6px rgba(0,0,0,0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + countdown + '</span>' +
                       '</div>' +
                       '<div style="padding: 6px 5px 7px 5px;">' +
                       '<div style="font-size: 10px; font-weight: 700; line-height: 1.25; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + m.title + '</div>' +
@@ -3812,17 +3831,23 @@ async def web_ui(request: Request):
             <button class="nav-item" onclick="switchTab('profile', this)"><i class="fa-solid fa-user"></i>Profile</button>
         </div>
 
-        <!-- 📅 আসন্ন মুভি ক্যাটালগ মোডাল (নতুন): ফিল্টার চিপ + কাউন্টডাউন + Alert টগল -->
+        <!-- 📅 আপকামিং মুভি ক্যাটালগ মোডাল (আপগ্রেড): ভাষা-ভিত্তিক ক্যাটাগরি চিপ (বাংলা/হিন্দি/তামিল/তেলেগু/মালয়ালম/ইংরেজি/কোরিয়ান)
+             + অ্যাডমিন-যোগ করা + TMDB লাইভ আপকামিং — সব একসাথে + প্রতিটা মুভিতে 🔔 Alert টগল -->
         <div id="upcModal" class="modal">
             <div class="modal-content">
                 <button class="close-icon" onclick="closeModal('upcModal')"><i class="fa-solid fa-xmark"></i></button>
-                <h2 style="color:#7dd3fc; font-size: 18px;">📅 আসন্ন মুভি ক্যাটালগ</h2>
-                <div class="upc-note">🔔 প্রকাশের সাথে সাথেই বুঝি না — তাই <b>Alert</b> অন করে রাখো! মুভি আপলোড হতেই বট তোমাকে অটোমেটিক জানিয়ে দেবে।</div>
+                <h2 style="color:#7dd3fc; font-size: 18px;">📅 আপকামিং মুভি ক্যাটালগ</h2>
+                <div class="upc-note">📢 <b>Alert কিভাবে কাজ করে?</b> আপনি যখনই কোনো মুভিতে <b>🔔 Alert</b> বাটনে ক্লিক করবেন — সেই মুভিটা আমাদের অ্যাপে আপলোড করা হমাত্রই <b>সাথে সাথে আপনার কাছে নোটিফিকেশন (Alert) চলে যাবে!</b> তাই প্রিয় মুভিগুলোতে আগেই Alert অন করে রাখুন। 🔔</div>
                 <div class="upc-chips" id="upcChips">
-                    <button class="upc-chip active" onclick="upcFilter('all', this)">সব</button>
-                    <button class="upc-chip" onclick="upcFilter('bangla', this)">🇧🇩 বাংলা</button>
-                    <button class="upc-chip" onclick="upcFilter('indian', this)">🇮🇳 হিন্দি/সাউথ</button>
-                    <button class="upc-chip" onclick="upcFilter('english', this)">🌐 ইংরেজি</button>
+                    <button class="upc-chip active" onclick="upcFilter('all', this)">✨ সব</button>
+                    <button class="upc-chip" onclick="upcFilter('bn', this)">🇧🇩 বাংলা</button>
+                    <button class="upc-chip" onclick="upcFilter('hi', this)">🇮🇳 হিন্দি</button>
+                    <button class="upc-chip" onclick="upcFilter('ta', this)">🇮🇳 তামিল</button>
+                    <button class="upc-chip" onclick="upcFilter('te', this)">🇮🇳 তেলেগু</button>
+                    <button class="upc-chip" onclick="upcFilter('ml', this)">🇮🇳 মালয়ালম</button>
+                    <button class="upc-chip" onclick="upcFilter('kn', this)">🇮🇳 কন্নড়</button>
+                    <button class="upc-chip" onclick="upcFilter('en', this)">🌐 ইংরেজি</button>
+                    <button class="upc-chip" onclick="upcFilter('ko', this)">🇰🇷 কোরিয়ান</button>
                 </div>
                 <div class="upc-grid" id="upcGrid"><div style="grid-column: 1/-1; text-align: center; color: #64748b; padding: 20px;">লোড হচ্ছে...</div></div>
             </div>
@@ -5102,9 +5127,65 @@ async def web_ui(request: Request):
                         '<div class="spot-watch"><i class="fa-solid fa-play"></i> Watch Now</div>' +
                         '</div></div>';
                 }).join('');
+                spotSetupDots(top.length);
+                startSpotAuto();
             }
             function spotOpen(i) { const m = (window.__spotMovies || [])[i]; if (!m) return; openDetail(-1, 'spotlight', m); }
-            // (সোয়াইপ-স্লাইডারে অটো-ক্রস-ফেড/ডট-নেভিগেশন আর দরকার নেই — আগের spotShow/spotNext/spotGo সরানো হয়েছে)
+            /* 🎠 অটো-স্লাইড + ‹ › অ্যারো + ডট-নেভিগেশন (মালিকের নির্দেশে ফিরে এলো):
+               স্লাইডার নিজে নিজে ৪ সেকেন্ড পরপর স্লাইড হয়; ইউজার আঙুল দিলে থামে,
+               ছেড়ে দিলে আবার চলে; অ্যারো/ডট চেপে সামনে-পিছে নেওয়া যায় */
+            let spotAutoTimer = null; let spotTouching = false;
+            function spotStep() {
+                const box = document.getElementById('spotlightSlider');
+                if (!box || !box.clientWidth) return 1;
+                return box.clientWidth + 10; /* কার্ড ১০০% উইডথ + ১০px গ্যাপ */
+            }
+            function spotCurIdx() {
+                const box = document.getElementById('spotlightSlider');
+                if (!box) return 0;
+                return Math.round(box.scrollLeft / spotStep());
+            }
+            function spotDotsSync(idx) {
+                const dots = document.querySelectorAll('#spotDots .spot-dot');
+                dots.forEach(function(d, i) { d.classList.toggle('on', i === idx); });
+            }
+            function spotSetupDots(n) {
+                const dw = document.getElementById('spotDots'); if (!dw) return;
+                let html = '';
+                for (let i = 0; i < n; i++) html += '<button class="spot-dot' + (i === 0 ? ' on' : '') + '" onclick="event.stopPropagation(); spotGo(' + i + ')" aria-label="স্লাইড ' + (i + 1) + '"></button>';
+                dw.innerHTML = html;
+            }
+            function spotMove(dir) {
+                const n = (window.__spotMovies || []).length; if (!n) return;
+                const idx = ((spotCurIdx() + dir) % n + n) % n;
+                spotGo(idx);
+            }
+            function spotGo(idx) {
+                const box = document.getElementById('spotlightSlider');
+                const n = (window.__spotMovies || []).length; if (!box || !n) return;
+                idx = Math.max(0, Math.min(n - 1, idx));
+                box.scrollTo({ left: idx * spotStep(), behavior: 'smooth' });
+                spotDotsSync(idx);
+            }
+            function startSpotAuto() {
+                clearInterval(spotAutoTimer);
+                spotAutoTimer = setInterval(function() {
+                    if (spotTouching || document.hidden) return;
+                    const box = document.getElementById('spotlightSlider');
+                    const n = (window.__spotMovies || []).length;
+                    if (!box || !n || !box.clientWidth) return;
+                    let idx = spotCurIdx() + 1;
+                    if (idx >= n || box.scrollLeft + box.clientWidth >= box.scrollWidth - 10) idx = 0;
+                    box.scrollTo({ left: idx * spotStep(), behavior: 'smooth' });
+                    spotDotsSync(idx);
+                }, 4000);
+                const box = document.getElementById('spotlightSlider');
+                if (box) {
+                    box.addEventListener('touchstart', function() { spotTouching = true; }, { passive: true });
+                    box.addEventListener('touchend', function() { setTimeout(function() { spotTouching = false; }, 2500); }, { passive: true });
+                    box.addEventListener('scroll', function() { spotDotsSync(Math.min((window.__spotMovies || []).length - 1, spotCurIdx())); }, { passive: true });
+                }
+            }
 
             // 🔥 ২৪ ঘণ্টা টপ — ফুল-লিস্ট পেজ
             function showTrendAll() {
@@ -5210,13 +5291,38 @@ async def web_ui(request: Request):
                 } catch(e) {}
             }
             function openUpcModal() { document.getElementById('upcModal').style.display = 'flex'; loadUpcCatalog(); }
+            /* 🆕 ইউনিফাইড আপকামিং ক্যাটালগ: অ্যাডমিন-যোগ করা মুভি + TMDB লাইভ আপকামিং — সব একসাথে,
+               ভাষা-ভিত্তিক ক্যাটাগরি চিপে ফিল্টার (বাংলা/হিন্দি/তামিল/তেলেগু/মালয়ালম/কন্নড়/ইংরেজি/কোরিয়ান) */
+            function upcUnifiedList() {
+                const adm = (window.__upcAll || []).map(function(r) {
+                    return { key: String(r._id), title: r.title || '', date: (r.release_date || '').slice(0, 10), img: '/api/image/' + (r.photo_id || ''), lang: upcLangKeyOf(r.title), diff: null };
+                });
+                const tm = (window.__tmdbAll || []).map(function(m) {
+                    return { key: 'tmdb_' + m.id, title: m.title || '', date: m.release_date || '', img: 'https://image.tmdb.org/t/p/w342' + (m.poster_path || ''), lang: m.original_language || '', diff: m.diffDays };
+                });
+                return adm.concat(tm);
+            }
+            /* 🏷️ অ্যাডমিন আপকামিং টাইটেল থেকে ভাষা চেনা — প্রতিটা ভাষা আলাদা ক্যাটাগরিতে যাবে */
+            function upcLangKeyOf(title) {
+                const t = (title || '').toLowerCase();
+                if (/(bangla|bengali|বাংলা)/.test(t)) return 'bn';
+                if (/(tamil|তামিল)/.test(t)) return 'ta';
+                if (/(telugu|তেলেগু)/.test(t)) return 'te';
+                if (/(malayalam|মালয়ালম)/.test(t)) return 'ml';
+                if (/(kannada|কন্নড়)/.test(t)) return 'kn';
+                if (/(korean|কোরিয়ান)/.test(t)) return 'ko';
+                if (/(english|hollywood|ইংরেজি)/.test(t)) return 'en';
+                if (/(hindi|south|punjabi|হিন্দি|সাউথ|dubbed)/.test(t)) return 'hi';
+                return '';
+            }
+            const UPC_LANG_LABEL = { bn: '🇧🇩 বাংলা', hi: '🇮🇳 হিন্দি', ta: '🇮🇳 তামিল', te: '🇮🇳 তেলেগু', ml: '🇮🇳 মালয়ালম', kn: '🇮🇳 কন্নড়', en: '🌐 ইংরেজি', ko: '🇰🇷 কোরিয়ান', other: '🎬 মুভি' };
             async function loadUpcCatalog() {
                 document.getElementById('upcGrid').innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#64748b; padding:20px;">লোড হচ্ছে...</div>';
                 try {
                     const res = await fetch('/api/upcoming');
                     window.__upcAll = await res.json();
-                    renderUpcGrid();
-                } catch(e) { document.getElementById('upcGrid').innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#64748b; padding:20px;">লোড করা যায়নি!</div>'; }
+                } catch(e) { window.__upcAll = window.__upcAll || []; }
+                renderUpcGrid();
             }
             function upcFilter(f, btn) {
                 upcActiveFilter = f;
@@ -5236,46 +5342,49 @@ async def web_ui(request: Request):
                     return '⏰ ' + diff + ' দিন বাকি';
                 } catch(e) { return ''; }
             }
-            function upcLangOf(title) {
-                const t = (title || '').toLowerCase();
-                if (/(bangla|bengali|বাংলা)/.test(t)) return '🇧🇩 বাংলা';
-                if (/(hindi|south|telugu|tamil|punjabi|malayalam|kannada)/.test(t)) return '🇮🇳 হিন্দি/সাউথ';
-                if (/(english|hollywood|eng)/.test(t)) return '🌐 ইংরেজি';
-                return '🎬 মুভি';
+            /* ⏳ কাউন্টডাউন টেক্সট — অ্যাডমিন আইটেমে তারিখ থেকে, TMDB আইটেমে diffDays থেকে */
+            function upcCountdownTxt(dateStr, diff) {
+                if (diff != null) {
+                    if (diff <= 0) return '🔥 আজই রিলিজ!';
+                    if (diff === 1) return '⚡ আগামীকাল রিলিজ';
+                    return '⏰ ' + diff + ' দিন বাকি';
+                }
+                return upcCountdown(dateStr);
             }
             function renderUpcGrid() {
-                const rows = window.__upcAll || [];
-                let list = rows;
-                if (upcActiveFilter !== 'all') {
-                    const map = { bangla: /(bangla|bengali|বাংলা)/i, indian: /(hindi|south|telugu|tamil|punjabi|malayalam|kannada)/i, english: /(english|hollywood|eng)/i };
-                    list = rows.filter(function(r) { return map[upcActiveFilter].test(r.title || ''); });
-                }
+                let list = upcUnifiedList();
+                if (upcActiveFilter !== 'all') list = list.filter(function(r) { return r.lang === upcActiveFilter; });
+                list.sort(function(a, b) {
+                    const da = a.date ? new Date(a.date).getTime() : Infinity;
+                    const db = b.date ? new Date(b.date).getTime() : Infinity;
+                    return da - db;
+                });
                 const grid = document.getElementById('upcGrid');
-                if (!list.length) { grid.innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#64748b; padding:24px;">এই ফিল্টারে আসন্ন মুভি নেই!</div>'; return; }
+                if (!list.length) { grid.innerHTML = '<div style="grid-column:1/-1; text-align:center; color:#64748b; padding:24px;">এই ক্যাটাগরিতে এখনো আপকামিং মুভি নেই!</div>'; return; }
                 window.__upcList = list;
                 grid.innerHTML = list.map(function(r, i) {
-                    const on = myAlerts.indexOf(String(r._id)) !== -1;
-                    const dt = (r.release_date || '').slice(0, 10);
+                    const on = myAlerts.indexOf(r.key) !== -1;
+                    const label = UPC_LANG_LABEL[r.lang] || UPC_LANG_LABEL.other;
                     return '<div class="upc-card">' +
-                        '<div class="upc-card-img"><img src="/api/image/' + (r.photo_id || '') + '" loading="lazy">' +
-                        '<span class="upc-lang">' + upcLangOf(r.title) + '</span>' +
-                        (dt ? '<span class="upc-date">📅 ' + dt + '</span>' : '') +
+                        '<div class="upc-card-img"><img src="' + r.img + '" loading="lazy" onerror="this.style.opacity=0">' +
+                        '<span class="upc-lang">' + label + '</span>' +
+                        (r.date ? '<span class="upc-date">📅 ' + r.date + '</span>' : '') +
                         '</div>' +
                         '<div class="upc-body">' +
-                        '<div class="upc-title">' + (r.title || '') + '</div>' +
-                        '<div class="upc-count">' + upcCountdown(r.release_date) + '</div>' +
-                        '<button class="upc-alert ' + (on ? 'on' : '') + '" onclick="upcAlertToggle(' + i + ')">' + (on ? '🔔 Alert অন আছে ✓' : '🔔 Alert দিন') + '</button>' +
+                        '<div class="upc-title">' + escHtml(r.title) + '</div>' +
+                        '<div class="upc-count">' + upcCountdownTxt(r.date, r.diff) + '</div>' +
+                        '<button class="upc-alert ' + (on ? 'on' : '') + '" onclick="upcAlertToggle(' + i + ')">' + (on ? '🔔 Alert অন আছে ✓' : '🔔 Alert অন করুন') + '</button>' +
                         '</div></div>';
                 }).join('');
             }
             async function upcAlertToggle(i) {
                 const r = (window.__upcList || [])[i]; if (!r) return;
                 try {
-                    const res = await fetch('/api/alert/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: INIT_DATA, upc_id: String(r._id), title: r.title || '' }) });
+                    const res = await fetch('/api/alert/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: INIT_DATA, upc_id: r.key, title: r.title || '' }) });
                     const d = await res.json();
                     if (d && d.ok) {
-                        if (d.on) { myAlerts.push(String(r._id)); mbVibrate('success'); tg.showAlert('🔔 Alert অন করা হয়েছে! মুভি আপলোড হতেই বট আপনাকে জানিয়ে দেবে।'); }
-                        else { myAlerts = myAlerts.filter(function(x) { return x !== String(r._id); }); }
+                        if (d.on) { myAlerts.push(r.key); mbVibrate('success'); tg.showAlert('🔔 Alert অন করা হয়েছে! এই মুভিটা অ্যাপে আপলোড করা হমাত্রই সাথে সাথে আপনার কাছে নোটিফিকেশন চলে যাবে। 🎬'); }
+                        else { myAlerts = myAlerts.filter(function(x) { return x !== r.key; }); tg.showAlert('🔕 Alert বন্ধ করা হয়েছে।'); }
                         renderUpcGrid();
                     } else { tg.showAlert('⚠️ Alert সেভ করা যায়নি, আবার চেষ্টা করুন।'); }
                 } catch(e) { tg.showAlert('⚠️ নেটওয়ার্ক সমস্যা!'); }
@@ -6668,7 +6777,12 @@ async def admin_request_reply(d: RequestReplyModel, auth: bool = Depends(verify_
     try:
         r = await db.movie_requests.find_one({"_id": ObjectId(d.id)})
         if not r: return {"ok": False, "detail": "রিকোয়েস্ট পাওয়া যায়নি"}
-        kb = types.InlineKeyboardMarkup(inline_keyboard=[[types.InlineKeyboardButton(text="🎬 অ্যাপ খুলুন", url=APP_URL or f"https://t.me/{BOT_USERNAME}")]])
+        # 🎬 মালিকের নির্দেশ: "অ্যাপ খুলুন" বাটনে ক্লিক করলে সরাসরি Render-এর লিংক না দেখিয়ে
+        # Telegram-এর ভেতর থেকেই মিনি-অ্যাপ (WebApp) ওপেন হবে — সামনে অ্যাপের হোম পেজ (সব মুভিসহ) দেখাবে।
+        if APP_URL:
+            kb = types.InlineKeyboardMarkup(inline_keyboard=[[types.InlineKeyboardButton(text="🎬 অ্যাপ খুলুন", web_app=types.WebAppInfo(url=APP_URL))]])
+        else:
+            kb = types.InlineKeyboardMarkup(inline_keyboard=[[types.InlineKeyboardButton(text="🎬 অ্যাপ খুলুন", url=f"https://t.me/{BOT_USERNAME}")]])
         await bot.send_message(r["uid"], f"📬 <b>তোমার রিকোয়েস্টের আপডেট!</b>\n\n🎬 রিকোয়েস্ট: <b>{r.get('title', '')}</b>\n\n💬 <b>অ্যাডমিনের উত্তর:</b>\n{text}", parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
         await db.movie_requests.update_one({"_id": r["_id"]}, {"$set": {"status": "done", "replied": True, "replied_at": datetime.datetime.utcnow()}})
         return {"ok": True}
