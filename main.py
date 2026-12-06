@@ -288,6 +288,8 @@ async def init_db():
     await db.movie_alerts.create_index("title_norm")
     # 📩 মুভি রিকোয়েস্ট (নতুন ফিচার): ইউজারের চাওয়া মুভি — অ্যাডমিন প্যানেলের "রিকোয়েস্ট" ট্যাবে দেখা যায়
     await db.movie_requests.create_index([("status", 1), ("created_at", -1)])
+    # 📌 পিন করা মুভি (নতুন ফিচার): অ্যাডমিন প্যানেল থেকে পিন করলে মিনি-অ্যাপের "পিন করা মুভি" স্লাইডারে বসে (সর্বোচ্চ ৫)
+    await db.pinned_movies.create_index("title", unique=True)
     # 🛡️ সার্ভার-সাইড অ্যাড গেট (PC/DevTools বাইপাস বন্ধ): গেট যাচাই + ফানেল স্ট্যাটের ইনডেক্স
     # 🛡️ ক্র্যাশ-প্রুফ: পুরনো ডাটাবেজে ইনডেক্স কনফ্লিক্ট হলেও বট বন্ধ হবে না — /start সবসময় বেঁচে থাকবে
     try:
@@ -1753,24 +1755,15 @@ async def quality_done_next_cb(c: types.CallbackQuery, state: FSMContext):
     if files and not files[-1].get("quality"):
         return await c.answer("⚠️ আগে শেষ ফাইলটির কোয়ালিটি/এপিসোড লিখুন!", show_alert=True)
     quals = [f.get("quality") or "?" for f in files]
-    await state.set_state(AdminStates.waiting_for_year)
-    await safe_edit(c, f"✅ মোট <b>{len(files)}টি</b> ফাইল যোগ হয়েছে: <b>{', '.join(quals)}</b>\n\nএবার <b>রিলিজ সাল</b> লিখুন।", alert="📅 সাল লিখুন")
-
-@dp.message(AdminStates.waiting_for_year, F.text)
-async def receive_movie_year(m: types.Message, state: FSMContext):
-    await state.update_data(year=m.text.strip())
-    await state.set_state(AdminStates.waiting_for_cats)
-    
+    await state.set_state(AdminStates.waiting_for_cats)  # 🗑️ সাল-স্টেপ সরানো হয়েছে (সাল টাইটেলেই লেখা থাকে) — সরাসরি ক্যাটাগরি
     builder = InlineKeyboardBuilder()
-    for index, cat in enumerate(CATEGORIES): 
+    for index, cat in enumerate(CATEGORIES):
         builder.button(text=cat, callback_data=f"selcat_{index}")
     builder.button(text="✅ Done", callback_data="cats_done")
-    builder.adjust(2) 
-    await m.answer("✅ এবার <b>ক্যাটাগরি সিলেক্ট</b> করুন।", reply_markup=builder.as_markup(), parse_mode="HTML")
+    builder.adjust(3)
+    await safe_edit(c, f"✅ মোট <b>{len(files)}টি</b> ফাইল যোগ হয়েছে: <b>{', '.join(quals)}</b>\n\nএবার <b>ক্যাটাগরি সিলেক্ট</b> করুন।", reply_markup=builder.as_markup(), alert="🎯 ক্যাটাগরি সিলেক্ট")
 
-@dp.message(AdminStates.waiting_for_year)
-async def fallback_year(m: types.Message):
-    await m.answer("⚠️ দয়া করে <b>রিলিজ সাল (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
+# 🗑️ (মালিকের নির্দেশে সাল-স্টেপ বাদ) এখন কোয়ালিটির পরেই সরাসরি ক্যাটাগরি-সিলেক্ট আসে
 
 @dp.callback_query(AdminStates.waiting_for_cats, F.data.startswith("selcat_"))
 async def process_category_selection(c: types.CallbackQuery, state: FSMContext):
@@ -1849,7 +1842,7 @@ async def send_log_post(data, selected_cats, movie_id):
         log_markup = types.InlineKeyboardMarkup(inline_keyboard=log_kb)
         quals = _post_quals(data)
         q_label = "Episodes" if _is_series_quals(quals) else "Quality"
-        log_text = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 {q_label}: <b>{', '.join(quals)}</b>\n📅 Year: <b>{data.get('year', 'N/A')}</b>\n📂 Categories: {', '.join(selected_cats)}\n\n👤 Uploaded by Admin"
+        log_text = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 {q_label}: <b>{', '.join(quals)}</b>\n📂 Categories: {', '.join(selected_cats)}\n\n👤 Uploaded by Admin"
         # 🆗 পোস্টার ছাড়া আপলোড হলে ছবির বদলে টেক্সট পোস্ট যাবে —
         # (আগে পোস্টার না থাকলে send_photo ফেল করত আর চুপচাপ পোস্ট যেত না, অথচ বট "পোস্ট হয়েছে" বলত)
         if data.get("photo_id"):
@@ -1861,7 +1854,7 @@ async def send_log_post(data, selected_cats, movie_id):
         # 🛟 প্রাইমারি পোস্ট কোনো কারণে ব্যর্থ হলে বাটন ছাড়া প্লেইন টেক্সট পোস্ট অন্তত যেন যায়
         try:
             link_line = f"\n🔗 দেখুন: https://t.me/{BOT_USERNAME}?startapp={movie_id}\n" if movie_id else ""
-            plain = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 {q_label}: <b>{', '.join(quals)}</b>\n📅 Year: <b>{data.get('year', 'N/A')}</b>\n📂 Categories: {', '.join(selected_cats)}\n{link_line}\n👤 Uploaded by Admin"
+            plain = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 {q_label}: <b>{', '.join(quals)}</b>\n📂 Categories: {', '.join(selected_cats)}\n{link_line}\n👤 Uploaded by Admin"
             await bot.send_message(LOG_CHANNEL_ID, plain, parse_mode="HTML")
             return True, f"পোস্ট বাটন ছাড়া গেছে (কারণ: {e})"
         except Exception as e2:
@@ -2356,7 +2349,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                         <button type="button" class="tag-opt" data-tag="END" onclick="pickTag('END', this)">END</button>
                     </div>
                 </div>
-                <div style="margin-bottom:12px;"><label style="display:block; font-size:12px; color:var(--mut); margin-bottom:5px;">সাল</label><input type="text" id="editYear" style="width:100%;"></div>
+                <!-- 🗑️ সাল ইনপুট সরানো হয়েছে (মালিকের নির্দেশ — সাল টাইটেলেই থাকে) -->
                 <div style="margin-bottom:16px;"><label style="display:block; font-size:12px; color:var(--mut); margin-bottom:5px;">ক্যাটাগরি (কমা দিয়ে)</label><input type="text" id="editCategories" style="width:100%;" placeholder="Action, Thriller"></div>
                 <div class="row">
                     <button class="btn btn-grad" style="flex:1;" onclick="saveMovieEdit()"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
@@ -2479,12 +2472,22 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 const tbody = document.getElementById('movieTableBody');
                 if (!list.length) { tbody.innerHTML = '<tr><td colspan="6" class="empty">কোনো মুভি নেই</td></tr>'; return; }
                 tbody.innerHTML = list.map(m => '<tr id="row-' + m._id + '">' +
-                    '<td><strong>' + (m.title || '') + '</strong>' + (m.tag === 'NEW' ? '<span class="table-tag new">NEW</span>' : (m.tag === 'END' ? '<span class="table-tag end">END</span>' : '')) + '<br><small style="color:var(--mut)">ID: ' + m._id + '</small></td>' +
+                    '<td><strong>' + (m.title || '') + '</strong>' + (m.tag === 'NEW' ? '<span class="table-tag new">NEW</span>' : (m.tag === 'END' ? '<span class="table-tag end">END</span>' : '')) + (pinnedTitles.indexOf(m.title || '') !== -1 ? ' <span class="badge b-blue">📌</span>' : '') + '<br><small style="color:var(--mut)">ID: ' + m._id + '</small></td>' +
                     '<td>' + (m.quality || 'N/A') + '</td><td>' + (m.categories || []).join(', ') + '</td>' +
                     '<td><span class="badge b-blue"><i class="fa-solid fa-eye"></i> ' + (m.views || 0) + '</span></td>' +
                     '<td><span class="badge b-green"><i class="fa-solid fa-download"></i> ' + (m.clicks || 0) + '</span></td>' +
                     '<td><button class="btn btn-ghost btn-mini" onclick="openEditModal(\'' + m._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-pen"></i> এডিট</button>' +
-                    '<button class="btn btn-del btn-mini" onclick="deleteMovie(\'' + m._id + '\')"><i class="fa-solid fa-trash"></i></button></td></tr>').join(''); }
+                    '<button class="btn btn-ghost btn-mini" data-pin="' + encodeURIComponent(m.title || '') + '" onclick="togglePin(this)" style="margin-right:6px;">📌</button>' +
+                    '<button class="btn btn-del btn-mini" onclick="deleteMovie(\'' + m._id + '\')"><i class="fa-solid fa-trash"></i></button></td></tr>').join('');
+                markPinnedRows(); }
+            /* ═══ 📌 পিন ম্যানেজার (নতুন): পিন করা মুভি মিনি-অ্যাপের "পিন করা মুভি" স্লাইডারে বসে — সর্বোচ্চ ৫টা ═══ */
+            let pinnedTitles = [];
+            async function loadPinned() { try { const res = await fetch('/api/admin/pinned'); pinnedTitles = (await res.json()).map(x => x.title || ''); } catch(e) { pinnedTitles = []; } }
+            function markPinnedRows() { document.querySelectorAll('#movieTableBody [data-pin]').forEach(function(b) { const t = decodeURIComponent(b.dataset.pin || ''); const on = pinnedTitles.indexOf(t) !== -1; b.innerHTML = on ? '📍 আনপিন' : '📌 পিন'; b.style.color = on ? 'var(--acc)' : ''; }); }
+            async function togglePin(btn) { const title = decodeURIComponent(btn.dataset.pin || ''); if (!title) return;
+                try { const res = await fetch('/api/admin/pin', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ title: title }) }); const d = await res.json();
+                    if (d.ok) { if (d.pinned) { pinnedTitles.push(title); showToast('📌 পিন হয়েছে — অ্যাপের "পিন করা মুভি" স্লাইডারে বসবে', true); } else { pinnedTitles = pinnedTitles.filter(t => t !== title); showToast('📌 আনপিন হয়েছে', true); } markPinnedRows(); renderMovies(allMovies); }
+                    else showToast('❌ ' + (d.detail || 'এরর'), false); } catch(e) { showToast('❌ এরর', false); } }
             document.getElementById('movieSearchInput').addEventListener('input', function(e) {
                 const q = e.target.value.toLowerCase();
                 renderMovies(allMovies.filter(m => (m.title||'').toLowerCase().includes(q) || (m.quality||'').toLowerCase().includes(q) || (m.categories||[]).join(' ').toLowerCase().includes(q))); });
@@ -2507,13 +2510,13 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             function openEditModal(id) { const m = allMovies.find(x => x._id === id); if (!m) return;
                 document.getElementById('editId').value = m._id; document.getElementById('editTitle').value = m.title || '';
                 document.getElementById('editPhoto').value = m.photo_id || ''; document.getElementById('editQuality').value = m.quality || '';
-                document.getElementById('editYear').value = m.year || ''; document.getElementById('editCategories').value = (m.categories || []).join(', ');
+                document.getElementById('editCategories').value = (m.categories || []).join(', ');
                 currentEditTag = m.tag || ''; applyTagSelection(currentEditTag);
                 document.getElementById('editModal').style.display = 'flex'; }
             async function saveMovieEdit() {
                 const id = document.getElementById('editId').value;
                 const data = { title: document.getElementById('editTitle').value, photo_id: document.getElementById('editPhoto').value,
-                    quality: document.getElementById('editQuality').value, year: document.getElementById('editYear').value,
+                    quality: document.getElementById('editQuality').value,
                     categories: document.getElementById('editCategories').value.split(',').map(s => s.trim()).filter(Boolean),
                     tag: currentEditTag };
                 try { const res = await fetch('/api/admin/movie/' + id, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) });
@@ -2531,8 +2534,11 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     '<td><small style="color:var(--mut)">' + new Date(r.created_at).toLocaleDateString() + '</small></td>' +
                     '<td>' + (r.status === 'done' ? '<span class="badge b-green">✅ Done</span>' : '<span class="badge b-blue">⏳ Pending</span>') + '</td>' +
                     '<td><button class="btn btn-ghost btn-mini" onclick="reqToggle(\'' + r._id + '\')" style="margin-right:6px;">' + (r.status === 'done' ? '⏳ আবার খুলুন' : '✅ Done') + '</button>' +
+                    '<button class="btn btn-grad btn-mini" onclick="reqReply(\'' + r._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-comment"></i> রিপ্লাই</button>' +
                     '<button class="btn btn-ghost btn-mini" onclick="reqEdit(\'' + r._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-pen"></i></button>' +
                     '<button class="btn btn-del btn-mini" onclick="reqDelete(\'' + r._id + '\')"><i class="fa-solid fa-trash"></i></button></td></tr>').join(''); }
+            async function reqReply(id) { const r = allRequests.find(x => x._id === id); if (!r) return; const msg = prompt('💬 ' + (r.name || 'User') + (r.username || '') + ' কে উত্তর পাঠান (তার বটে যাবে):\n— রিকোয়েস্ট: ' + (r.title || ''), ''); if (msg === null || !msg.trim()) return;
+                try { const res = await fetch('/api/admin/request/reply', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id: id, text: msg.trim() }) }); const d = await res.json(); if (d.ok) { r.status = 'done'; renderRequests(); showToast('✅ ইউজারের বটে উত্তর গিয়েছে', true); } else showToast('❌ ' + (d.detail || 'এরর'), false); } catch(e) { showToast('❌ এরর', false); } }
             async function reqToggle(id) { const r = allRequests.find(x => x._id === id); if (!r) return; const ns = r.status === 'done' ? 'pending' : 'done';
                 try { const res = await fetch('/api/admin/request/update', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id: id, status: ns }) }); const d = await res.json(); if (d.ok) { r.status = ns; renderRequests(); showToast('✅ আপডেট হয়েছে', true); } } catch(e) {} }
             async function reqEdit(id) { const r = allRequests.find(x => x._id === id); if (!r) return; const nt = prompt('✏️ রিকোয়েস্ট টাইটেল বদলান:', r.title || ''); if (nt === null || !nt.trim()) return;
@@ -2541,7 +2547,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 try { const res = await fetch('/api/admin/request/' + id, { method: 'DELETE' }); const d = await res.json(); if (d.ok) { allRequests = allRequests.filter(x => x._id !== id); renderRequests(); showToast('🗑️ মুছে ফেলা হয়েছে', true); } } catch(e) {} }
 
             /* ═══ BOOT ═══ */
-            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage();  // 🎬 সিরিজ পেজিনেশন সেটিং-ও বুটে লোড
+            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage(); loadPinned();  // 🎬 সিরিজ পেজিনেশন + 📌 পিন লিস্ট বুটে লোড
             setInterval(fetchStats, 60000); setInterval(fetchFunnel, 120000);
         </script>
     </body></html>'''
@@ -2579,6 +2585,10 @@ async def get_trending_movies():
             movies = await db.movies.find({"created_at": {"$gte": since}, "$nor": ADULT_MATCH_OR}).sort("views", -1).limit(10).to_list(10)
             if len(movies) >= 5:
                 break
+        if len(movies) < 5:
+            # 🛟 চূড়ান্ত ফলব্যাক: পুরনো অনেক মুভিতে created_at ফিল্ডই নেই — তাই তারিখ-ফিল্টার ছাড়াই
+            # সর্বকালের টপ (views → clicks) দেখাই; নাহলে পুরনো ডাটাবেজে ট্রেন্ডিং কখনোই আসত না
+            movies = await db.movies.find({"$nor": ADULT_MATCH_OR}).sort([("views", -1), ("clicks", -1)]).limit(10).to_list(10)
 
         for m in movies:
             m["_id"] = str(m["_id"])
@@ -3303,115 +3313,124 @@ async def web_ui(request: Request):
          }
 
             /* ═══════════════════════════════════════════════════════════
-               🎨 THEME v2 — নেভি-ব্লু × কালো রিডিজাইন (সায়ান-ভায়োলেট অ্যাকসেন্ট)
-               আগের লাল/কমলা লুকের বদলে সম্পূর্ণ নতুন আকর্ষণীয় ডার্ক থিম।
+               🎨 THEME v3 — টোটাল ব্ল্যাক × সিনেমা-গোল্ড (মালিকের চূড়ান্ত নির্দেশ:
+               পুরোটাই কালো — পোস্টারের সাথে মানানসই, আকর্ষণীয় গোল্ড×রেড অ্যাকসেন্ট)
                সব আগের স্টাইল অক্ষত — শুধু রঙ আর নতুন কম্পোনেন্ট।
                ═══════════════════════════════════════════════════════════ */
-            body { background: linear-gradient(180deg, #0a1128 0%, #060b1a 55%, #04070f 100%) !important; }
-            body.oled-mode { background: #000 !important; }
-            #welcomeScreen { background: radial-gradient(circle at 50% 25%, #101a3a 0%, #060b1a 60%, #030510 100%) !important; }
-            .ws-brand { background: linear-gradient(45deg, #22d3ee, #818cf8, #c084fc) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
-            header { background: rgba(6, 11, 26, 0.96) !important; border-bottom: 1px solid #16244d !important; }
-            body.oled-mode header { background: rgba(0, 0, 0, 0.96) !important; border-color: #161616 !important; }
-            .logo { background: linear-gradient(45deg, #22d3ee, #a855f7) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
-            .hdr-request-btn { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); background: linear-gradient(135deg, #22d3ee, #6366f1); color: #fff; border: none; padding: 8px 15px; border-radius: 999px; font-weight: 800; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 4px 14px rgba(34, 211, 238, 0.3); font-family: 'Inter', sans-serif; }
+            body { background: #000 !important; }
+            #welcomeScreen { background: radial-gradient(circle at 50% 25%, #1c1509 0%, #0b0805 55%, #000 100%) !important; }
+            .ws-brand { background: linear-gradient(45deg, #fbbf24, #f59e0b, #ef4444) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
+            header { background: rgba(0, 0, 0, 0.96) !important; border-bottom: 1px solid #22222a !important; }
+            body.oled-mode header { background: rgba(0, 0, 0, 0.96) !important; border-color: #1a1a1a !important; }
+            .logo { background: linear-gradient(45deg, #fbbf24, #ef4444) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
+            .hdr-request-btn { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); background: linear-gradient(135deg, #f59e0b, #ef4444); color: #fff; border: none; padding: 8px 15px; border-radius: 999px; font-weight: 800; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.35); font-family: 'Inter', sans-serif; }
             .hdr-request-btn:active { transform: translateY(-50%) scale(0.94); }
-            .cat-chip { background: #0d1730 !important; border: 1px solid #1c3157 !important; color: #93b0e8 !important; }
-            .cat-chip.active { background: linear-gradient(45deg, #22d3ee, #7c3aed) !important; border-color: #4f46e5 !important; box-shadow: 0 0 14px rgba(79, 70, 229, 0.45) !important; color: #fff !important; }
-            .movie-card { background: #0a1128 !important; }
+            .cat-chip { background: #121216 !important; border: 1px solid #2b2b33 !important; color: #b9b9c4 !important; }
+            .cat-chip.active { background: linear-gradient(45deg, #f59e0b, #ef4444) !important; border-color: #f59e0b !important; box-shadow: 0 0 14px rgba(245, 158, 11, 0.4) !important; color: #fff !important; }
+            .movie-card { background: #0b0b0f !important; }
             body.oled-mode .movie-card { background: #050505 !important; }
-            .movie-card::before { background: linear-gradient(135deg, #155e75, #1d4ed8, #7c3aed) !important; }
-            .movie-info { background: rgba(10, 18, 40, 0.72) !important; }
-            .movie-cat-tag { background: rgba(99, 102, 241, 0.85) !important; }
-            .nav-item.active { color: #22d3ee !important; }
-            .bottom-nav { background: rgba(6, 11, 26, 0.96) !important; border-top: 1px solid #16244d !important; }
-            body.oled-mode .bottom-nav { background: rgba(0, 0, 0, 0.96) !important; border-color: #161616 !important; }
-            .modal-content { background: #0b1430 !important; border: 1px solid #1c3157; }
+            .movie-card::before { background: linear-gradient(135deg, #b45309, #b91c1c, #f59e0b) !important; }
+            .movie-info { background: rgba(8, 8, 10, 0.78) !important; }
+            .movie-cat-tag { background: rgba(245, 158, 11, 0.9) !important; }
+            .nav-item.active { color: #fbbf24 !important; }
+            .bottom-nav { background: rgba(0, 0, 0, 0.96) !important; border-top: 1px solid #22222a !important; }
+            body.oled-mode .bottom-nav { background: rgba(0, 0, 0, 0.96) !important; border-color: #1a1a1a !important; }
+            .modal-content { background: #0e0e12 !important; border: 1px solid #2b2b33; }
             body.oled-mode .modal-content { background: #050505 !important; }
-            .search-input { background: #0d1730 !important; border-color: #1c3157 !important; }
+            .search-input { background: #121216 !important; border-color: #2b2b33 !important; }
             body.oled-mode .search-input { background: #0a0a0a !important; }
-            .sending-open-btn { background: linear-gradient(45deg, #22d3ee, #7c3aed) !important; }
+            .sending-open-btn { background: linear-gradient(45deg, #f59e0b, #ef4444) !important; }
 
-            /* 🏷️ কার্ড ব্যাজ-সেট (ফ্রেন্ড-স্টাইল, নিজের রঙে): ভাষা ব্যাজ + কোয়ালিটি পিল + টাইম */
-            .lang-badge { position: absolute; top: 8px; left: 8px; background: linear-gradient(135deg, #0369a1, #4f46e5); color: #fff; font-size: 9.5px; font-weight: 800; padding: 4px 9px; border-radius: 6px; z-index: 7; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); letter-spacing: 0.3px; max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-            .quality-pills { position: absolute; bottom: 8px; right: 8px; background: linear-gradient(90deg, rgba(2, 6, 23, 0.9), rgba(30, 27, 75, 0.9)); border: 1px solid rgba(129, 140, 248, 0.5); color: #c7d2fe; font-size: 9.5px; font-weight: 800; padding: 4px 8px; border-radius: 6px; z-index: 7; display: flex; align-items: center; gap: 4px; max-width: 75%; white-space: nowrap; }
-            .movie-card .fav-btn { left: auto; right: 8px; top: 40px; }
-            .admin-view-badge { top: 40px; left: 8px; bottom: auto; right: auto; }
-            .time-ago { color: #7c8db5; font-size: 11px; font-weight: 600; }
+            /* 🏷️ কার্ড ব্যাজ-সেট: ভাষা ব্যাজ + কোয়ালিটি পিল + টাইম (কার্ড পরিষ্কার — ভিউ/ফাইল/সাল/ক্রাউন ব্যাজ সরানো) */
+            .lang-badge { position: absolute; top: 8px; left: 8px; background: rgba(0, 0, 0, 0.85); border: 1px solid rgba(245, 158, 11, 0.55); color: #fbbf24; font-size: 9.5px; font-weight: 800; padding: 4px 9px; border-radius: 6px; z-index: 7; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); letter-spacing: 0.3px; max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .quality-pills { position: absolute; bottom: 8px; right: 8px; background: linear-gradient(90deg, rgba(0, 0, 0, 0.92), rgba(69, 10, 10, 0.92)); border: 1px solid rgba(245, 158, 11, 0.5); color: #fde68a; font-size: 9.5px; font-weight: 800; padding: 4px 8px; border-radius: 6px; z-index: 7; display: flex; align-items: center; gap: 4px; max-width: 75%; white-space: nowrap; }
+            .movie-card .fav-btn { left: auto; right: 8px; top: 8px; }
+            .time-ago { color: #8a8a94; font-size: 11px; font-weight: 600; }
             .sec-head-flex { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-            .see-all-btn { background: rgba(34, 211, 238, 0.12); border: 1px solid rgba(34, 211, 238, 0.4); color: #22d3ee; font-size: 11px; font-weight: 800; padding: 4px 11px; border-radius: 999px; cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif; }
+            .see-all-btn { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.4); color: #fbbf24; font-size: 11px; font-weight: 800; padding: 4px 11px; border-radius: 999px; cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif; }
             .see-all-btn:active { transform: scale(0.94); }
             .clear-btn { background: rgba(244, 63, 94, 0.1); border-color: rgba(244, 63, 94, 0.4); color: #fb7185; }
 
-            /* ✨ স্পটলাইট স্লাইডার (সর্বোচ্চ ৫টা) — ক্রস-ফেড + ডট নেভিগেশন */
-            .spotlight-wrap { margin: 6px 12px 14px; background: linear-gradient(135deg, rgba(13, 23, 48, 0.9), rgba(8, 12, 28, 0.92)); border: 1px solid #16244d; border-radius: 20px; padding: 12px; }
-            body.oled-mode .spotlight-wrap { background: #050505; border-color: #161616; }
-            #spotlightSlider { position: relative; height: 205px; border-radius: 16px; overflow: hidden; background: #060b1a; }
+            /* 📌 পিন করা মুভি স্লাইডার (সর্বোচ্চ ৫টা — অ্যাডমিন প্যানেল থেকে পিন হয়) — ক্রস-ফেড + ডট নেভিগেশন */
+            .spotlight-wrap { margin: 6px 12px 14px; background: linear-gradient(135deg, rgba(30, 20, 6, 0.85), rgba(8, 8, 10, 0.94)); border: 1px solid #2b2b33; border-radius: 20px; padding: 12px; }
+            body.oled-mode .spotlight-wrap { background: #050505; border-color: #1a1a1a; }
+            #spotlightSlider { position: relative; height: 205px; border-radius: 16px; overflow: hidden; background: #0b0b0f; }
             .spot-card { position: absolute; inset: 0; opacity: 0; transition: opacity 0.7s ease, transform 0.7s ease; transform: scale(1.05); pointer-events: none; }
             .spot-card.active { opacity: 1; transform: scale(1); pointer-events: auto; }
             .spot-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
-            .spot-shade { position: absolute; inset: 0; background: linear-gradient(to top, rgba(3, 6, 18, 0.95) 0%, rgba(3, 6, 18, 0.35) 45%, transparent 78%); }
-            .spot-badge { position: absolute; top: 10px; left: 10px; background: linear-gradient(90deg, #22d3ee, #8b5cf6); color: #fff; font-size: 10px; font-weight: 900; padding: 5px 11px; border-radius: 999px; letter-spacing: 0.6px; box-shadow: 0 4px 14px rgba(139, 92, 246, 0.5); }
+            .spot-shade { position: absolute; inset: 0; background: linear-gradient(to top, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.35) 45%, transparent 78%); }
+            .spot-badge { position: absolute; top: 10px; left: 10px; background: linear-gradient(90deg, #f59e0b, #ef4444); color: #fff; font-size: 10px; font-weight: 900; padding: 5px 11px; border-radius: 999px; letter-spacing: 0.6px; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.5); }
             .spot-info { position: absolute; bottom: 12px; left: 12px; right: 12px; }
             .spot-title { font-size: 16px; font-weight: 900; color: #fff; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8); }
-            .spot-meta { font-size: 11px; color: #9fb3dc; margin-top: 4px; font-weight: 700; display: flex; align-items: center; gap: 5px; }
-            .spot-watch { margin-top: 10px; background: #fff; color: #0a1128; border: none; padding: 9px 18px; border-radius: 999px; font-weight: 900; font-size: 13px; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); display: inline-flex; gap: 7px; align-items: center; font-family: 'Inter', sans-serif; }
+            .spot-meta { font-size: 11px; color: #b9b9c4; margin-top: 4px; font-weight: 700; display: flex; align-items: center; gap: 5px; }
+            .spot-watch { margin-top: 10px; background: linear-gradient(90deg, #fbbf24, #ef4444); color: #1c0606; border: none; padding: 9px 18px; border-radius: 999px; font-weight: 900; font-size: 13px; cursor: pointer; box-shadow: 0 6px 18px rgba(245, 158, 11, 0.4); display: inline-flex; gap: 7px; align-items: center; font-family: 'Inter', sans-serif; }
             .spot-watch:active { transform: scale(0.95); }
             .spot-dots { display: flex; gap: 6px; justify-content: center; margin-top: 10px; }
-            .spot-dot { width: 7px; height: 7px; border-radius: 50%; background: #233457; cursor: pointer; transition: all 0.3s; }
-            .spot-dot.active { background: #22d3ee; width: 18px; border-radius: 99px; }
+            .spot-dot { width: 7px; height: 7px; border-radius: 50%; background: #2e2e35; cursor: pointer; transition: all 0.3s; }
+            .spot-dot.active { background: #fbbf24; width: 18px; border-radius: 99px; }
+
+            /* 🆕 মিনি পোস্টার-কার্ড (২৪ ঘণ্টা টপ / আজকের আপলোড — ছোট বক্স, পোস্টার-প্রাইমারি) */
+            .mini-card { min-width: 104px; max-width: 104px; border-radius: 12px; overflow: hidden; background: #0b0b0f; border: 1px solid #2b2b33; flex-shrink: 0; position: relative; cursor: pointer; scroll-snap-align: start; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.6); transition: transform 0.15s, border-color 0.15s; }
+            body.oled-mode .mini-card { background: #050505; border-color: #1a1a1a; }
+            .mini-card:active { transform: scale(0.95); border-color: #f59e0b; }
+            .mini-card img { width: 100%; aspect-ratio: 2/3; object-fit: cover; display: block; background: #101014; }
+            .mini-rank { position: absolute; top: 6px; right: 6px; min-width: 22px; height: 20px; border-radius: 7px; background: linear-gradient(135deg, #fbbf24, #ef4444); color: #1c0606; font-size: 10px; font-weight: 900; display: flex; align-items: center; justify-content: center; padding: 0 5px; z-index: 6; }
+            .mini-new { position: absolute; top: 6px; right: 6px; background: linear-gradient(135deg, #f59e0b, #ef4444); color: #fff; font-size: 8.5px; font-weight: 900; padding: 3px 8px; border-radius: 7px; z-index: 6; }
+            .mini-18 { position: absolute; top: 6px; right: 6px; background: #ef4444; color: #fff; font-size: 8.5px; font-weight: 900; padding: 3px 8px; border-radius: 7px; z-index: 6; }
+            .mini-title { padding: 6px 7px 1px; font-size: 10.5px; font-weight: 800; color: #fff; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 29px; }
+            .mini-meta { padding: 1px 7px 7px; font-size: 9px; color: #8a8a94; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
             /* 📅 আসন্ন মুভি ব্যানার + ক্যাটালগ মোডাল */
-            .upc-banner { margin: 2px 12px 12px; display: none; align-items: center; justify-content: space-between; gap: 8px; background: linear-gradient(135deg, rgba(8, 47, 73, 0.5), rgba(13, 23, 48, 0.92)); border: 1px solid rgba(34, 211, 238, 0.35); border-radius: 14px; padding: 11px 12px; cursor: pointer; }
+            .upc-banner { margin: 2px 12px 12px; display: none; align-items: center; justify-content: space-between; gap: 8px; background: linear-gradient(135deg, rgba(69, 26, 3, 0.55), rgba(8, 8, 10, 0.94)); border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 14px; padding: 11px 12px; cursor: pointer; }
             .upc-banner.show { display: flex; }
-            body.oled-mode .upc-banner { background: #050505; border-color: rgba(34, 211, 238, 0.3); }
-            .upc-banner-txt { font-size: 12.5px; font-weight: 700; color: #bae6fd; flex: 1; line-height: 1.4; }
-            .upc-alert-btn { background: linear-gradient(90deg, #22d3ee, #0284c7); color: #fff; border: none; font-weight: 900; font-size: 11.5px; padding: 8px 15px; border-radius: 999px; cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif; }
+            body.oled-mode .upc-banner { background: #050505; border-color: rgba(245, 158, 11, 0.35); }
+            .upc-banner-txt { font-size: 12.5px; font-weight: 700; color: #fcd34d; flex: 1; line-height: 1.4; }
+            .upc-alert-btn { background: linear-gradient(90deg, #f59e0b, #dc2626); color: #fff; border: none; font-weight: 900; font-size: 11.5px; padding: 8px 15px; border-radius: 999px; cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif; }
             .upc-alert-btn:active { transform: scale(0.95); }
-            .upc-note { background: rgba(34, 211, 238, 0.08); border: 1px solid rgba(34, 211, 238, 0.3); color: #a5f3fc; font-size: 11.5px; padding: 9px 12px; border-radius: 10px; line-height: 1.5; margin-bottom: 12px; }
+            .upc-note { background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.3); color: #fde68a; font-size: 11.5px; padding: 9px 12px; border-radius: 10px; line-height: 1.5; margin-bottom: 12px; }
             .upc-chips { display: flex; gap: 7px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 6px; }
-            .upc-chip { background: #0d1730; border: 1px solid #1c3157; color: #93b0e8; font-size: 11.5px; font-weight: 800; padding: 7px 15px; border-radius: 999px; cursor: pointer; white-space: nowrap; flex-shrink: 0; font-family: 'Inter', sans-serif; }
-            .upc-chip.active { background: linear-gradient(45deg, #22d3ee, #7c3aed); color: #fff; border-color: transparent; }
-            .upc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-            .upc-card { background: rgba(13, 23, 48, 0.9); border: 1px solid #16244d; border-radius: 14px; overflow: hidden; }
-            body.oled-mode .upc-card { background: #050505; border-color: #161616; }
-            .upc-card-img { position: relative; aspect-ratio: 2/3; background: #060b1a; }
+            .upc-chip { background: #121216; border: 1px solid #2b2b33; color: #b9b9c4; font-size: 11.5px; font-weight: 800; padding: 7px 15px; border-radius: 999px; cursor: pointer; white-space: nowrap; flex-shrink: 0; font-family: 'Inter', sans-serif; }
+            .upc-chip.active { background: linear-gradient(45deg, #f59e0b, #ef4444); color: #fff; border-color: transparent; }
+            .upc-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 9px; }
+            .upc-card { background: rgba(14, 14, 18, 0.95); border: 1px solid #26262d; border-radius: 12px; overflow: hidden; }
+            body.oled-mode .upc-card { background: #050505; border-color: #1a1a1a; }
+            .upc-card-img { position: relative; aspect-ratio: 2/3; background: #0b0b0f; }
             .upc-card-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
-            .upc-lang { position: absolute; top: 6px; left: 6px; background: rgba(2, 6, 23, 0.85); border: 1px solid rgba(34, 211, 238, 0.4); color: #7dd3fc; font-size: 8.5px; font-weight: 800; padding: 3px 7px; border-radius: 6px; }
-            .upc-date { position: absolute; bottom: 6px; left: 6px; background: rgba(250, 204, 21, 0.95); color: #422006; font-size: 9px; font-weight: 900; padding: 3px 8px; border-radius: 6px; }
-            .upc-body { padding: 8px 9px 10px; }
-            .upc-title { font-size: 12px; font-weight: 800; color: #fff; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 31px; }
-            .upc-count { font-size: 10px; color: #fb7185; font-weight: 800; margin-top: 4px; }
-            .upc-alert { width: 100%; margin-top: 8px; background: linear-gradient(90deg, #22d3ee, #0284c7); border: none; color: #fff; font-weight: 900; font-size: 11px; padding: 9px; border-radius: 9px; cursor: pointer; font-family: 'Inter', sans-serif; }
+            .upc-lang { position: absolute; top: 5px; left: 5px; background: rgba(0, 0, 0, 0.85); border: 1px solid rgba(245, 158, 11, 0.4); color: #fbbf24; font-size: 7.5px; font-weight: 800; padding: 2px 5px; border-radius: 5px; white-space: nowrap; }
+            .upc-date { position: absolute; bottom: 5px; left: 5px; background: rgba(250, 204, 21, 0.95); color: #422006; font-size: 8px; font-weight: 900; padding: 2px 6px; border-radius: 5px; }
+            .upc-body { padding: 7px 8px 9px; }
+            .upc-title { font-size: 11px; font-weight: 800; color: #fff; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 29px; }
+            .upc-count { font-size: 9.5px; color: #fb7185; font-weight: 800; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .upc-alert { width: 100%; margin-top: 7px; background: linear-gradient(90deg, #f59e0b, #dc2626); border: none; color: #fff; font-weight: 900; font-size: 10px; padding: 8px 4px; border-radius: 8px; cursor: pointer; font-family: 'Inter', sans-serif; }
             .upc-alert.on { background: linear-gradient(90deg, #059669, #10b981); }
 
             /* 🔎 লাইভ সার্চ সাজেশন ড্রপডাউন */
-            .suggest-box { display: none; margin: 0 15px 8px; background: #0b1430; border: 1px solid #1c3157; border-radius: 14px; overflow: hidden; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6); max-height: 340px; overflow-y: auto; }
-            body.oled-mode .suggest-box { background: #050505; border-color: #161616; }
-            .sug-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid #101c3c; }
+            .suggest-box { display: none; margin: 0 15px 8px; background: #0e0e12; border: 1px solid #2b2b33; border-radius: 14px; overflow: hidden; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.7); max-height: 340px; overflow-y: auto; }
+            body.oled-mode .suggest-box { background: #050505; border-color: #1a1a1a; }
+            .sug-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid #1c1c21; }
             .sug-item:last-child { border-bottom: none; }
-            .sug-item:active { background: #101a38; }
-            .sug-item img { width: 42px; height: 58px; object-fit: cover; border-radius: 8px; flex-shrink: 0; background: #060b1a; }
+            .sug-item:active { background: #1a1a20; }
+            .sug-item img { width: 42px; height: 58px; object-fit: cover; border-radius: 8px; flex-shrink: 0; background: #0b0b0f; }
             .sug-txt { flex: 1; min-width: 0; }
             .sug-title { font-size: 12.5px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-            .sug-meta { font-size: 10.5px; color: #7c8db5; margin-top: 2px; font-weight: 600; }
-            .sug-play { color: #22d3ee; font-size: 12px; }
+            .sug-meta { font-size: 10.5px; color: #8a8a94; margin-top: 2px; font-weight: 600; }
+            .sug-play { color: #fbbf24; font-size: 12px; }
 
             /* 🕒 হিস্ট্রি কার্ড (হোম-স্ট্রিপ + হিস্ট্রি ট্যাব) */
-            .hist-card { min-width: 250px; max-width: 250px; scroll-snap-align: start; background: rgba(10, 18, 40, 0.9); border: 1px solid #16244d; border-radius: 14px; overflow: hidden; position: relative; cursor: pointer; flex-shrink: 0; transition: opacity 0.3s, transform 0.3s; }
-            body.oled-mode .hist-card { background: #050505; border-color: #161616; }
+            .hist-card { min-width: 250px; max-width: 250px; scroll-snap-align: start; background: rgba(12, 12, 16, 0.92); border: 1px solid #2b2b33; border-radius: 14px; overflow: hidden; position: relative; cursor: pointer; flex-shrink: 0; transition: opacity 0.3s, transform 0.3s; }
+            body.oled-mode .hist-card { background: #050505; border-color: #1a1a1a; }
             .hist-card:active { transform: scale(0.97); }
-            .hist-badge { position: absolute; top: 8px; left: 8px; background: linear-gradient(90deg, #8b5cf6, #d946ef); color: #fff; font-size: 9px; font-weight: 900; padding: 4px 10px; border-radius: 999px; display: flex; gap: 4px; align-items: center; z-index: 6; }
+            .hist-badge { position: absolute; top: 8px; left: 8px; background: linear-gradient(90deg, #f59e0b, #ef4444); color: #fff; font-size: 9px; font-weight: 900; padding: 4px 10px; border-radius: 999px; display: flex; gap: 4px; align-items: center; z-index: 6; }
             .hist-card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
             .hist-body { padding: 8px 10px 10px; }
             .hist-title { font-size: 12px; font-weight: 800; color: #fff; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-            .hist-meta { font-size: 10px; color: #7c8db5; margin-top: 4px; display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
-            .hist-watch { color: #22d3ee; font-weight: 800; }
+            .hist-meta { font-size: 10px; color: #8a8a94; margin-top: 4px; display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
+            .hist-watch { color: #fbbf24; font-weight: 800; }
 
             /* 📩 রিকোয়েস্ট মোডাল */
-            .req-input { width: 100%; background: #0a1128; border: 1.5px solid #1c3157; color: #fff; padding: 13px 14px; border-radius: 12px; font-size: 14px; font-weight: 600; margin: 12px 0; font-family: 'Inter', sans-serif; outline: none; }
-            .req-input:focus { border-color: #22d3ee; box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.15); }
-            .req-send { width: 100%; background: linear-gradient(90deg, #22d3ee, #7c3aed); border: none; color: #fff; font-weight: 900; font-size: 14px; padding: 13px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif; }
+            .req-input { width: 100%; background: #0b0b0f; border: 1.5px solid #2b2b33; color: #fff; padding: 13px 14px; border-radius: 12px; font-size: 14px; font-weight: 600; margin: 12px 0; font-family: 'Inter', sans-serif; outline: none; }
+            .req-input:focus { border-color: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.15); }
+            .req-send { width: 100%; background: linear-gradient(90deg, #f59e0b, #ef4444); border: none; color: #fff; font-weight: 900; font-size: 14px; padding: 13px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif; }
             .req-send:active { transform: scale(0.97); }
 
         </style>
@@ -3453,8 +3472,8 @@ async def web_ui(request: Request):
             <!-- ✨ স্পটলাইট স্লাইডার (সর্বোচ্চ ৫টা) — ট্রেন্ডিং থেকে অটো নেওয়া, অটো-স্লাইড + ডট নেভিগেশন -->
             <div class="spotlight-wrap" id="spotlightWrap" style="display:none;">
                 <div class="sec-head-flex" style="margin-bottom: 10px;">
-                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-star" style="color:#22d3ee;"></i> স্পটলাইট</div>
-                    <span style="font-size: 10px; font-weight: 700; color: #7c8db5;">স্বয়ংক্রিয় স্লাইড ▸</span>
+                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-thumbtack" style="color:#fbbf24;"></i> 📌 পিন করা মুভি</div>
+                    <span style="font-size: 10px; font-weight: 700; color: #8a8a94;">অ্যাডমিন পিন করেছে ▸</span>
                 </div>
                 <div id="spotlightSlider"><div style="width: 100%; text-align: center; color: #64748b; padding: 60px 0;">Loading...</div></div>
                 <div class="spot-dots" id="spotDots"></div>
@@ -3494,34 +3513,37 @@ async def web_ui(request: Request):
               <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; padding: 0 4px;">
                 <div style="display: flex; align-items: center; gap: 6px;">
                   <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 10px #22c55e;"></span>
-                  <span style="font-size: 13px; font-weight: 800; background: linear-gradient(90deg, #38bdf8, #a855f7); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">🔥 আপকামিং মুভি রিলিজ</span>
+                  <span style="font-size: 13px; font-weight: 800; background: linear-gradient(90deg, #fbbf24, #ef4444); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">🔥 আপকামিং মুভি রিলিজ</span>
                 </div>
-                <span style="font-size: 10px; font-weight: 700; color: #38bdf8; background: rgba(56, 189, 248, 0.12); padding: 2px 8px; border-radius: 99px; border: 1px solid rgba(56, 189, 248, 0.3);">ক্লিক করে বিস্তারিত দেখুন</span>
+                <span style="font-size: 10px; font-weight: 700; color: #fbbf24; background: rgba(251, 191, 36, 0.12); padding: 2px 8px; border-radius: 99px; border: 1px solid rgba(251, 191, 36, 0.3);">ক্লিক করে বিস্তারিত দেখুন</span>
               </div>
-              <div id="tmdb-carousel" style="display: flex; gap: 11px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x mandatory; padding: 2px 2px 8px 2px;">
-                <div style="min-width: 132px; height: 195px; border-radius: 14px; background: rgba(255,255,255,0.06); animation: pulse 1.5s infinite;"></div>
-                <div style="min-width: 132px; height: 195px; border-radius: 14px; background: rgba(255,255,255,0.06); animation: pulse 1.5s infinite;"></div>
-                <div style="min-width: 132px; height: 195px; border-radius: 14px; background: rgba(255,255,255,0.06); animation: pulse 1.5s infinite;"></div>
+              <div id="tmdb-carousel" style="display: flex; gap: 9px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x mandatory; padding: 2px 2px 8px 2px;">
+                <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(255,255,255,0.06); animation: pulse 1.5s infinite;"></div>
+                <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(255,255,255,0.06); animation: pulse 1.5s infinite;"></div>
+                <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(255,255,255,0.06); animation: pulse 1.5s infinite;"></div>
               </div>
-              <div id="tmdb-modal" style="display: none; margin-top: 10px; background: rgba(10, 17, 40, 0.98); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 20px; padding: 14px; box-shadow: 0 16px 40px rgba(0,0,0,0.85); box-sizing: border-box;">
+              <!-- 🔧 বিস্তারিত মোডাল এখন ফিক্সড ওভারলে (স্ক্রিনের মাঝে) — আগে নিচের অংশে খুলত, অনেক সময় দেখাই যেত না -->
+              <div id="tmdb-modal" onclick="if(event.target === this) window.closeUpcomingModal();" style="display: none; position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,0.82); padding: 16px; box-sizing: border-box; align-items: center; justify-content: center;">
+                <div style="background: #0e0e12; border: 1px solid rgba(245,158,11,0.4); border-radius: 20px; padding: 14px; width: 100%; max-width: 420px; max-height: 82vh; overflow-y: auto; box-shadow: 0 20px 60px rgba(0,0,0,0.9); box-sizing: border-box;">
                 <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
                   <div style="display: flex; gap: 10px;">
                     <img id="modal-img" src="" style="width: 75px; height: 110px; border-radius: 12px; object-fit: cover; border: 1px solid rgba(255,255,255,0.15); flex-shrink: 0;" />
                     <div>
-                      <span id="modal-lang" style="font-size: 9px; font-weight: 800; background: #0284c7; color: #fff; padding: 2px 6px; border-radius: 6px;"></span>
+                      <span id="modal-lang" style="font-size: 9px; font-weight: 800; background: #b45309; color: #fff; padding: 2px 6px; border-radius: 6px;"></span>
                       <h4 id="modal-title" style="margin: 4px 0 2px 0; font-size: 14px; font-weight: 800; color: #fff; line-height: 1.25;"></h4>
-                      <p id="modal-date" style="margin: 0; font-size: 11px; font-weight: 700; color: #38bdf8;"></p>
-                      <p id="modal-countdown" style="margin: 4px 0 0 0; font-size: 11px; font-weight: 800; color: #f43f5e;"></p>
+                      <p id="modal-date" style="margin: 0; font-size: 11px; font-weight: 700; color: #fbbf24;"></p>
+                      <p id="modal-countdown" style="margin: 4px 0 0 0; font-size: 11px; font-weight: 800; color: #fb7185;"></p>
                     </div>
                   </div>
-                  <button onclick="window.closeUpcomingModal()" style="background: rgba(255,255,255,0.1); border: none; color: #fff; width: 26px; height: 26px; border-radius: 50%; font-size: 14px; font-weight: bold; cursor: pointer;">✕</button>
+                  <button onclick="window.closeUpcomingModal()" style="background: rgba(255,255,255,0.1); border: none; color: #fff; width: 26px; height: 26px; border-radius: 50%; font-size: 14px; font-weight: bold; cursor: pointer; flex-shrink: 0;">✕</button>
                 </div>
                 <div style="margin-top: 10px; background: rgba(244, 63, 94, 0.12); border: 1px solid rgba(244, 63, 94, 0.3); border-radius: 12px; padding: 8px 10px; font-size: 11px; color: #fecdd3; line-height: 1.4;">
                   📢 <b>আপকামিং নোটিশ:</b> এটি একটি আপকামিং মুভি। থিয়েটার বা ওটিটি (OTT)-তে রিলিজ হওয়া মাত্রই আমাদের অ্যাপে ফুল HD কোয়ালিটিতে দেখতে পাবেন!
                 </div>
                 <div style="margin-top: 8px;">
                   <p style="margin: 0 0 3px 0; font-size: 11px; font-weight: 700; color: #94a3b8;">কাহিনী সংক্ষেপ:</p>
-                  <p id="modal-overview" style="margin: 0; font-size: 11px; color: #cbd5e1; line-height: 1.45; max-height: 85px; overflow-y: auto;"></p>
+                  <p id="modal-overview" style="margin: 0; font-size: 11px; color: #cbd5e1; line-height: 1.45; max-height: 180px; overflow-y: auto;"></p>
+                </div>
                 </div>
               </div>
             </div>
@@ -3530,12 +3552,12 @@ async def web_ui(request: Request):
               #tmdb-carousel::-webkit-scrollbar { display: none; }
               @keyframes tmdbPulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 0.8; } }
               .tmdb-card {
-                min-width: 132px;
-                max-width: 132px;
+                min-width: 104px;
+                max-width: 104px;
                 scroll-snap-align: start;
-                border-radius: 16px;
+                border-radius: 12px;
                 overflow: hidden;
-                background: rgba(18, 24, 40, 0.95);
+                background: rgba(16, 16, 20, 0.95);
                 border: 1px solid rgba(255, 255, 255, 0.1);
                 box-shadow: 0 8px 20px rgba(0,0,0,0.6);
                 flex-shrink: 0;
@@ -3543,7 +3565,7 @@ async def web_ui(request: Request):
                 cursor: pointer;
                 transition: transform 0.15s ease, border-color 0.15s ease;
               }
-              .tmdb-card:active { transform: scale(0.96); border-color: #38bdf8; }
+              .tmdb-card:active { transform: scale(0.96); border-color: #fbbf24; }
             </style>
 
             <script>
@@ -3602,8 +3624,7 @@ async def web_ui(request: Request):
                 document.getElementById("modal-overview").innerText = m.overview || "এই মুভির কাহিনী সংক্ষেপ এখনো প্রকাশ করা হয়নি। খুব শীঘ্রই আপডেট করা হবে!";
 
                 const modal = document.getElementById("tmdb-modal");
-                modal.style.display = "block";
-                modal.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                modal.style.display = "flex";
               };
 
               window.closeUpcomingModal = function() {
@@ -3679,14 +3700,14 @@ async def web_ui(request: Request):
                     const relDate = formatDisplayDate(m.release_date);
 
                     return '<div class="tmdb-card" onclick="window.openUpcomingDetails(' + m.id + ')">' +
-                      '<div style="position: relative; width: 100%; height: 165px; overflow: hidden; background: #0b0f19;">' +
+                      '<div style="position: relative; width: 100%; height: 132px; overflow: hidden; background: #0b0f19;">' +
                       '<img src="' + poster + '" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />' +
-                      '<span style="position: absolute; top: 6px; left: 6px; font-size: 9px; font-weight: 800; background: rgba(0,0,0,0.85); color: #38bdf8; padding: 2px 6px; border-radius: 6px; border: 1px solid rgba(56,189,248,0.4); backdrop-filter: blur(4px);">' + lang + '</span>' +
-                      '<span style="position: absolute; bottom: 6px; inset-x: 6px; font-size: 9px; font-weight: 800; background: linear-gradient(90deg, rgba(2,132,199,0.95), rgba(124,58,237,0.95)); color: #fff; text-align: center; padding: 2.5px 4px; border-radius: 6px; box-shadow: 0 2px 6px rgba(0,0,0,0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + countdown + '</span>' +
+                      '<span style="position: absolute; top: 5px; left: 5px; font-size: 8px; font-weight: 800; background: rgba(0,0,0,0.85); color: #fbbf24; padding: 2px 5px; border-radius: 5px; border: 1px solid rgba(251,191,36,0.4); backdrop-filter: blur(4px);">' + lang + '</span>' +
+                      '<span style="position: absolute; bottom: 5px; inset-x: 5px; font-size: 8px; font-weight: 800; background: linear-gradient(90deg, rgba(245,158,11,0.95), rgba(239,68,68,0.95)); color: #fff; text-align: center; padding: 2px 4px; border-radius: 5px; box-shadow: 0 2px 6px rgba(0,0,0,0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + countdown + '</span>' +
                       '</div>' +
-                      '<div style="padding: 7px 6px 8px 6px;">' +
-                      '<div style="font-size: 11px; font-weight: 700; line-height: 1.25; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + m.title + '</div>' +
-                      '<div style="font-size: 10px; color: #94a3b8; margin-top: 3px;">📅 ' + relDate + '</div>' +
+                      '<div style="padding: 6px 5px 7px 5px;">' +
+                      '<div style="font-size: 10px; font-weight: 700; line-height: 1.25; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + m.title + '</div>' +
+                      '<div style="font-size: 9px; color: #8a8a94; margin-top: 2px;">📅 ' + relDate + '</div>' +
                       '</div>' +
                       '</div>';
                   }).join("");
@@ -4067,33 +4088,25 @@ async def web_ui(request: Request):
                     }
 
                     container.innerHTML = movies.map((m, index) => {
-                        const badgeHtml = m.categories && m.categories.includes('Adult Content') 
-                            ? '<div class="badge-18-slider">18+</div>' 
+                        const badgeHtml = m.categories && m.categories.includes('Adult Content')
+                            ? '<div class="mini-18">18+</div>'
                             : '';
-                        
+
                         const imgUrl = `/api/image/${m.photo_id}`;
                         const rank = index + 1;
 
                         return `
-                        <div class="trending-card" onclick="openTrendingDetail(${index})">
-                            <div class="poster-slider">
-                                <img src="${imgUrl}" loading="lazy" alt="${m.title}">
-                                ${badgeHtml}
-                                <div class="rank-badge">${rank}</div>
-                            </div>
-                            <div class="info-slider">
-                                <div class="movie-title-slider">${m.title}</div>
-                                <div class="movie-meta-slider">
-                                    <span>${m.quality || 'HD'}</span>
-                                    <span>${m.year || 'N/A'}</span>
-                                </div>
-                            </div>
+                        <div class="mini-card" onclick="openTrendingDetail(${index})">
+                            <img src="${imgUrl}" loading="lazy" alt="${m.title}">
+                            ${badgeHtml}
+                            <div class="mini-rank">#${rank}</div>
+                            <div class="mini-title">${m.title}</div>
+                            <div class="mini-meta">${timeAgo(m.created_at) || (m.quality || 'HD')}</div>
                         </div>
                         `;
                     }).join('');
 
                     startAutoSlider('trendingSlider');
-                    renderSpotlight(movies);  // ✨ স্পটলাইট স্লাইডার (সর্বোচ্চ ৫টা) — ট্রেন্ডিং ডেটা থেকেই (নতুন ফিচার)
                     
                 } catch (error) {
                     console.error("Trending Error:", error);
@@ -4107,7 +4120,7 @@ async def web_ui(request: Request):
                 if(!slider) return;
 
                 const intervalId = setInterval(() => {
-                    const cardWidth = 260; // 240px card + 20px gap
+                    const cardWidth = 115; // 🆕 মিনি-কার্ড (104px + gap) — ছোট বক্স, স্ক্রল-স্টেপ ছোট
                     const maxScroll = slider.scrollWidth - slider.clientWidth;
                     
                     if (slider.scrollLeft >= maxScroll) {
@@ -4257,44 +4270,34 @@ async def web_ui(request: Request):
                 let lockOverlay = adultHidden ? `<div class="adult-lock-overlay"><div class="adult-18-badge">18+ 🔒</div></div>` : '';
                 let clickAction = adultHidden ? `onclick="verify18(null)"` : `onclick="openDetail(${index}${srcName ? ", '" + srcName + "'" : ''})"`;
 
-                // 🗂 ফাইল কাউন্ট ব্যাজ — ভিতরে কয়টা ফাইল/লিংক আছে ("পার্ট" বা 720p লেখা হয় না) + 👁 ভিউ ব্যাজ
+                // 🧹 কার্ড ক্লিন-আপ (মালিকের নির্দেশ): 👁 ভিউ ব্যাজ, "N ফাইল" ব্যাজ, 👑 ক্রাউন-ব্যাজ আর মুভির সাল —
+                // সব সরানো হয়েছে। কার্ডে এখন শুধু: ভাষা ব্যাজ + কোয়ালিটি পিল + হার্ট; নিচে "টাইম • আপলোড-তারিখ"।
                 let filesArr = m.files || [];
-                let nFiles = filesArr.length > 0 ? filesArr.length : 1;
-                let fileLabel = nFiles > 1 ? nFiles + ' ফাইল' : '1 ফাইল';
-                // 👁 ভিউ ব্যাজ — এখন আসল ভিউ কাউন্ট (views) দেখায়, ডাউনলোড (clicks) নয় (রিপোর্ট ফিক্স #১)
-                let viewsBadge = `<div class="views-badge"><i class="fa-solid fa-eye"></i> ${m.views || 0}</div>`;
 
-                // 🎨 নতুন কার্ড-ব্যাজ (ফ্রেন্ড-স্টাইল, নিজের রঙে):
                 // 🏷️ ভাষা/ক্যাটাগরি ব্যাজ (বাম-উপরে) — "Hindi Dubbed"/"Bangla"/"Web Series" ইত্যাদি
                 let catList = (m.categories || []).filter(function(c) { return c !== 'Adult Content'; });
                 let langBadge = catList.length ? `<div class="lang-badge"><i class="fa-solid fa-clapperboard"></i> ${catList[0]}</div>` : '';
                 // 📺 কোয়ালিটি পিল (ডান-নিচে) — ফাইলগুলোর কোয়ালিটি থেকে "480p • 720p • 1080p" ধরনের
                 let pills = qualityPillsFrom(filesArr.map(function(f) { return f.quality; }), m.quality);
-                // ⏱ "X মিনিট/ঘণ্টা/দিন আগে" — আপলোডের সময় থেকে (created_at)
+                // ⏱ মেটা-লাইন: আগে "X মিনিট/ঘণ্টা/দিন আগে", এরপর "৬ ডিসেম্বর, ২০২৬" (আপলোডের তারিখ)
+                let metaBits = [];
                 let agoTxt = timeAgo(m.created_at);
-
-                // 👑 Admin Badge (শুধু অ্যাডমিন দেখবে; এখন বাম-উপরের নিচে — ভাষা ব্যাজের নিচে)
-                let adminViewBadge = '';
-                if(isAdmin) {
-                    adminViewBadge = `<div class="admin-view-badge"><i class="fa-solid fa-crown"></i> ${m.clicks || 0}</div>`;
-                }
+                if (agoTxt) metaBits.push(agoTxt);
+                let dateTxt = bnFullDate(m.created_at);
+                if (dateTxt) metaBits.push(dateTxt);
 
     return `<div class="movie-card" ${clickAction}>
                 <div style="position: relative; flex-shrink: 0;">
                     <img src="${imgSrc}"${imgCls} style="width: 100%; aspect-ratio: 16/9; object-fit: cover;" loading="lazy">
                     ${lockOverlay}
-                    <div class="part-badge"><i class="fa-solid fa-layer-group"></i> ${fileLabel}</div>
-                    ${viewsBadge}
                     ${langBadge}
                     ${pills ? `<div class="quality-pills"><i class="fa-solid fa-film"></i> ${pills}</div>` : ''}
-                    ${adminViewBadge}
                 </div>
                 <div class="movie-info">
                     <div class="movie-title">${m.title}</div>
                     <div class="movie-meta-row">
                         <div class="left-meta">
-                            <span class="year-badge">${m.year || 'N/A'}</span>
-                            ${agoTxt ? `<span class="time-ago">• ${agoTxt}</span>` : ''}
+                            ${metaBits.length ? `<span class="time-ago">${metaBits.join(' • ')}</span>` : ''}
                         </div>
                         <div class="right-meta">
                             ${(m.categories || []).slice(0, 2).map(function(c) { return `<span class="cat-small-tag">${c}</span>`; }).join('')}
@@ -5009,7 +5012,18 @@ async def web_ui(request: Request):
                     if (diff < 3600) return Math.floor(diff / 60) + ' মিনিট আগে';
                     if (diff < 86400) return Math.floor(diff / 3600) + ' ঘণ্টা আগে';
                     if (diff < 604800) return Math.floor(diff / 86400) + ' দিন আগে';
-                    return d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'short' });
+                    return d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'long', year: 'numeric' });
+                } catch(e) { return ''; }
+            }
+
+            // 📅 পুরো তারিখ — "৬ ডিসেম্বর, ২০২৬" (আপলোডের তারিখ; টাইমের পাশে বসে)
+            function bnFullDate(ts) {
+                try {
+                    if (!ts) return '';
+                    let s = String(ts);
+                    let d = new Date((s.endsWith('Z') || /[+\\-]\\d{2}:?\\d{2}$/.test(s)) ? s : s + 'Z');
+                    if (isNaN(d.getTime())) return '';
+                    return d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'long', year: 'numeric' });
                 } catch(e) { return ''; }
             }
 
@@ -5028,8 +5042,15 @@ async def web_ui(request: Request):
                 } catch(e) { return ''; }
             }
 
-            // ✨ স্পটলাইট স্লাইডার — ট্রেন্ডিং থেকে সর্বোচ্চ ৫টা, অটো-ক্রস-ফেড + ডট নেভিগেশন
+            // 📌 পিন করা মুভি স্লাইডার — অ্যাডমিন প্যানেল থেকে পিন করা সর্বোচ্চ ৫টা মুভি, অটো-ক্রস-ফেড + ডট
             let spotIdx = 0; let spotTimer = null;
+            async function loadPinned() {
+                try {
+                    const res = await fetch('/api/pinned');
+                    const movies = await res.json();
+                    renderSpotlight(movies);
+                } catch(e) {}
+            }
             function renderSpotlight(movies) {
                 const wrap = document.getElementById('spotlightWrap');
                 const box = document.getElementById('spotlightSlider');
@@ -5037,16 +5058,20 @@ async def web_ui(request: Request):
                 if (!wrap || !box || !dots) return;
                 const top = (movies || []).slice(0, 5);
                 if (!top.length) { wrap.style.display = 'none'; return; }
+                wrap.style.display = 'block';  // 🛠 ফিক্স: র‍্যাপার HTML-এ display:none দিয়ে শুরু — ডেটা থাকলে দেখাতেই হবে (আগে এই লাইন ছিল না, তাই স্লাইডার কখনো দেখাত না!)
                 window.__spotMovies = top;
                 spotIdx = 0;
                 box.innerHTML = top.map(function(m, i) {
+                    const metaBits = [];
+                    if (timeAgo(m.created_at)) metaBits.push(timeAgo(m.created_at));
+                    if (bnFullDate(m.created_at)) metaBits.push(bnFullDate(m.created_at));
                     return '<div class="spot-card ' + (i === 0 ? 'active' : '') + '">' +
                         '<img src="/api/image/' + m.photo_id + '" loading="lazy" alt="' + m.title + '">' +
                         '<div class="spot-shade"></div>' +
-                        '<div class="spot-badge">🔥 #' + (i + 1) + ' SPOTLIGHT</div>' +
+                        '<div class="spot-badge">📌 #' + (i + 1) + ' PINNED</div>' +
                         '<div class="spot-info">' +
                         '<div class="spot-title">' + m.title + '</div>' +
-                        '<div class="spot-meta"><i class="fa-solid fa-eye"></i> ' + (m.views || 0) + ' Views' + (m.year ? ' • ' + m.year : '') + (timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : '') + '</div>' +
+                        (metaBits.length ? '<div class="spot-meta">' + metaBits.join(' • ') + '</div>' : '') +
                         '<button class="spot-watch" onclick="spotOpen(' + i + ')"><i class="fa-solid fa-play"></i> Watch Now</button>' +
                         '</div></div>';
                 }).join('');
@@ -5086,15 +5111,12 @@ async def web_ui(request: Request):
                     if (!todayMovies.length) { if (wrap) wrap.style.display = 'none'; return; }
                     window.__todayMovies = todayMovies;
                     box.innerHTML = todayMovies.map(function(m, i) {
-                        return '<div class="trending-card" onclick="openDetail(-1, \\'today\\', window.__todayMovies[' + i + '])">' +
-                            '<div class="poster-slider">' +
+                        return '<div class="mini-card" onclick="openDetail(-1, \\'today\\', window.__todayMovies[' + i + '])">' +
                             '<img src="/api/image/' + m.photo_id + '" loading="lazy" alt="' + m.title + '">' +
-                            '<div class="badge-18-slider" style="background: linear-gradient(90deg,#22d3ee,#7c3aed); border: none;">NEW</div>' +
-                            '</div>' +
-                            '<div class="info-slider">' +
-                            '<div class="movie-title-slider">' + m.title + '</div>' +
-                            '<div class="movie-meta-slider"><span>👁 ' + (m.views || 0) + '</span><span>' + (timeAgo(m.created_at) || 'আজ') + '</span></div>' +
-                            '</div></div>';
+                            '<div class="mini-new">NEW</div>' +
+                            '<div class="mini-title">' + m.title + '</div>' +
+                            '<div class="mini-meta">' + (timeAgo(m.created_at) || 'আজ') + '</div>' +
+                            '</div>';
                     }).join('');
                     wrap.style.display = 'block';
                 } catch(e) {}
@@ -5125,7 +5147,7 @@ async def web_ui(request: Request):
                     '</div>' +
                     '<div class="hist-body">' +
                     '<div class="hist-title">' + m.title + '</div>' +
-                    '<div class="hist-meta"><span>👁 ' + (m.views || 0) + ' Views</span><span class="hist-watch">Watch Now →</span></div>' +
+                    '<div class="hist-meta"><span>' + (bnFullDate(m.created_at) || '') + '</span><span class="hist-watch">Watch Now →</span></div>' +
                     '</div></div>';
             }
             function renderHistoryStrip() {
@@ -5268,7 +5290,7 @@ async def web_ui(request: Request):
                         '<img src="/api/image/' + (r.photo_id || '') + '" loading="lazy">' +
                         '<div class="sug-txt">' +
                         '<div class="sug-title">' + (r.title || '') + '</div>' +
-                        '<div class="sug-meta">' + ((r.qualities && r.qualities[0]) || r.quality || 'HD') + (r.year ? ' • ' + r.year : '') + ' • 👁 ' + (r.clicks || 0) + '</div>' +
+                        '<div class="sug-meta">' + ((r.qualities && r.qualities[0]) || r.quality || 'HD') + '</div>' +
                         '</div>' +
                         '<i class="fa-solid fa-circle-play sug-play"></i></div>';
                 }).join('');
@@ -5292,12 +5314,14 @@ async def web_ui(request: Request):
             async function sendRequest() {
                 const t = document.getElementById('reqTitle').value.trim();
                 if (t.length < 2) { tg.showAlert('⚠️ মুভির নাম লিখুন!'); return; }
+                if (!INIT_DATA) { tg.showAlert('⚠️ বটের Menu Button থেকে অ্যাপ খুলে রিকোয়েস্ট করুন।'); return; }
                 try {
                     const res = await fetch('/api/request/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: INIT_DATA, title: t }) });
+                    if (!res.ok) { tg.showAlert('⚠️ সার্ভার এখন ব্যস্ত — একটু পরে আবার চেষ্টা করুন।'); return; }
                     const d = await res.json();
                     if (d && d.ok) { closeModal('reqModal'); mbVibrate('success'); tg.showAlert('✅ রিকোয়েস্ট পাঠানো হয়েছে! আপনার চাওয়া মুভিটা দ্রুত আপলোড করার চেষ্টা করা হবে। 🎬'); }
-                    else tg.showAlert('⚠️ পাঠানো যায়নি, আবার চেষ্টা করুন।');
-                } catch(e) { tg.showAlert('⚠️ নেটওয়ার্ক সমস্যা!'); }
+                    else tg.showAlert('⚠️ পাঠানো যায়নি — বটের Menu Button থেকে অ্যাপ খুলে আবার চেষ্টা করুন।');
+                } catch(e) { tg.showAlert('⚠️ সংযোগ সমস্যা — ইন্টারনেট চেক করে আবার চেষ্টা করুন।'); }
             }
             document.getElementById('searchInput').addEventListener('focus', function() { document.querySelector('.nav-item:nth-child(2)').click(); setTimeout(function() { document.getElementById('searchInputMain').focus(); }, 100); });
             
@@ -5439,7 +5463,7 @@ async def web_ui(request: Request):
             }
             
             // বুটস্ট্র্যাপ অর্ডার: আগে ডিপ-লিংক চেক (is_new ঠিক করার জন্য), তারপর ইউজার রেজিস্ট্রেশন ও লিস্ট লোড
-            (async function(){ updateTopAdBar(); await openFromDeepLink(); loadAdSettings(); recoverPendingGate(); fetchUserInfo(); loadHomeMovies(1); loadFavorites(); loadTrending(); loadMyAlerts(); loadUpcomingBanner(); loadHistory(); loadToday(); setInterval(loadAdSettings, 5*60*1000); })();
+            (async function(){ updateTopAdBar(); await openFromDeepLink(); loadAdSettings(); recoverPendingGate(); fetchUserInfo(); loadHomeMovies(1); loadFavorites(); loadTrending(); loadPinned(); loadMyAlerts(); loadUpcomingBanner(); loadHistory(); loadToday(); setInterval(loadAdSettings, 5*60*1000); })();
         </script>
     </body></html>'''
     
@@ -6436,7 +6460,7 @@ async def web_get_history(uid: int):
         if not titles: return []
         pipeline = [
             {"$match": {"title": {"$in": titles}}},
-            {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
+            {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
         ]
         movies = await db.movies.aggregate(pipeline).to_list(len(titles))
         order = {t: i for i, t in enumerate(titles)}
@@ -6466,6 +6490,53 @@ async def get_upcoming():
         return rows
     except Exception:
         return []
+
+@app.get("/api/pinned")
+async def get_pinned_movies():
+    # 📌 অ্যাডমিন-পিন করা মুভি (সর্বোচ্চ ৫) — পিনের অর্ডারেই মিনি-অ্যাপের "পিন করা মুভি" স্লাইডারে বসে
+    try:
+        pins = await db.pinned_movies.find({}).sort("order", 1).to_list(5)
+        titles = [p.get("title") for p in pins if p.get("title")]
+        if not titles: return []
+        pipeline = [
+            {"$match": {"title": {"$in": titles}}},
+            {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
+        ]
+        movies = await db.movies.aggregate(pipeline).to_list(len(titles))
+        order = {t: i for i, t in enumerate(titles)}
+        movies.sort(key=lambda mm: order.get(mm["_id"], 999))
+        for m in movies:
+            m["is_adult"] = is_adult_movie(m)
+            m["files"] = sort_series_files(m["files"])
+        return movies
+    except Exception:
+        return []
+
+@app.get("/api/admin/pinned")
+async def admin_get_pinned(auth: bool = Depends(verify_admin)):
+    # 📌 প্যানেলে কোন কোন টাইটেল পিন করা আছে দেখাতে
+    rows = await db.pinned_movies.find({}).sort("order", 1).to_list(10)
+    for r in rows: r["_id"] = str(r["_id"])
+    return rows
+
+@app.post("/api/admin/pin")
+async def admin_pin_movie(d: dict = Body(...), auth: bool = Depends(verify_admin)):
+    # 📌 প্যানেলের মুভি টেবিল থেকে পিন/আনপিন টগল — সর্বোচ্চ ৫টা পিন থাকতে পারে
+    title = (d.get("title") or "").strip()
+    if not title: return {"ok": False, "detail": "টাইটেল খালি"}
+    try:
+        exist = await db.pinned_movies.find_one({"title": title})
+        if exist:
+            await db.pinned_movies.delete_one({"_id": exist["_id"]})
+            return {"ok": True, "pinned": False}
+        count = await db.pinned_movies.count_documents({})
+        if count >= 5: return {"ok": False, "detail": "সর্বোচ্চ ৫টা মুভি পিন করা যায় — আগে কোনোটা আনপিন করুন"}
+        last = await db.pinned_movies.find_one({}, sort=[("order", -1)])
+        order = (last.get("order", 0) + 1) if last else 1
+        await db.pinned_movies.insert_one({"title": title, "order": order, "created_at": datetime.datetime.utcnow()})
+        return {"ok": True, "pinned": True}
+    except Exception as e:
+        return {"ok": False, "detail": str(e)}
 
 class AlertToggleModel(BaseModel):
     initData: str
@@ -6549,6 +6620,25 @@ async def admin_request_delete(rid: str, auth: bool = Depends(verify_admin)):
         return {"ok": True}
     except Exception:
         return {"ok": False}
+
+class RequestReplyModel(BaseModel):
+    id: str
+    text: str
+
+@app.post("/api/admin/request/reply")
+async def admin_request_reply(d: RequestReplyModel, auth: bool = Depends(verify_admin)):
+    # 💬 প্যানেল থেকে রিকোয়েস্টারকে বটের মাধ্যমে সরাসরি উত্তর + রিকোয়েস্ট Done করা
+    text = (d.text or "").strip()[:1000]
+    if not text: return {"ok": False, "detail": "উত্তর খালি"}
+    try:
+        r = await db.movie_requests.find_one({"_id": ObjectId(d.id)})
+        if not r: return {"ok": False, "detail": "রিকোয়েস্ট পাওয়া যায়নি"}
+        kb = types.InlineKeyboardMarkup(inline_keyboard=[[types.InlineKeyboardButton(text="🎬 অ্যাপ খুলুন", url=APP_URL or f"https://t.me/{BOT_USERNAME}")]])
+        await bot.send_message(r["uid"], f"📬 <b>তোমার রিকোয়েস্টের আপডেট!</b>\n\n🎬 রিকোয়েস্ট: <b>{r.get('title', '')}</b>\n\n💬 <b>অ্যাডমিনের উত্তর:</b>\n{text}", parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+        await db.movie_requests.update_one({"_id": r["_id"]}, {"$set": {"status": "done", "replied": True, "replied_at": datetime.datetime.utcnow()}})
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "detail": str(e)}
 
 
 # ==========================================
