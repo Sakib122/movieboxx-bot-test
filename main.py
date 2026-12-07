@@ -2306,6 +2306,13 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     <button class="btn btn-grad" onclick="saveSeriesPerPage()" style="padding:8px 14px;"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
                     <span class="sub" style="font-size:12px; color:var(--mut);">১–৫০ (ডিফল্ট ১০)। বট কমান্ড /setseriespage-এর সাথে সিঙ্ক করা। ইউজাররা চিপ/তীর দিয়ে পেজ সুইচ করবে, ⇅ Latest/Oldest দিয়ে ক্রম বদলাবে।</span>
                 </div>
+                <!-- 🎧 অ্যাডমিন কন্টাক্ট (নতুন): অ্যাপের Request-এর পাশের 🎧 বাটনের ৪-অপশন মেনু এই ইউজারনেমে মেসেজ খোলে -->
+                <div class="row" style="margin-top:16px; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <label style="font-size:13px; font-weight:700;">🎧 অ্যাডমিন কন্টাক্ট — সাপোর্ট-মেনুর ৪ অপশন যেখানে মেসেজ যাবে:</label>
+                    <input type="text" id="adminContactInput" placeholder="@username বা বটের username" style="width:230px; padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.05); color:#fff; font-weight:700;">
+                    <button class="btn btn-grad" onclick="saveAdminContact()" style="padding:8px 14px;"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
+                    <span class="sub" style="font-size:12px; color:var(--mut);">বট কমান্ড /setcontact / /contactinfo-এর সাথে সিঙ্ক করা — নিজের টেলিগ্রাম ইউজারনেম বা লাইভ-চ্যাট বটের username দিতে পারেন</span>
+                </div>
                 <div class="note">🛡️ <b>সিস্টেমটা যেভাবে চলে (অ্যাপের মতো):</b> প্রতিটি ডাউনলোড ক্লিকে fresh গেট → সার্ভার র‍্যান্ডম লিংক দেয় → ইউজার অ্যাড পেজে থাকার সময় সার্ভারে জমা হয় (visibility + blur-বিকন, PC-তেও কাজ করে) → ফিরে এসে সার্ভার যাচাই করে → ভেরিফাইড গেট ছাড়া /api/send ফাইল দেয় না। গেটে কোনো টাইম-লিমিট নেই — যখন ভেরিফাই করবে তখনই। VIP ইউজার গেট-ফ্রি। আনলক ১৫ মিনিট valid — একবার ডেলিভারির পর গেট খরচ হয়ে যায় (রিপ্লে বন্ধ)।</div>
             </section>
 
@@ -2369,6 +2376,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 if (name === 'overview') { fetchStats(); fetchFunnel(); }
                 if (name === 'ads') fetchConfig();
                 if (name === 'gate') { fetchConfig(); loadSeriesPerPage(); }  // 🎬 সিরিজ পেজিনেশন সেটিং-ও লোড
+                if (name === 'gate') { loadAdminContact(); }  // 🎧 অ্যাডমিন কন্টাক্ট সেটিং-ও লোড
                 if (name === 'requests') loadRequests();  // 📩 রিকোয়েস্ট ট্যাব খুললেই লোড (নতুন)
             }
 
@@ -2459,6 +2467,17 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 try { const res = await fetch('/api/admin/series-per-page', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({value: v}) });
                     const d = await res.json(); if (d.ok) showToast('✅ সেভ হয়েছে — এখন পপ-আপে প্রতি পেজে ' + d.value + 'টি এপিসোড', true); else showToast('❌ ব্যর্থ', false);
                 } catch(e) { showToast('❌ এরর', false); } }
+            /* 🎧 অ্যাডমিন কন্টাক্ট — অ্যাপের সাপোর্ট-মেনু (Request-এর পাশের 🎧 বাটন) যে অ্যাকাউন্টে মেসেজ খুলবে */
+            async function saveAdminContact() {
+                const v = document.getElementById('adminContactInput').value.trim().replace(/^@+/, '');
+                if (!v) { showToast('⚠️ ইউজারনেম লিখুন', false); return; }
+                try { const res = await fetch('/api/admin/contact', { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({username: v}) });
+                    const d = await res.json(); if (d.ok) showToast('✅ অ্যাডমিন কন্টাক্ট সেভ: @' + d.username, true); else showToast('❌ ব্যর্থ', false);
+                } catch(e) { showToast('❌ এরর', false); } }
+            async function loadAdminContact() {
+                try { const res = await fetch('/api/contact'); const d = await res.json();
+                    document.getElementById('adminContactInput').value = d.username ? '@' + d.username : '';
+                } catch(e) {} }
             async function loadSeriesPerPage() {
                 try { const res = await fetch('/api/settings/public'); const s = await res.json();
                     document.getElementById('seriesPerPageInput').value = Math.max(1, s.series_per_page || 10);
@@ -2547,7 +2566,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 try { const res = await fetch('/api/admin/request/' + id, { method: 'DELETE' }); const d = await res.json(); if (d.ok) { allRequests = allRequests.filter(x => x._id !== id); renderRequests(); showToast('🗑️ মুছে ফেলা হয়েছে', true); } } catch(e) {} }
 
             /* ═══ BOOT ═══ */
-            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage(); loadPinned();  // 🎬 সিরিজ পেজিনেশন + 📌 পিন লিস্ট বুটে লোড
+            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage(); loadPinned(); loadAdminContact();  // 🎬 সিরিজ পেজিনেশন + 📌 পিন লিস্ট + 🎧 অ্যাডমিন কন্টাক্ট বুটে লোড
             setInterval(fetchStats, 60000); setInterval(fetchFunnel, 120000);
         </script>
     </body></html>'''
@@ -2636,9 +2655,9 @@ async def user_ping(request: Request):
 async def update_movie(movie_id: str, movie_data: dict = Body(...), auth: bool = Depends(verify_admin)):
     # 🏷️ ট্যাগ (নতুন ফিচার): পুরো সিরিজের (একই টাইটেল) উপর প্রযোজ্য — series_tags কালেকশনে সেভ,
     # মুভি ডকে লেখা হয় না। সেভ করলেই সব ইউজারের কাছে সাথে সাথে দেখা যায় (লিস্ট API-তে এমবেড)।
+    doc = await db.movies.find_one({"_id": ObjectId(movie_id)})
     had_tag = "tag" in movie_data
     if had_tag:
-        doc = await db.movies.find_one({"_id": ObjectId(movie_id)})
         title_for_tag = (movie_data.get("title") or "").strip() or (doc.get("title", "") if doc else "")
         if title_for_tag:
             tag = (str(movie_data["tag"]) or "").strip().upper()
@@ -2649,10 +2668,27 @@ async def update_movie(movie_id: str, movie_data: dict = Body(...), auth: bool =
     # খালি ভ্যালু ফিল্টার করা
     update_data = {k: v for k, v in movie_data.items() if v is not None and v != ""}
 
-    # ডাটাবেস আপডেট
+    # 🛠 ক্যাটাগরি-ফিক্স (মালিকের সবচেয়ে জরুরি রিকোয়েস্ট): একই মুভির 480p/720p আলাদা আপলোড = একাধিক ডক।
+    # আগে এডিট শুধু ১টা ডকে বসাত — পুরনো ডকের পুরনো ক্যাটাগরি-লিস্টই লিস্ট-API-র $first-এ দেখাত
+    # (হোম কার্ডে ৪টার জায়গায় ১টা ক্যাটাগরি)। এখন টাইটেল/পোস্টার/ক্যাটাগরি একই টাইটেলের সব ডকে বসে।
+    did_shared = False
+    current_title = ((doc.get("title") if doc else "") or "").strip()
+    if update_data.get("title") and current_title and update_data["title"].strip() != current_title:
+        new_title = update_data["title"].strip()
+        await db.movies.update_many({"title": current_title}, {"$set": {"title": new_title}})
+        update_data.pop("title", None)
+        current_title = new_title
+        did_shared = True
+    shared = {k: update_data[k] for k in ("photo_id", "categories") if k in update_data}
+    if shared and current_title:
+        r2 = await db.movies.update_many({"title": current_title}, {"$set": shared})
+        did_shared = did_shared or r2.modified_count > 0
+        for k in shared: update_data.pop(k, None)
+
+    # ডাটাবেস আপডেট (বাকি ফিল্ড — যেমন quality — এই ডকেই)
     result = await db.movies.update_one({"_id": ObjectId(movie_id)}, {"$set": update_data}) if update_data else None
 
-    if (result and result.modified_count > 0) or had_tag:
+    if (result and result.modified_count > 0) or did_shared or had_tag:
         return {"ok": True, "message": "Movie updated successfully"}
     raise HTTPException(status_code=400, detail="Failed to update movie")
 
@@ -2670,6 +2706,21 @@ async def set_series_tag(data: dict = Body(...), auth: bool = Depends(verify_adm
     if tag not in ("NEW", "END", ""): raise HTTPException(status_code=400, detail="tag must be NEW/END/empty")
     if tag: await db.series_tags.update_one({"title": title}, {"$set": {"tag": tag}}, upsert=True)
     else: await db.series_tags.delete_one({"title": title})
+
+# 🎧 অ্যাডমিন কন্টাক্ট (Request-এর পাশের ৪-অপশন সাপোর্ট-মেনু) — পাবলিক রিড + অ্যাডমিন রাইট;
+# ইউজারনেম অ্যাডমিন প্যানেল থেকে বা বট কমান্ড /setcontact দিয়ে যেকোনো সময় বদলানো যায়
+@app.get("/api/contact")
+async def get_admin_contact():
+    s = await db.settings.find_one({"id": "admin_contact"})
+    u = ((s.get("value") if s else "") or "").strip().lstrip("@")
+    return {"ok": True, "username": u or "bdlatestmovie_bot"}
+
+@app.put("/api/admin/contact")
+async def set_admin_contact(data: dict = Body(...), auth: bool = Depends(verify_admin)):
+    u = ((data.get("username") or "")).strip().lstrip("@")
+    if not u: raise HTTPException(status_code=400, detail="username required")
+    await db.settings.update_one({"id": "admin_contact"}, {"$set": {"value": u}}, upsert=True)
+    return {"ok": True, "username": u}
     return {"ok": True, "title": title, "tag": tag}
 
 # 🎬 সিরিজ পেজিনেশন সেটিং — ডাউনলোড পপ-আপে প্রতি পেজে কতগুলো এপিসোড দেখাবে
@@ -2691,6 +2742,25 @@ async def set_series_page_cmd(m: types.Message):
     v = min(50, max(1, v))
     await db.settings.update_one({"id": "series_per_page"}, {"$set": {"value": v}}, upsert=True)
     await m.answer(f"✅ সেভ হয়েছে! এখন থেকে সিরিজে প্রতি পেজে <b>{v}</b> গোটা এপিসোড দেখাবে — ইউজাররা পেজ সুইচ করে বাকিগুলো দেখবে।", parse_mode="HTML")
+
+# 🎧 অ্যাডমিন কন্টাক্ট — /setcontact @username (নিজের টেলিগ্রাম ইউজারনেম বা লাইভ-চ্যাট বটের username;
+# অ্যাপের Request-এর পাশের 🎧 বাটনের ৪-অপশন মেনু এই অ্যাকাউন্টে মেসেজ খোলে), /contactinfo = বর্তমান সেটিং
+@dp.message(Command("setcontact"))
+async def set_contact_cmd(m: types.Message):
+    if m.from_user.id not in admin_cache: return
+    parts = (m.text or "").split()
+    if len(parts) < 2:
+        return await m.answer("🎧 লিখুন: <code>/setcontact @your_username</code>\n\nএটা অ্যাপের Request-এর পাশের 🎧 বাটনের ৪-অপশন মেনুর অ্যাডমিন ইউজারনেম — ইউজাররা অপশনে চাপ দিলে এই অ্যাকাউন্টে সরাসরি মেসেজ খুলবে। নিজের ইউজারনেম বা যেকোনো লাইভ-চ্যাট বটের username দিতে পারেন। বর্তমান সেটিং দেখতে: /contactinfo\n\n(অ্যাডমিন প্যানেলের সেটিংস থেকেও বদলানো যায়)", parse_mode="HTML")
+    u = parts[1].strip().lstrip("@")
+    await db.settings.update_one({"id": "admin_contact"}, {"$set": {"value": u}}, upsert=True)
+    await m.answer(f"✅ অ্যাডমিন কন্টাক্ট সেট হয়েছে: <b>@{u}</b>\n\nঅ্যাপে Request-এর পাশের 🎧 বাটনের ৪টা অপশন এখন এই অ্যাকাউন্টে মেসেজ খুলবে। 🎧", parse_mode="HTML")
+
+@dp.message(Command("contactinfo"))
+async def contact_info_cmd(m: types.Message):
+    if m.from_user.id not in admin_cache: return
+    s = await db.settings.find_one({"id": "admin_contact"})
+    u = ((s.get("value") if s else "") or "").strip().lstrip("@") or "bdlatestmovie_bot"
+    await m.answer(f"🎧 বর্তমান অ্যাডমিন কন্টাক্ট: <b>@{u}</b>\n\nবদলাতে: <code>/setcontact @new_username</code>", parse_mode="HTML")
 
 # 🏷️ সিরিজ ট্যাগ (NEW/END) — শুধু অ্যাডমিন: /settag দিয়ে সিরিজ খুঁজে ইনলাইন বাটনে ট্যাগ সেট
 TAG_PENDING = {}  # {admin_id: [সার্চে পাওয়া টাইটেল লিস্ট]} — callback_data 64 বাইট লিমিট এড়াতে টাইটেল মেমোরিতে রাখা
@@ -3335,6 +3405,12 @@ async def web_ui(request: Request):
             #topAdBar { background: rgba(6, 11, 22, 0.97) !important; border-color: #14203A !important; }
             body.oled-mode #topAdBar { background: rgba(3, 5, 9, 0.97) !important; border-color: #101620 !important; }
             .hdr-request-btn { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); background: linear-gradient(135deg, #3B82F6, #8B5CF6); color: #fff; border: none; padding: 8px 15px; border-radius: 999px; font-weight: 800; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 4px 14px rgba(99, 102, 241, 0.4); font-family: 'Inter', sans-serif; }
+            /* 🎧 অ্যাডমিন-কন্টাক্ট বাটন (Request-এর পাশে) — ৪-অপশন সাপোর্ট-মেনু খোলে */
+            .hdr-contact-btn { position: absolute; right: 118px; top: 50%; transform: translateY(-50%); background: rgba(139, 92, 246, 0.16); border: 1px solid rgba(168, 85, 247, 0.55); color: #C4B5FD; width: 33px; height: 33px; border-radius: 999px; font-size: 14px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+            .hdr-contact-btn:active { transform: translateY(-50%) scale(0.9); }
+            .contact-opt { display: flex; align-items: center; gap: 10px; width: 100%; background: rgba(139, 92, 246, 0.12); border: 1px solid rgba(168, 85, 247, 0.45); color: #E9D5FF; font-weight: 800; font-size: 13px; padding: 12px 14px; border-radius: 12px; cursor: pointer; margin-top: 8px; font-family: 'Inter', sans-serif; text-align: left; }
+            .contact-opt:active { transform: scale(0.97); }
+            .contact-user { text-align: center; color: #A78BFA; font-size: 11px; font-weight: 700; margin-top: 12px; }
             .hdr-request-btn:active { transform: translateY(-50%) scale(0.94); }
             .cat-chip { background: #0C1526 !important; border: 1px solid #1D2C4A !important; color: #A9B7D6 !important; }
             .cat-chip.active { background: linear-gradient(135deg, #22D3EE, #6366F1) !important; border-color: transparent !important; box-shadow: 0 4px 14px rgba(34, 211, 238, 0.3) !important; color: #fff !important; }
@@ -3357,9 +3433,10 @@ async def web_ui(request: Request):
 
             /* 🏷️ কার্ড ব্যাজ-সেট: ভাষা ব্যাজ + কোয়ালিটি পিল + টাইম (কার্ড পরিষ্কার — ভিউ/ফাইল/সাল/ক্রাউন ব্যাজ সরানো) */
             .lang-badge { position: absolute; top: 8px; left: 8px; background: rgba(4, 9, 18, 0.85); border: 1px solid rgba(56, 189, 248, 0.5); color: #7DD3FC; font-size: 9px; font-weight: 800; padding: 3px 7px; border-radius: 6px; z-index: 7; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); letter-spacing: 0.3px; max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-            /* 🏷️ পোস্টারের উপরে ক্যাটাগরি-ব্যাজ স্ট্যাক (NEW ব্যাজ সহ) — ফ্রেন্ড-স্টাইল বর্ডার+ব্যাকগ্রাউন্ড, ছোট লেখা */
-            .poster-cats { position: absolute; top: 6px; left: 6px; max-width: 72%; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; z-index: 6; }
-            .poster-cat { background: rgba(4, 9, 18, 0.82); border: 1px solid rgba(34, 211, 238, 0.55); color: #7DD3FC; font-size: 8px; font-weight: 800; letter-spacing: 0.2px; padding: 2px 6px; border-radius: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; backdrop-filter: blur(4px); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4); }
+            /* 🏷️ পোস্টারের উপরে ক্যাটাগরি-ব্যাজ স্ট্যাক (NEW ব্যাজ সহ) — এক সারিতে পাশাপাশি, ছোট,
+               Request-বাটন-স্টাইল বর্ডারওয়ালা ভায়োলেট পিল (মালিকের নির্দেশ); ৩-৪টা একসাথে এক লাইনে */
+            .poster-cats { position: absolute; top: 6px; left: 6px; max-width: 80%; display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 3px; z-index: 6; }
+            .poster-cat { background: rgba(26, 8, 46, 0.85); border: 1px solid rgba(217, 70, 239, 0.6); color: #F0ABFC; font-size: 7.5px; font-weight: 800; letter-spacing: 0.2px; padding: 2px 6px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; backdrop-filter: blur(4px); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4); }
             .poster-cats .mini-new { position: static !important; }
             .quality-pills { position: absolute; bottom: 8px; right: 8px; background: linear-gradient(90deg, rgba(7, 15, 30, 0.92), rgba(30, 58, 138, 0.9)); border: 1px solid rgba(56, 189, 248, 0.45); color: #BFDBFE; font-size: 9px; font-weight: 800; padding: 3px 7px; border-radius: 6px; z-index: 7; display: flex; align-items: center; gap: 4px; max-width: 75%; white-space: nowrap; }
             .movie-card .fav-btn { left: auto; right: 8px; top: 8px; }
@@ -3491,7 +3568,7 @@ async def web_ui(request: Request):
             .time-ago { color: #8B9BC4 !important; }
             .movie-cat-tag { background: rgba(148, 163, 184, 0.16) !important; color: #CBD5E1 !important; }
             .lang-badge { background: rgba(3, 10, 22, 0.94) !important; color: #FFFFFF !important; border: 1px solid rgba(34, 211, 238, 0.55) !important; font-size: 10px !important; padding: 4px 8px !important; backdrop-filter: blur(6px); }
-            .quality-pills { background: rgba(3, 10, 22, 0.94) !important; color: #FFFFFF !important; border: 1px solid rgba(56, 189, 248, 0.5) !important; font-size: 10px !important; padding: 4px 8px !important; backdrop-filter: blur(6px); }
+            .quality-pills { background: linear-gradient(135deg, rgba(29, 78, 216, 0.95), rgba(124, 58, 237, 0.92)) !important; color: #FFFFFF !important; border: 1px solid rgba(147, 197, 253, 0.4) !important; font-size: 8px !important; padding: 2px 6px !important; backdrop-filter: blur(6px); }  /* ছোট + ব্লু→ভায়োলেট গ্রেডিয়েন্ট (মালিকের নির্দেশ) */
 
             /* 4) স্পটলাইট (পিন করা মুভি) — বক্স-লেআউট সরানো; ফ্রেন্ড-স্টাইল: পোস্টারের নিচে
                টাইটেল + ছোট কমপ্যাক্ট "Watch" পিল + মেটা; অটো-স্লাইড + ‹› + ডট অক্ষত */
@@ -3534,7 +3611,7 @@ async def web_ui(request: Request):
             .nav-item.active { color: #A78BFA !important; }
             .page-btn.active { background: linear-gradient(135deg, #8B5CF6, #6366F1) !important; border-color: transparent !important; box-shadow: 0 0 10px rgba(139, 92, 246, 0.4) !important; }
             .see-all-btn { background: rgba(139, 92, 246, 0.12) !important; border: 1px solid rgba(167, 139, 250, 0.4) !important; color: #C4B5FD !important; }
-            .fav-btn.active { color: #A78BFA !important; }
+            .fav-btn.active { color: #EF4444 !important; text-shadow: 0 0 10px rgba(239, 68, 68, 0.65); }  /* ❤️ সেভ করলেই হার্ট লাল (মালিকের নির্দেশ) */
 
             /* 7) হিস্ট্রি কার্ড রিকালার */
             .hist-card { background: #0A1220 !important; border-color: #1D2C4A !important; }
@@ -3571,7 +3648,7 @@ async def web_ui(request: Request):
     </head>
     <body>
         <div id="welcomeScreen"><div class="ws-brand">Movie Box</div><div class="ws-bn">মুভি বক্স জগতে স্বাগতম</div></div>
-        <header onclick="switchTab('home')"><div class="logo">Movie Box</div><button class="hdr-request-btn" onclick="event.stopPropagation(); openRequestModal()"><i class="fa-solid fa-envelope"></i> Request</button></header>
+        <header onclick="switchTab('home')"><div class="logo">Movie Box</div><button class="hdr-contact-btn" onclick="event.stopPropagation(); openContactMenu()" title="অ্যাডমিনের সাথে যোগাযোগ"><i class="fa-solid fa-headset"></i></button><button class="hdr-request-btn" onclick="event.stopPropagation(); openRequestModal()"><i class="fa-solid fa-envelope"></i> Request</button></header>
 
         <!-- 📢 টেলিগ্রাম জয়েন + 18+ চ্যানেল — হেডারের ঠিক নিচে, সবার নজরে পড়া জায়গায় (মালিকের নির্দেশ) -->
         <div class="quick-links">
@@ -4060,6 +4137,17 @@ async def web_ui(request: Request):
                 <input type="text" id="reqTitle" class="req-input" placeholder="🎬 মুভির নাম লিখুন..." maxlength="120">
                 <button class="req-send" onclick="sendRequest()"><i class="fa-solid fa-paper-plane"></i> 🚀 রিকোয়েস্ট পাঠান</button>
                 <button class="rq-list-link" onclick="closeModal('reqModal'); openReqListModal()"><i class="fa-solid fa-clipboard-list"></i> 📋 সব রিকোয়েস্ট লিস্ট দেখুন</button>
+            </div>
+        </div>
+
+        <!-- 🎧 অ্যাডমিন কন্টাক্ট-মেনু (Request-এর পাশের বাটন): ৪টা অপশন — সব ক'টাই অ্যাডমিনের
+             টেলিগ্রামে সরাসরি মেসেজ খোলে; ইউজারনেম অ্যাডমিন প্যানেল / বট কমান্ড /setcontact দিয়ে বদলানো যায় -->
+        <div id="contactModal" class="modal">
+            <div class="modal-content">
+                <button class="close-icon" onclick="closeModal('contactModal')"><i class="fa-solid fa-xmark"></i></button>
+                <h2 style="color:#C4B5FD; font-size: 18px;">🎧 অ্যাডমিনের সাথে যোগাযোগ</h2>
+                <p style="color:#94A3B8; font-size: 12px; line-height: 1.7; margin: 10px 0 4px; text-align: left;">আপনি কি কোনো বিষয়ে <b style="color:#C4B5FD;">জানতে চান</b>? অ্যাডমিনের সাথে <b style="color:#C4B5FD;">কথা বলতে</b> চান? নাকি মুভির ব্যাপারে কোনো <b style="color:#C4B5FD;">সমস্যা</b> আছে? — নিচের যেকোনো অপশনে চাপ দিলেই সরাসরি অ্যাডমিনকে টেলিগ্রামে মেসেজ করে কথা বলতে পারবেন ✅</p>
+                <div id="contactOptions"></div>
             </div>
         </div>
 
@@ -5729,6 +5817,25 @@ async def web_ui(request: Request):
 
             // 📩 মুভি রিকোয়েস্ট — সরাসরি অ্যাডমিন প্যানেলে জমা হবে + বটে মেসেজ যাবে
             function openRequestModal() { document.getElementById('reqTitle').value = ''; document.getElementById('reqModal').style.display = 'flex'; }
+            /* 🎧 অ্যাডমিন কন্টাক্ট-মেনু: ৪টা অপশন — সব ক'টাই অ্যাডমিনের টেলিগ্রাম-ইউজারনেমে সরাসরি
+               মেসেজ খোলে (openTgLink); ইউজারনেম সার্ভার-সেটিং (প্যানেল / বট /setcontact) থেকে আসে */
+            let adminContactUser = '';
+            async function openContactMenu() {
+                const mEl = document.getElementById('contactModal'); mEl.style.display = 'flex';
+                if (!adminContactUser) {
+                    try { const r = await fetch('/api/contact'); const d = await r.json(); adminContactUser = ((d.username || '') + '').replace(/^@/, ''); } catch(e) {}
+                }
+                const u = adminContactUser || 'bdlatestmovie_bot';
+                const opts = [
+                    ['fa-solid fa-film', '🎬 মুভি রিকোয়েস্ট / জানতে চান'],
+                    ['fa-solid fa-comments', '🙋 অ্যাডমিনের সাথে কথা বলুন'],
+                    ['fa-solid fa-triangle-exclamation', '⚠️ মুভি / লিংকে সমস্যা রিপোর্ট'],
+                    ['fa-solid fa-handshake', '🤝 বিজ্ঞাপন / অন্যান্য যোগাযোগ']
+                ];
+                document.getElementById('contactOptions').innerHTML = opts.map(function(o) {
+                    return '<button class="contact-opt" onclick="openTgLink(\\'https://t.me/' + u + '\\')"><i class="' + o[0] + '"></i> ' + o[1] + '</button>';
+                }).join('') + '<div class="contact-user">📨 সরাসরি মেসেজ পাঠান: @' + u + '</div>';
+            }
             // 📢 টেলিগ্রাম-লিংক খোলা — মিনি-অ্যাপের ভিতরে tg.openTelegramLink, না হলে নিউ-ট্যাব
             function openTgLink(u) { try { if (tg && tg.openTelegramLink) { tg.openTelegramLink(u); return; } } catch(e) {} try { window.open(u, '_blank'); } catch(e) {} }
 
@@ -6059,7 +6166,7 @@ async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home
     total_pages = math.ceil(total_unique_titles / limit)
     
     pipeline = [
-        {"$match": match_stage}, 
+        {"$match": match_stage}, {"$sort": {"created_at": -1}},  # 🛠 নতুন-ডক-আগে: $first সর্বশেষ আপলোডের পুরো ক্যাটাগরি নেয় (নইলে পুরনো ডকের ১-ক্যাটাগরি দেখায়)
         {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}, 
         {"$sort": {"created_at": -1}}, {"$skip": (page - 1) * limit}, {"$limit": limit},
         {"$addFields": {"title": "$_id"}}  # <--- এই লাইনটি যোগ করা হয়েছে
@@ -6105,7 +6212,7 @@ async def get_single_movie(movie_id: str, uid: int = 0):
         if not movie: return {"movie": None, "is_new": False}
         # একই টাইটেলের সব ফাইল একত্র করা (লিস্ট API-এর গ্রুপ ফরম্যাটেই)
         pipeline = [
-            {"$match": {"title": movie["title"]}},
+            {"$match": {"title": movie["title"]}}, {"$sort": {"created_at": -1}},
             {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}
         ]
         movies = await db.movies.aggregate(pipeline).to_list(1)
@@ -6638,7 +6745,7 @@ async def get_favs(uid: int):
     if not user: return []
     fav_titles = user.get("favorites", [])
     if not fav_titles: return []
-    pipeline = [{"$match": {"title": {"$in": fav_titles}}}, {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}]
+    pipeline = [{"$match": {"title": {"$in": fav_titles}}}, {"$sort": {"created_at": -1}}, {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}]
     movies = await db.movies.aggregate(pipeline).to_list(len(fav_titles))
     for m in movies:
         m["title"] = m["_id"]  # 🚠 ফিক্স: গ্রুপ-আইডের দেখা টাইটেল "title"-এ কপী — নইলে ফেভারিট কার্ডে "undefined" দেখায়
@@ -6702,7 +6809,7 @@ async def web_details(movie_id: str, uid: int = 0):
         movie = await db.movies.find_one({"_id": ObjectId(movie_id)})
         if not movie: return {"movie": None}
         pipeline = [
-            {"$match": {"title": movie["title"]}},
+            {"$match": {"title": movie["title"]}}, {"$sort": {"created_at": -1}},
             {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}
         ]
         rows = await db.movies.aggregate(pipeline).to_list(1)
@@ -6870,7 +6977,7 @@ async def web_get_saved(uid: int):
     if not user: return []
     saved_titles = user.get("saved", [])
     if not saved_titles: return []
-    pipeline = [{"$match": {"title": {"$in": saved_titles}}}, {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}]
+    pipeline = [{"$match": {"title": {"$in": saved_titles}}}, {"$sort": {"created_at": -1}}, {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}]
     movies = await db.movies.aggregate(pipeline).to_list(len(saved_titles))
     for m in movies:
         m["title"] = m["_id"]  # 🚠 ফিক্স: সেভ-লেটের কার্ডেও "undefined" এমন সমস্যা থাকলে না যেনে
@@ -6892,7 +6999,7 @@ async def get_today_movies():
         bd_now = datetime.datetime.utcnow() + datetime.timedelta(hours=6)
         today_start = bd_now.replace(hour=0, minute=0, second=0, microsecond=0) - datetime.timedelta(hours=6)
         pipeline = [
-            {"$match": {"created_at": {"$gte": today_start}, "$nor": ADULT_MATCH_OR}},
+            {"$match": {"created_at": {"$gte": today_start}, "$nor": ADULT_MATCH_OR}}, {"$sort": {"created_at": -1}},
             {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
             {"$sort": {"created_at": -1}}, {"$limit": 30},
             {"$addFields": {"title": "$_id"}}
@@ -6925,7 +7032,7 @@ async def web_get_history(uid: int):
         titles = [r.get("title") for r in rows if r.get("title")]
         if not titles: return []
         pipeline = [
-            {"$match": {"title": {"$in": titles}}},
+            {"$match": {"title": {"$in": titles}}}, {"$sort": {"created_at": -1}},
             {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
         ]
         movies = await db.movies.aggregate(pipeline).to_list(len(titles))
@@ -6967,7 +7074,7 @@ async def get_pinned_movies():
         titles = [p.get("title") for p in pins if p.get("title")]
         if not titles: return []
         pipeline = [
-            {"$match": {"title": {"$in": titles}}},
+            {"$match": {"title": {"$in": titles}}}, {"$sort": {"created_at": -1}},
             {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
         ]
         movies = await db.movies.aggregate(pipeline).to_list(len(titles))
@@ -7222,3 +7329,4 @@ async def start():
 if __name__ == "__main__": 
     loop = asyncio.get_event_loop()
     loop.run_until_complete(start())
+
