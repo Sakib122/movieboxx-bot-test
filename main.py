@@ -2919,9 +2919,7 @@ async def web_ui(request: Request):
             .adult-lock-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(2,6,23,0.45); display: flex; align-items: center; justify-content: center; z-index: 5; overflow: hidden; }
             .adult-18-badge { background: #ef4444; color: #fff; font-weight: 900; font-size: 15px; letter-spacing: 1px; padding: 9px 20px; border-radius: 999px; border: 2px solid rgba(255,255,255,.28); box-shadow: 0 4px 16px rgba(239,68,68,.55); white-space: nowrap; }
             /* 🔧 ফ্লোটিং বাটন ডান দিকে, ছোট (42px) আর একটু উপরে — নিচের কনটেন্ট ঢেকে দেয় না */
-            .floating-btn { position: fixed; right: 15px; width: 42px; height: 42px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 17px; z-index: 500; cursor: pointer; box-shadow: 0 4px 15px rgba(0,0,0,0.5); border: 2px solid white; text-decoration: none; color: white; }
-            .btn-tg { bottom: 200px; background: linear-gradient(45deg, #24A1DE, #1b7ba8); }
-            .btn-18 { bottom: 148px; background: linear-gradient(45deg, #ef4444, #b91c1c); font-weight: bold; }
+            /* 🧹 .floating-btn/.btn-tg/.btn-18 — ভাসমান বাটন দুটো বাদ (মালিকের নির্দেশ) */
 
             /* 💰 স্টিকি টপ অ্যাড বার (ছোট 320x50) — শুধু হোম ট্যাবে দেখাবে, header-এর ঠিক নিচে ফিক্সড */
             #topAdBar { position: fixed; left: 0; width: 100%; z-index: 900; background: rgba(15, 23, 42, 0.97); backdrop-filter: blur(8px); border-bottom: 1px solid #1e293b; padding: 5px 0; text-align: center; display: none; }
@@ -3359,6 +3357,10 @@ async def web_ui(request: Request):
 
             /* 🏷️ কার্ড ব্যাজ-সেট: ভাষা ব্যাজ + কোয়ালিটি পিল + টাইম (কার্ড পরিষ্কার — ভিউ/ফাইল/সাল/ক্রাউন ব্যাজ সরানো) */
             .lang-badge { position: absolute; top: 8px; left: 8px; background: rgba(4, 9, 18, 0.85); border: 1px solid rgba(56, 189, 248, 0.5); color: #7DD3FC; font-size: 9px; font-weight: 800; padding: 3px 7px; border-radius: 6px; z-index: 7; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); letter-spacing: 0.3px; max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            /* 🏷️ পোস্টারের উপরে ক্যাটাগরি-ব্যাজ স্ট্যাক (NEW ব্যাজ সহ) — ফ্রেন্ড-স্টাইল বর্ডার+ব্যাকগ্রাউন্ড, ছোট লেখা */
+            .poster-cats { position: absolute; top: 6px; left: 6px; max-width: 72%; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; z-index: 6; }
+            .poster-cat { background: rgba(4, 9, 18, 0.82); border: 1px solid rgba(34, 211, 238, 0.55); color: #7DD3FC; font-size: 8px; font-weight: 800; letter-spacing: 0.2px; padding: 2px 6px; border-radius: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; backdrop-filter: blur(4px); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4); }
+            .poster-cats .mini-new { position: static !important; }
             .quality-pills { position: absolute; bottom: 8px; right: 8px; background: linear-gradient(90deg, rgba(7, 15, 30, 0.92), rgba(30, 58, 138, 0.9)); border: 1px solid rgba(56, 189, 248, 0.45); color: #BFDBFE; font-size: 9px; font-weight: 800; padding: 3px 7px; border-radius: 6px; z-index: 7; display: flex; align-items: center; gap: 4px; max-width: 75%; white-space: nowrap; }
             .movie-card .fav-btn { left: auto; right: 8px; top: 8px; }
             .time-ago { color: #8a8a94; font-size: 11px; font-weight: 600; }
@@ -3797,8 +3799,8 @@ async def web_ui(request: Request):
                 document.getElementById("tmdb-modal").style.display = "none";
               };
 
-              // 🌐 আপকামিং ক্যাটাগরি — সব ডেটাই TMDB API থেকে (Netflix-ও TMDB-র watch-provider ফিল্টার দিয়ে);
-              // 🛠 ফিক্স: আগে বাংলা কোয়েরিতে ডেট-ফিল্টার ছিল না → পুরনো মুভি ফিল্টারে পড়ে বাংলা 0 দেখাত
+              // 🌐 আপকামিং ক্যাটাগরি — সব ডেটাই TMDB API থেকে; Netflix = অরিজিনাল-মুভি + অরিজিনাল-সিরিজ +
+              // watch-provider-ঘোষিত (US/IN) — চার সোর্সের ইউনিয়ন (বিস্তারিত নিচে fetchUpcoming-এ)
               const TMDB_CATS = [
                 { key: "all", label: "সব" },
                 { key: "bn", label: "বাংলা" },
@@ -3875,9 +3877,12 @@ async def web_ui(request: Request):
                 const todayStr = now.toISOString().split("T")[0];
                 const limit18 = new Date(now.getTime() + 18 * 86400000).toISOString().split("T")[0];
                 const limit90 = new Date(now.getTime() + 90 * 86400000).toISOString().split("T")[0];
+                const limit180 = new Date(now.getTime() + 180 * 86400000).toISOString().split("T")[0];
 
                 const dq = "&primary_release_date.gte=" + todayStr + "&primary_release_date.lte=";
+                const dqT = "&first_air_date.gte=" + todayStr + "&first_air_date.lte=";
                 const q = (params) => "https://api.themoviedb.org/3/discover/movie?api_key=" + TMDB_KEY + params;
+                const qt = (params) => "https://api.themoviedb.org/3/discover/tv?api_key=" + TMDB_KEY + params;
                 const urls = [
                   { cat: "bn", url: q("&with_original_language=bn" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
                   { cat: "bn", url: "https://api.themoviedb.org/3/movie/upcoming?api_key=" + TMDB_KEY + "&region=BD&page=1" },
@@ -3887,14 +3892,26 @@ async def web_ui(request: Request):
                   { cat: "ml", url: q("&with_original_language=ml" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
                   { cat: "ko", url: q("&with_original_language=ko" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
                   { cat: "en", url: q("&with_original_language=en" + dq + limit18 + "&sort_by=popularity.desc&page=1") },
-                  { cat: "nflx", url: q("&with_watch_providers=8&watch_region=IN" + dq + limit90 + "&sort_by=popularity.desc&page=1") }
+                  /* 🛠 Netflix ফিক্স (মালিকের সবচেয়ে জরুরি রিকোয়েস্ট): TMDB-তে Netflix-এর ভবিষ্যৎ স্ট্রিমিং-ডেটা
+                     provider-ফিল্টারে কার্যত খালি (টেস্টে প্রমাণিত) — তাই Netflix = চার সোর্সের ইউনিয়ন:
+                     (১) Netflix অরিজিনাল মুভি (কোম্পানি 178464), (২) Netflix অরিজিনাল ওয়েব সিরিজ (TV),
+                     (৩+৪) watch-provider-ঘোষিত আসন্ন (US + IN) */
+                  { cat: "nflx", url: q("&with_companies=178464" + dq + limit180 + "&sort_by=popularity.desc&page=1") },
+                  { cat: "nflx", tv: true, url: qt("&with_companies=178464" + dqT + limit180 + "&sort_by=popularity.desc&page=1") },
+                  { cat: "nflx", url: q("&with_watch_providers=8&watch_region=US" + dq + limit180 + "&sort_by=popularity.desc&page=1") },
+                  { cat: "nflx", url: q("&with_watch_providers=8&watch_region=IN" + dq + limit180 + "&sort_by=popularity.desc&page=1") }
                 ];
 
                 try {
                   const responses = await Promise.all(urls.map(function(u) { return fetch(u.url).then(r => r.json()).catch(() => ({ results: [] })); }));
                   const combinedPool = [];
                   responses.forEach(function(r, i) {
-                    (r.results || []).slice(0, 12).forEach(function(m) { combinedPool.push({ movie: m, cat: urls[i].cat }); });
+                    (r.results || []).slice(0, 12).forEach(function(m) {
+                      /* 🆕 Netflix-সিরিজ (TV) আইটেম নরমালাইজ: name→title, first_air_date→release_date,
+                         id-কে 9000000+ নেমস্পেস — মুভি-আইডির সাথে কনফ্লিক্ট হবে না, মোডাল/অ্যালার্ট একইভাবে চলবে */
+                      if (urls[i].tv && m.name) { m.title = m.name; m.release_date = m.first_air_date; m.id = 9000000 + m.id; }
+                      combinedPool.push({ movie: m, cat: urls[i].cat });
+                    });
                   });
 
                   const seen = new Set();
@@ -4008,8 +4025,7 @@ async def web_ui(request: Request):
             </div>
         </div>
 
-        <a href="https://t.me/addlist/MwbWNafSFK4yZjhl" class="floating-btn btn-tg"><i class="fa-brands fa-telegram"></i></a>
-        <a href="https://t.me/+W5V9-mn08jMyYTE1" class="floating-btn btn-18">18+</a>
+        <!-- 🧹 ভাসমান Telegram/18+ বাটন দুটো সরানো হয়েছে (মালিকের নির্দেশ) — চ্যানেল-লিংক প্রোফাইল পেজে আছে -->
 
         <div class="bottom-nav">
             <button class="nav-item active" onclick="switchTab('home', this)"><i class="fa-solid fa-house"></i>Home</button>
@@ -4546,8 +4562,11 @@ async def web_ui(request: Request):
                 // সব সরানো হয়েছে। কার্ডে এখন শুধু: ভাষা ব্যাজ + কোয়ালিটি পিল + হার্ট; নিচে "টাইম • আপলোড-তারিখ"।
                 let filesArr = m.files || [];
 
-                // 🧹 ভাষা-ব্যাজ (বাম-উপরের "বাংলা"/"Hindi Dubbed" পোস্টার-ট্যাগ) সরানো হয়েছে (মালিকের নির্দেশ) —
-                // টাইটেলের নিচে ডান পাশে cat-small-tag-এই ক্যাটাগরি দেখা যায়
+                // 🏷️ পোস্টারের উপরে ক্যাটাগরি-ব্যাজ (মালিকের নির্দেশ): NEW-ব্যাজের মতো বর্ডার+ব্যাকগ্রাউন্ডের
+                // ছোট পিল — একসাথে ৩-৪টা ক্যাটাগরি স্ট্যাক হয়ে বসে (যেমন: Web Series + Hindi Dubbed + English);
+                // টাইটেলের নিচের ডান পাশের ট্যাগ সরানো হয়েছে — থাম্বনেল স্পষ্ট থাকে
+                let catList = (m.categories || []).filter(function(c) { return c !== 'Adult Content'; });
+                let catPills = catList.slice(0, 4).map(function(c) { return '<span class="poster-cat">' + c + '</span>'; }).join('');
                 let pills = qualityPillsFrom(filesArr.map(function(f) { return f.quality; }), m.quality);
                 // ⏱ মেটা-লাইন: আগে "👁 ভিউ", এরপর "X মিনিট আগে", শেষে "৬ ডিসেম্বর, ২০২৬"
                 // (ভিউ = পোস্টার/পোস্ট খুললেই কাউন্ট হয় — openDetail-এ countView আগে থেকেই আছে)
@@ -4562,7 +4581,7 @@ async def web_ui(request: Request):
                 <div style="position: relative; flex-shrink: 0;">
                     <img src="${imgSrc}"${imgCls} style="width: 100%; aspect-ratio: 16/9; object-fit: cover;" loading="lazy">
                     ${lockOverlay}
-                    ${isNewUpload(m) ? '<div class="mini-new">NEW</div>' : ''}
+                    <div class="poster-cats">${isNewUpload(m) ? '<span class="mini-new">NEW</span>' : ''}${catPills}</div>
                     ${pills ? `<div class="quality-pills"><i class="fa-solid fa-film"></i> ${pills}</div>` : ''}
                 </div>
                 <div class="movie-info">
@@ -4570,9 +4589,6 @@ async def web_ui(request: Request):
                     <div class="movie-meta-row">
                         <div class="left-meta">
                             ${metaBits.length ? `<span class="time-ago">${metaBits.join(' • ')}</span>` : ''}
-                        </div>
-                        <div class="right-meta">
-                            ${(m.categories || []).slice(0, 2).map(function(c) { return `<span class="cat-small-tag">${c}</span>`; }).join('')}
                         </div>
                     </div>
                 </div>
