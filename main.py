@@ -2548,7 +2548,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             async function loadRequests() { try { const res = await fetch('/api/admin/requests'); allRequests = await res.json(); renderRequests(); } catch(e) { showToast('❌ রিকোয়েস্ট লোড ব্যর্থ', false); } }
             function renderRequests() { const tb = document.getElementById('reqTableBody'); if (!allRequests.length) { tb.innerHTML = '<tr><td colspan="5" class="empty">এখনো কোনো রিকোয়েস্ট নেই</td></tr>'; return; }
                 tb.innerHTML = allRequests.map(r => '<tr id="req-' + r._id + '">' +
-                    '<td><strong>' + (r.title || '') + '</strong></td>' +
+                    '<td><strong>' + (r.title || '') + '</strong>' + (r.year ? ' <small style="color:var(--mut)">(' + r.year + ')</small>' : '') + '</td>' +
                     '<td>' + (r.name || 'User') + ' ' + (r.username || '') + '<br><small style="color:var(--mut)">ID: ' + r.uid + '</small></td>' +
                     '<td><small style="color:var(--mut)">' + new Date(r.created_at).toLocaleDateString() + '</small></td>' +
                     '<td>' + (r.status === 'done' ? '<span class="badge b-green">✅ Done</span>' : '<span class="badge b-blue">⏳ Pending</span>') + '</td>' +
@@ -3433,10 +3433,11 @@ async def web_ui(request: Request):
 
             /* 🏷️ কার্ড ব্যাজ-সেট: ভাষা ব্যাজ + কোয়ালিটি পিল + টাইম (কার্ড পরিষ্কার — ভিউ/ফাইল/সাল/ক্রাউন ব্যাজ সরানো) */
             .lang-badge { position: absolute; top: 8px; left: 8px; background: rgba(4, 9, 18, 0.85); border: 1px solid rgba(56, 189, 248, 0.5); color: #7DD3FC; font-size: 9px; font-weight: 800; padding: 3px 7px; border-radius: 6px; z-index: 7; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); letter-spacing: 0.3px; max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-            /* 🏷️ পোস্টারের উপরে ক্যাটাগরি-ব্যাজ স্ট্যাক (NEW ব্যাজ সহ) — এক সারিতে পাশাপাশি, ছোট,
-               Request-বাটন-স্টাইল বর্ডারওয়ালা ভায়োলেট পিল (মালিকের নির্দেশ); ৩-৪টা একসাথে এক লাইনে */
+            /* 🏷️ পোস্টারের উপরে ক্যাটাগরি-ব্যাজ (NEW ব্যাজ সহ) — এক সারিতে পাশাপাশি; ফ্রেন্ড-স্টাইল ফিল্ড
+               ভায়োলেট→মেজেন্টা গ্রেডিয়েন্ট পিল + সাদা লেখা (সফট, চোখে আরাম, স্পষ্ট পাঠযোগ্য — মালিকের নির্দেশ) */
             .poster-cats { position: absolute; top: 6px; left: 6px; max-width: 80%; display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 3px; z-index: 6; }
-            .poster-cat { background: rgba(26, 8, 46, 0.85); border: 1px solid rgba(217, 70, 239, 0.6); color: #F0ABFC; font-size: 7.5px; font-weight: 800; letter-spacing: 0.2px; padding: 2px 6px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; backdrop-filter: blur(4px); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4); }
+            .poster-cat { background: linear-gradient(135deg, rgba(139, 92, 246, 0.92), rgba(217, 70, 239, 0.86)); border: 1px solid rgba(240, 171, 252, 0.55); color: #FFFFFF; font-size: 8px; font-weight: 800; letter-spacing: 0.2px; padding: 2.5px 7px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; backdrop-filter: blur(4px); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45); }
+            .poster-cat.adult { background: linear-gradient(135deg, rgba(239, 68, 68, 0.92), rgba(185, 28, 28, 0.88)); border-color: rgba(252, 165, 165, 0.6); }  /* 🔞 18+ = লাল পিল */
             .poster-cats .mini-new { position: static !important; }
             .quality-pills { position: absolute; bottom: 8px; right: 8px; background: linear-gradient(90deg, rgba(7, 15, 30, 0.92), rgba(30, 58, 138, 0.9)); border: 1px solid rgba(56, 189, 248, 0.45); color: #BFDBFE; font-size: 9px; font-weight: 800; padding: 3px 7px; border-radius: 6px; z-index: 7; display: flex; align-items: center; gap: 4px; max-width: 75%; white-space: nowrap; }
             .movie-card .fav-btn { left: auto; right: 8px; top: 8px; }
@@ -3554,6 +3555,9 @@ async def web_ui(request: Request):
             .cat-row { flex-wrap: wrap !important; overflow: visible !important; padding: 12px 15px 6px 15px; }
             .cat-chip { flex-shrink: 0; scroll-snap-align: start; padding: 8px 15px; font-weight: 700; background: rgba(148, 163, 184, 0.07) !important; border: 1px solid var(--c1, #24355C) !important; color: var(--c1, #A9B7D6) !important; }
             .cat-chip.active { background: linear-gradient(135deg, var(--c1, #22D3EE), var(--c2, #6366F1)) !important; border-color: transparent !important; color: #fff !important; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45) !important; }
+            /* 🔞 18+ চিপ — "ADULT CONTENT"-এর বদলে ছোট লাল 18+ (মালিকের নির্দেশ); অ্যাক্টিভ হলেও লাল-ই */
+            .cat-chip-adult { background: rgba(127, 29, 29, 0.35) !important; border: 1px solid rgba(239, 68, 68, 0.75) !important; color: #FCA5A5 !important; font-weight: 800; }
+            .cat-chip-adult.active { background: linear-gradient(135deg, #EF4444, #B91C1C) !important; color: #fff !important; }
 
             /* 3) হোম-ফিড কার্ড — ফ্রেন্ড-স্টাইল ফ্ল্যাট: গ্রেডিয়েন্ট বর্ডার-বক্স + ইনফো-বক্স সরানো;
                টাইটেল পোস্টারের নিচে প্লেইন বোল্ড — সাথে সাথেই চোখে পড়ে */
@@ -3568,7 +3572,7 @@ async def web_ui(request: Request):
             .time-ago { color: #8B9BC4 !important; }
             .movie-cat-tag { background: rgba(148, 163, 184, 0.16) !important; color: #CBD5E1 !important; }
             .lang-badge { background: rgba(3, 10, 22, 0.94) !important; color: #FFFFFF !important; border: 1px solid rgba(34, 211, 238, 0.55) !important; font-size: 10px !important; padding: 4px 8px !important; backdrop-filter: blur(6px); }
-            .quality-pills { background: linear-gradient(135deg, rgba(29, 78, 216, 0.95), rgba(124, 58, 237, 0.92)) !important; color: #FFFFFF !important; border: 1px solid rgba(147, 197, 253, 0.4) !important; font-size: 8px !important; padding: 2px 6px !important; backdrop-filter: blur(6px); }  /* ছোট + ব্লু→ভায়োলেট গ্রেডিয়েন্ট (মালিকের নির্দেশ) */
+            .quality-pills { background: rgba(6, 12, 26, 0.92) !important; color: #FFFFFF !important; border: 1px solid rgba(148, 163, 184, 0.5) !important; font-size: 9px !important; padding: 3px 7px !important; backdrop-filter: blur(6px); }  /* ফ্রেন্ড-স্টাইল: ডার্ক পিল + সাদা লেখা — স্পষ্ট পাঠযোগ্য, চোখে আরাম */
 
             /* 4) স্পটলাইট (পিন করা মুভি) — বক্স-লেআউট সরানো; ফ্রেন্ড-স্টাইল: পোস্টারের নিচে
                টাইটেল + ছোট কমপ্যাক্ট "Watch" পিল + মেটা; অটো-স্লাইড + ‹› + ডট অক্ষত */
@@ -3677,7 +3681,7 @@ async def web_ui(request: Request):
                 <div class="cat-chip" style="--c1:#FB7185;--c2:#E11D48" onclick="filterCat('K-Drama', this)">K-DRAMA</div>
                 <div class="cat-chip" style="--c1:#22D3EE;--c2:#0891B2" onclick="filterCat('Anime', this)">ANIME</div>
                 <div class="cat-chip" style="--c1:#F87171;--c2:#B91C1C" onclick="filterCat('Horror', this)">HORROR</div>
-                <div class="cat-chip" style="--c1:#94A3B8;--c2:#475569" onclick="verify18(this)">ADULT CONTENT</div>
+                <div class="cat-chip cat-chip-adult" onclick="verify18(this)">18+</div>
             </div>
             
             <!-- 🏠 হোম-ফিড এক্সট্রা সেকশন (ব্যানার/পিন/ট্রেন্ডিং/আজকের আপলোড/TMDB আপকামিং):
@@ -3961,7 +3965,14 @@ async def web_ui(request: Request):
                 const q = (params) => "https://api.themoviedb.org/3/discover/movie?api_key=" + TMDB_KEY + params;
                 const qt = (params) => "https://api.themoviedb.org/3/discover/tv?api_key=" + TMDB_KEY + params;
                 const urls = [
-                  { cat: "bn", url: q("&with_original_language=bn" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
+                  /* 🇧🇩 বাংলা-ফিক্স (মালিকের রিকোয়েস্ট): আগে শুধু language=bn (মূলত কলকাতা) + region=BD
+                     আপকামিং-এন্ডপয়েন্ট ছিল — শাকিব খান/সিয়ামদের বাংলাদেশি মুভি আর বাংলা নাটক-ওয়েব-সিরিজ
+                     আসত না। এখন চার সোর্স: (১) language=bn+region=BD থিয়েটার, (২) বাংলাদেশি প্রোডাকশন
+                     মুভি (origin_country=BD), (৩) বাংলাদেশি নাটক/ওয়েব-সিরিজ (TV, origin_country=BD),
+                     (৪) region=BD আপকামিং — বাংলা(BD+কলকাতা মিলে) সেকশন এখন ভরা থাকবে */
+                  { cat: "bn", url: q("&with_original_language=bn&region=BD" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
+                  { cat: "bn", url: q("&with_origin_country=BD" + dq + limit180 + "&sort_by=popularity.desc&page=1") },
+                  { cat: "bn", tv: true, url: qt("&with_origin_country=BD" + dqT + limit180 + "&sort_by=popularity.desc&page=1") },
                   { cat: "bn", url: "https://api.themoviedb.org/3/movie/upcoming?api_key=" + TMDB_KEY + "&region=BD&page=1" },
                   { cat: "hi", url: q("&with_original_language=hi" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
                   { cat: "south", url: q("&with_original_language=te|kn" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
@@ -4135,6 +4146,7 @@ async def web_ui(request: Request):
                 </div>
                 <button onclick="searchFromRequest()" style="width: 100%; margin-top: 10px; background: #0C1526; border: 1px solid rgba(139, 92, 246, 0.5); color: #C4B5FD; font-weight: 800; font-size: 12.5px; padding: 11px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif;"><i class="fa-solid fa-magnifying-glass"></i> 🔍 অ্যাপে সার্চ করে দেখুন</button>
                 <input type="text" id="reqTitle" class="req-input" placeholder="🎬 মুভির নাম লিখুন..." maxlength="120">
+                <input type="text" id="reqYear" class="req-input" placeholder="📅 রিলিজ সাল — অপশনাল (যেমন: ২০২৬)" maxlength="6" inputmode="numeric" style="margin-top:8px;">
                 <button class="req-send" onclick="sendRequest()"><i class="fa-solid fa-paper-plane"></i> 🚀 রিকোয়েস্ট পাঠান</button>
                 <button class="rq-list-link" onclick="closeModal('reqModal'); openReqListModal()"><i class="fa-solid fa-clipboard-list"></i> 📋 সব রিকোয়েস্ট লিস্ট দেখুন</button>
             </div>
@@ -4650,11 +4662,10 @@ async def web_ui(request: Request):
                 // সব সরানো হয়েছে। কার্ডে এখন শুধু: ভাষা ব্যাজ + কোয়ালিটি পিল + হার্ট; নিচে "টাইম • আপলোড-তারিখ"।
                 let filesArr = m.files || [];
 
-                // 🏷️ পোস্টারের উপরে ক্যাটাগরি-ব্যাজ (মালিকের নির্দেশ): NEW-ব্যাজের মতো বর্ডার+ব্যাকগ্রাউন্ডের
-                // ছোট পিল — একসাথে ৩-৪টা ক্যাটাগরি স্ট্যাক হয়ে বসে (যেমন: Web Series + Hindi Dubbed + English);
-                // টাইটেলের নিচের ডান পাশের ট্যাগ সরানো হয়েছে — থাম্বনেল স্পষ্ট থাকে
-                let catList = (m.categories || []).filter(function(c) { return c !== 'Adult Content'; });
-                let catPills = catList.slice(0, 4).map(function(c) { return '<span class="poster-cat">' + c + '</span>'; }).join('');
+                // 🏷️ পোস্টারের উপরে ক্যাটাগরি-ব্যাজ (মালিকের নির্দেশ): ফ্রেন্ড-স্টাইল ফিল্ড গ্রেডিয়েন্ট-পিল,
+                // সাদা লেখা — এক সারিতে পাশাপাশি; "Adult Content" দেখানো হয় ছোট লাল "18+" পিল হিসেবে
+                let catList = (m.categories || []).map(function(c) { return c === 'Adult Content' ? '18+' : c; });
+                let catPills = catList.slice(0, 4).map(function(c) { return '<span class="poster-cat' + (c === '18+' ? ' adult' : '') + '">' + c + '</span>'; }).join('');
                 let pills = qualityPillsFrom(filesArr.map(function(f) { return f.quality; }), m.quality);
                 // ⏱ মেটা-লাইন: আগে "👁 ভিউ", এরপর "X মিনিট আগে", শেষে "৬ ডিসেম্বর, ২০২৬"
                 // (ভিউ = পোস্টার/পোস্ট খুললেই কাউন্ট হয় — openDetail-এ countView আগে থেকেই আছে)
@@ -5450,7 +5461,7 @@ async def web_ui(request: Request):
                 box.innerHTML = top.map(function(m, i) {
                     /* 🎨 ফ্রেন্ড-স্টাইল ফ্ল্যাট স্পটলাইট: পোস্টার (ব্যাজ + কোয়ালিটি-পিল সহ) → নিচে টাইটেল +
                        ছোট কমপ্যাক্ট "Watch" পিল + মেটা লাইন — কোনো বড় বাটন/বক্স নেই */
-                    const catList = (m.categories || []).filter(function(c) { return c !== 'Adult Content'; });
+                    const catList = (m.categories || []).map(function(c) { return c === 'Adult Content' ? '18+' : c; });
                     const pills = qualityPillsFrom((m.files || []).map(function(f) { return f.quality; }), m.quality);
                     const metaBits = [];
                     if (catList.length) metaBits.push(escHtml(catList[0]));
@@ -5816,7 +5827,7 @@ async def web_ui(request: Request):
             }
 
             // 📩 মুভি রিকোয়েস্ট — সরাসরি অ্যাডমিন প্যানেলে জমা হবে + বটে মেসেজ যাবে
-            function openRequestModal() { document.getElementById('reqTitle').value = ''; document.getElementById('reqModal').style.display = 'flex'; }
+            function openRequestModal() { document.getElementById('reqTitle').value = ''; document.getElementById('reqYear').value = ''; document.getElementById('reqModal').style.display = 'flex'; }
             /* 🎧 অ্যাডমিন কন্টাক্ট-মেনু: ৪টা অপশন — সব ক'টাই অ্যাডমিনের টেলিগ্রাম-ইউজারনেমে সরাসরি
                মেসেজ খোলে (openTgLink); ইউজারনেম সার্ভার-সেটিং (প্যানেল / বট /setcontact) থেকে আসে */
             let adminContactUser = '';
@@ -5853,7 +5864,7 @@ async def web_ui(request: Request):
                     box.innerHTML = rows.map(function(r) {
                         const done = r.status === 'done';
                         return '<div class="rq-item">' +
-                            '<div class="rq-title"><i class="fa-solid fa-clapperboard"></i>' + escHtml(r.title) + '</div>' +
+                            '<div class="rq-title"><i class="fa-solid fa-clapperboard"></i>' + escHtml(r.title) + (r.year ? ' <span style="color:#94A3B8; font-size:11px; font-weight:700;">(' + escHtml(r.year) + ')</span>' : '') + '</div>' +
                             '<div class="rq-meta">👤 ' + escHtml(r.name || 'User') + ' • <b>' + (r.req_count || 1) + ' বার</b>' +
                             (timeAgo(r.created_at) ? ' • <span class="rq-ago">' + timeAgo(r.created_at) + '</span>' : '') + '</div>' +
                             (done ? '<div class="rq-done">✅ আপলোড হয়েছে</div>' : '<div class="rq-pend">⏳ চাওয়া হয়েছে</div>') +
@@ -5875,7 +5886,8 @@ async def web_ui(request: Request):
                 const t = document.getElementById('reqTitle').value.trim();
                 if (t.length < 2) { tg.showAlert('⚠️ মুভির নাম লিখুন!'); return; }
                 if (!INIT_DATA) { tg.showAlert('⚠️ বটের Menu Button থেকে অ্যাপ খুলে রিকোয়েস্ট করুন।'); return; }
-                const body = JSON.stringify({ initData: INIT_DATA, title: t });
+                const yr = document.getElementById('reqYear').value.trim();  // 📅 সাল অপশনাল — দিলে মুভি খুঁজে পাওয়া সহজ
+                const body = JSON.stringify({ initData: INIT_DATA, title: t, year: yr });
                 for (let attempt = 0; attempt < 2; attempt++) {  // 🛡 সার্ভার কোল্ড-স্টার্ট হলে ১ বার অটো-রিট্রাই
                     try {
                         const res = await fetch('/api/request/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body });
@@ -7148,6 +7160,7 @@ async def get_alerts(uid: int):
 class MovieRequestModel(BaseModel):
     initData: str
     title: str
+    year: str = ""  # 📅 অপশনাল রিলিজ-সাল (ইউজার দিলে মুভি খুঁজে পাওয়া সহজ)
 
 @app.post("/api/request/create")
 async def request_create(d: MovieRequestModel):
@@ -7163,10 +7176,14 @@ async def request_create(d: MovieRequestModel):
     if not wuid or not validate_tg_data(d.initData): return {"ok": False, "tg": True}
     title = (d.title or "").strip()[:120]
     if len(title) < 2: return {"ok": False, "msg": "মুভির নাম লিখুন"}
+    # 📅 সাল (অপশনাল): বাংলা সংখ্যা (২০২৬) হলে ইংরেজিতে (2026) কনভার্ট — খোঁজা সহজ হয়
+    _bn2en = {"০": "0", "১": "1", "২": "2", "৩": "3", "৪": "4", "৫": "5", "৬": "6", "৭": "7", "৮": "8", "৯": "9"}
+    yr = "".join(_bn2en.get(ch, ch) for ch in (d.year or "").strip())[:6]
+    if yr and not any(c.isdigit() for c in yr): yr = ""
     fname = uobj.get("first_name") or "User"
     uname = ("@" + uobj["username"]) if uobj.get("username") else ""
     try:
-        await db.movie_requests.insert_one({"uid": wuid, "name": fname, "username": uname, "title": title, "status": "pending", "created_at": datetime.datetime.utcnow()})
+        await db.movie_requests.insert_one({"uid": wuid, "name": fname, "username": uname, "title": title, "year": yr, "status": "pending", "created_at": datetime.datetime.utcnow()})
     except Exception as e:
         print(f"request insert error: {e}")
         return {"ok": False}
@@ -7175,26 +7192,20 @@ async def request_create(d: MovieRequestModel):
 
 @app.get("/api/requests")
 async def public_requests_list():
-    # 📋 পাবলিক রিকোয়েস্ট লিস্ট (ফ্রেন্ড-স্টাইল নতুন ফিচার): সর্বশেষ ১০০টা রিকোয়েস্ট + প্রতিটা মুভি
-    # মোট কতবার চাওয়া হয়েছে (req_count) — ইউজারনাম/নাম ছাড়া কোনো সংবেদনশীল তথ্য যায় না
+    # 📋 পাবলিক রিকোয়েস্ট লিস্ট — 🛠 ডিডুপ (মালিকের রিকোয়েস্ট): একই মুভি কেউ বারবার চাইলেও লিস্টে
+    # একটাই এন্ট্রি — নাম একবারই দেখাবে, সাথে "N বার" কাউন্ট; অন্য মুভি চাইলে সেটা আলাদা এন্ট্রি।
+    # এন্ট্রির নাম/স্ট্যাটাস = সর্বশেষ রিকোয়েস্টেরটা (সর্বশেষ ৩০০টা স্ক্যান করে)।
     try:
-        rows = await db.movie_requests.find({}).sort("created_at", -1).limit(100).to_list(100)
-        counts = {}
-        async for c in db.movie_requests.aggregate([
-            {"$group": {"_id": {"$toUpper": {"$trim": {"input": {"$ifNull": ["$title", ""]}}}}, "n": {"$sum": 1}}}
-        ]):
-            counts[c["_id"]] = c["n"]
-        out = []
+        rows = await db.movie_requests.find({}).sort("created_at", -1).limit(300).to_list(300)
+        seen = {}
         for r in rows:
-            out.append({
-                "_id": str(r["_id"]),
-                "title": r.get("title", ""),
-                "name": r.get("name", "User"),
-                "status": r.get("status", "pending"),
-                "created_at": r.get("created_at"),
-                "req_count": counts.get(str(r.get("title") or "").strip().upper(), 1),
-            })
-        return out
+            key = str(r.get("title") or "").strip().upper()
+            if not key: continue
+            if key not in seen:
+                seen[key] = {"_id": str(r["_id"]), "title": r.get("title", ""), "name": r.get("name", "User"), "status": r.get("status", "pending"), "created_at": r.get("created_at"), "year": r.get("year", "") or "", "req_count": 1}
+            else:
+                seen[key]["req_count"] += 1
+        return list(seen.values())
     except Exception as e:
         print(f"public requests error: {e}")
         return []
@@ -7329,4 +7340,3 @@ async def start():
 if __name__ == "__main__": 
     loop = asyncio.get_event_loop()
     loop.run_until_complete(start())
-
