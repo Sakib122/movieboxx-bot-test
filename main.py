@@ -1948,7 +1948,6 @@ async def process_category_selection(c: types.CallbackQuery, state: FSMContext):
     except Exception: pass
     await c.answer()
 
-@dp.callback_query(AdminStates.waiting_for_cats, F.data == "cats_done")
 async def _show_destination_menu(c: types.CallbackQuery, state: FSMContext):
     """🎯 আপলোডের শেষ ধাপ — আমাদের নিজের সিস্টেম: লগ/ব্রডকাস্ট/অ্যাড-অনলি (অক্ষত)।
     মুভি-মোডে "পরবর্তীতে যান" আর সিরিজ-মোডে ক্যাটাগরি-Done — দুই পথ থেকেই এখানে আসে।"""
@@ -3954,7 +3953,7 @@ async def web_ui(request: Request):
                 <div class="spot-dots" id="spotDots"></div>
             </div>
 
-            <!-- ✅ TRENDING NOW SLIDER — ২৪ ঘণ্টার টপ ট্রেন্ডিং + "সব দেখুন" -->
+            <!-- ✅ TRENDING NOW SLIDER — ৭ দিনের টপ ট্রেন্ডিং + "সব দেখুন" -->
             <div class="trending-section-wrapper">
                 <div class="sec-head-flex">
                     <div class="section-header" style="margin: 0;"><i class="fa-solid fa-fire"></i> ট্রেন্ডিং</div>
@@ -4329,11 +4328,11 @@ async def web_ui(request: Request):
             <div class="movie-list" id="movieListHistory"></div>
         </div>
 
-        <!-- 🔥 ২৪ ঘণ্টার টপ ট্রেন্ডিং ফুল-লিস্ট ("সব দেখুন" থেকে আসে) -->
+        <!-- 🔥 ৭ দিনের টপ ট্রেন্ডিং ফুল-লিস্ট ("সব দেখুন" থেকে আসে) -->
         <div id="tabTrendAll" class="page-section">
             <div class="details-topbar">
                 <button class="back-btn" onclick="switchTab('home')"><i class="fa-solid fa-arrow-left"></i></button>
-                <div class="details-topbar-title">🔥 ২৪ ঘণ্টার টপ ট্রেন্ডিং</div>
+                <div class="details-topbar-title">🔥 ৭ দিনের টপ ট্রেন্ডিং</div>
             </div>
             <div class="movie-list" id="movieListTrendAll" style="padding-top: 10px;"></div>
         </div>
