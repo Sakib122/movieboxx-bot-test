@@ -37,6 +37,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.storage.base import StorageKey  # 🆕 ব্যাচ-ডিবাউন্স টাস্কে FSM-কনটেক্সট পুনর্গঠনে লাগে
 from aiogram.dispatcher.middlewares.base import BaseMiddleware
 from aiogram.types import ErrorEvent
 from aiogram.exceptions import TelegramRetryAfter, TelegramAPIError, TelegramForbiddenError
@@ -1293,6 +1294,8 @@ async def send_reply_to_user(m: types.Message, state: FSMContext):
 @dp.message(Command("cancel"))
 async def cancel_cmd(m: types.Message, state: FSMContext):
     if m.from_user.id not in admin_cache: return
+    # 🆕 পেন্ডিং ব্যাচ-সামারি টাইমারও বাতিল — /cancel দেওয়ার পরে আর স্ট্রে মেসেজ যাবে না
+    _cancel_batch_timer((m.chat.id, m.from_user.id))
     await state.clear()
     await m.answer("❌ বর্তমান প্রসেস বাতিল করা হয়েছে!", parse_mode="HTML")
 
@@ -1621,12 +1624,14 @@ async def receive_upc_date(m: types.Message, state: FSMContext):
     await m.answer(f"🌟 <b>{data['title']}</b> আপকামিং লিস্টে যুক্ত হয়েছে!", parse_mode="HTML")
 
 # ==========================================
-# 7.4b 🆕 মাল্টি-কোয়ালিটি আপলোড (মালিকের নতুন সিস্টেম) — আপডেটেড কালেক্ট-সিস্টেম:
-#   🆕 একটাই স্ট্যাটাস-মেসেজ: প্রথম ফাইলের পর তৈরি হয়, প্রতিটা নতুন ফাইলে ওই এক মেসেজই
-#   এডিট হয় (মোট কাউন্ট + সাজানো লিস্ট) — 'পরবর্তীতে যান' প্রম্পট পুরো আপলোডে একবারই দেখা যায়
-#   (আগে প্রতিটা ফাইলের পরে আলাদা মেসেজ+বাটন আসত — মালিকের নির্দেশে বদলানো হয়েছে)।
+# 7.4b 🆕 মাল্টি-কোয়ালিটি আপলোড (মালিকের নতুন সিস্টেম) — ব্যাচ-কালেক্ট সিস্টেম:
+#   🆕 ফাইল আসার সময় বট চুপচাপ সব নেয় (প্রতিটা ফাইলের পরে কোনো মেসেজ নেই);
+#      একসাথে আসা ফাইলগুলোর (অ্যালবাম/ড্র্যাগ-ড্রপ) শেষটার ৬ সেকেন্ড পরে ঠিক একটাই
+#      সামারি-মেসেজ যায় — ফাইলগুলোর নিচে (উপরের মেসেজ এডিট হয় না — মালিকের নির্দেশ):
+#      "আমি এ পর্যন্ত মোট Nটি ফাইল পেয়েছি — আরো শেয়ার করতে চাইলে করুন,
+#       নাহলে পরবর্তীতে যান বাটনে ক্লিক করুন" + 'পরবর্তীতে যান' বাটন।
 #   🆕 ছোট→বড় অটো-সর্ট (480p → 720p → 1080p, EP 1 → EP 10) + ডুপ্লিকেট-ডিটেক্ট
-#   (একই কোয়ালিটি/এপিসোড আবার দিলে "অলরেডি আছে — অন্যটা শেয়ার করুন" বার্তা)।
+#      (একই কোয়ালিটি/এপিসোড আবার দিলে সাথে সাথে "অলরেডি আছে — অন্যটা শেয়ার করুন" বার্তা)।
 #   "পরবর্তী" চাপলে আগের মতো ক্যাটাগরি → লগ/ব্রডকাস্ট — সব ফাইল একই টাইটেলে আলাদা ডক হিসেবে
 #   জমে; ওয়েব অ্যাপ টাইটেল-গ্রুপ করে ডাউনলোড পপ-আপে সব কোয়ালিটির বাটন আগে থেকেই দেখায়।
 # ⚠️ এই হ্যান্ডলারগুলো অবশ্যই receive_movie_file-এর আগে রেজিস্টার হতে হবে —
@@ -1656,7 +1661,8 @@ async def receive_more_quality(m: types.Message, state: FSMContext):
         files = _sorted_upload_files(files)
         await state.update_data(files=files, quality=q)
         await state.set_state(AdminStates.waiting_for_more_files_auto)
-        await _collect_render(m, state, files, ntype)
+        # 🆕 আবার ব্যাচ-ডিবাউন্সে ফিরে যায় — ব্যাচ শেষ হলে ফাইলের নিচে একটাই সামারি যাবে
+        _schedule_batch_summary(m.chat.id, m.from_user.id, len(files))
 
 @dp.message(AdminStates.waiting_for_more_quality)
 async def fallback_more_quality(m: types.Message):
@@ -1774,7 +1780,8 @@ def _is_dup_file(files, ntype, label):
     return False
 
 def _collect_text(files, ntype):
-    """একটাই স্ট্যাটাস-মেসেজের টেক্সট — মোট কাউন্ট + সাজানো লিস্ট (ছোট→বড়)।"""
+    """🆕 ব্যাচ-শেষের সামারি — ফাইলগুলোর নিচে নতুন মেসেজ হিসেবে যায় (মালিকের নির্দেশ:
+    "আমি এ পর্যন্ত ৬টা ফাইল পেয়েছি — আরো শেয়ার করতে চাইলে করুন, নাহলে পরবর্তীতে ক্লিক করুন")।"""
     files = _sorted_upload_files(files)
     labels_list = [str(f.get("quality") or "?") for f in files]
     # খুব বড় লিস্টে টেলিগ্রাম-লিমিট ঠেকাতে প্রথম ২০টা দেখানো হয়, বাকিটা কাউন্টসহ
@@ -1782,16 +1789,17 @@ def _collect_text(files, ntype):
         labels_list = labels_list[:20] + [f"… (+{len(labels_list) - 20}টি আরও)"]
     if ntype == "series":
         rng = _ep_range_label(files)
-        t = (f"📺 <b>এপিসোড কালেক্ট হচ্ছে…</b>\n"
-             f"🗃️ এখন পর্যন্ত মোট <b>{len(files)}টি এপিসোড ফাইল</b> নিয়ে নেওয়া হয়েছে\n")
+        t = f"📺 <b>আমি এ পর্যন্ত মোট {len(files)}টি এপিসোড ফাইল পেয়েছি</b> ✅\n"
         if rng: t += f"📈 এপিসোড-রেঞ্জ: <b>{rng}</b>\n"
-        t += f"📋 ক্রম (ছোট→বড়): <b>{' • '.join(labels_list)}</b>"
+        t += f"📋 ক্রম (ছোট→বড়): <b>{' • '.join(labels_list)}</b>\n\n"
+        t += ("🤔 <b>আপনি কি আরও এপিসোড শেয়ার করতে চান?</b> চাইলে একসাথে যত খুশি পাঠাতে পারেন —\n"
+              "আর সব ফাইল শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে ক্লিক করুন 👇")
     else:
         labels = " • ".join("Download " + lb for lb in labels_list)
-        t = (f"📥 <b>ফাইল কালেক্ট হচ্ছে…</b>\n"
-             f"🗃️ এখন পর্যন্ত মোট <b>{len(files)}টি ফাইল</b> নিয়ে নেওয়া হয়েছে\n"
-             f"📋 বর্তমান কোয়ালিটি লিস্ট (ছোট→বড়): <b>{labels}</b>")
-    t += "\n\n📤 <b>আরও ফাইল থাকলে শেয়ার করুন</b> — সব ফাইল শেষ হলে নিচের বাটনে চাপুন 👇"
+        t = (f"📥 <b>আমি এ পর্যন্ত মোট {len(files)}টি ফাইল পেয়েছি</b> ✅\n"
+             f"📋 বর্তমান কোয়ালিটি লিস্ট (ছোট→বড়): <b>{labels}</b>\n\n"
+             "🤔 <b>আপনি কি আরও কোয়ালিটি ফাইল শেয়ার করতে চান?</b> চাইলে একসাথে যত খুশি পাঠাতে পারেন —\n"
+             "আর সব ফাইল শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে ক্লিক করুন 👇")
     return t
 
 def _collect_kb():
@@ -1800,26 +1808,50 @@ def _collect_kb():
     builder.adjust(1)
     return builder.as_markup()
 
-async def _collect_render(m_or_chat_id, state, files, ntype):
-    """🆕 একটাই স্ট্যাটাস-মেসেজ: আগে থাকলে (collect_msg_id) এডিট, না থাকলে নতুন পাঠায়।
-    'পরবর্তীতে যান' প্রম্পট পুরো আপলোডে একবারই দেখা যায় — বারবার আসে না।"""
-    chat_id = m_or_chat_id if isinstance(m_or_chat_id, int) else m_or_chat_id.chat.id
-    data = await state.get_data()
-    text = _collect_text(files, ntype)
-    msg_id = data.get("collect_msg_id")
-    if msg_id:
-        try:
-            await bot.edit_message_text(text, chat_id=chat_id, message_id=msg_id, parse_mode="HTML", reply_markup=_collect_kb())
-            return
-        except Exception: pass
+# 🆕 ব্যাচ-ডিবাউন্স: একসাথে (অ্যালবাম/ড্র্যাগ-ড্রপ) আসা ফাইলগুলোর শেষটার পর এই সেকেন্ড
+# কোনো নতুন ফাইল না এলে ঠিক একটাই সামারি-মেসেজ যায় — এবং সেটা যায় ফাইলগুলোর
+# নিচে (নতুন মেসেজ), উপরের পুরনো মেসেজ এডিট হয় না (মালিকের নির্দেশ)।
+_UPLOAD_BATCH_QUIET_SEC = 6
+_batch_timers = {}  # (chat_id, user_id) -> asyncio.Task
+
+def _cancel_batch_timer(key):
+    t = _batch_timers.pop(key, None)
+    if t: t.cancel()
+
+def _schedule_batch_summary(chat_id, user_id, expect_count):
+    _cancel_batch_timer((chat_id, user_id))
+    _batch_timers[(chat_id, user_id)] = asyncio.create_task(
+        _batch_summary_task(chat_id, user_id, expect_count))
+
+async def _batch_summary_task(chat_id, user_id, expect_count):
     try:
-        msg = await bot.send_message(chat_id, text, reply_markup=_collect_kb(), parse_mode="HTML")
-        await state.update_data(collect_msg_id=msg.message_id)
-    except Exception: pass
+        await asyncio.sleep(_UPLOAD_BATCH_QUIET_SEC)
+    except asyncio.CancelledError:
+        return
+    async with _collect_lock((chat_id, user_id)):
+        _batch_timers.pop((chat_id, user_id), None)
+        # বট-রিস্টার্ট-সেফ: FSM-কনটেক্সট স্টোরেজ থেকেই নতুন করে বানানো হয়
+        ctx = FSMContext(storage=dp.storage, key=StorageKey(chat_id=chat_id, user_id=user_id, bot_id=bot.id))
+        st = await ctx.get_state()
+        if st not in ("AdminStates:waiting_for_more_files_auto", "AdminStates:waiting_for_more_file"):
+            return  # সেশন শেষ/বাতিল — আর কিছু করার নেই
+        data = await ctx.get_data()
+        files = data.get("files") or []
+        if not files or len(files) != expect_count:
+            return  # মাঝে আরও ফাইল এসেছে — নতুন টাইমারই সামারি দেবে
+        if any(not f.get("quality") for f in files):
+            return  # ম্যানুয়াল-কোয়ালিটি পেন্ডিং — আগে সেটা শেষ হোক
+        ntype = data.get("ntype") or "movie"
+        files = _sorted_upload_files(files)
+        await ctx.update_data(files=files)
+        # 🆕 সামারি ফাইলগুলোর নিচে নতুন মেসেজ হিসেবে যায় — 'পরবর্তী' বাটন এই এক মেসেজেই
+        await bot.send_message(chat_id, _collect_text(files, ntype), reply_markup=_collect_kb(), parse_mode="HTML")
 
 async def _collect_more_file(m: types.Message, state: FSMContext):
-    """🆕 মুভি-মোড: কোয়ালিটি অটো-ডিটেক্ট → কালেক্ট; সিরিজ-মোড: EP-নম্বর অটো-ডিটেক্ট → কালেক্ট।
-    ডুপ্লিকেট হলে ফাইল নেয় না। ডিটেক্ট না হলে ম্যানুয়াল-কোয়ালিটি ধাপে যায়। অ্যালবাম-সেফ (Lock)।"""
+    """🆕 মুভি-মোড: কোয়ালিটি অটো-ডিটেক্ট → চুপচাপ কালেক্ট; সিরিজ-মোড: EP-নম্বর অটো-ডিটেক্ট → চুপচাপ কালেক্ট।
+    প্রতিটা ফাইলের পরে আর কোনো মেসেজ আসে না — ব্যাচ (একসাথে আসা ফাইলগুলো) শেষ হলে ৬ সেকেন্ড পরে
+    একটাই সামারি যায় ফাইলগুলোর নিচে ("আমি এ পর্যন্ত Nটি ফাইল পেয়েছি — আরো শেয়ার করুন নাহলে পরবর্তীতে যান")।
+    ডুপ্লিকেট হলে সাথে সাথে ওয়ার্নিং। ডিটেক্ট না হলে ম্যানুয়াল-কোয়ালিটি ধাপে যায়। অ্যালবাম-সেফ (Lock)।"""
     key = _collect_key(m)
     async with _collect_lock(key):
         data = await state.get_data()
@@ -1836,6 +1868,8 @@ async def _collect_more_file(m: types.Message, state: FSMContext):
             label = _detect_quality_from(m)
         if not label:
             # ডিটেক্ট হয়নি → ম্যানুয়াল: ফাইল রেখে কোয়ালিটি/এপিসোড টেক্সট চাওয়া হয়
+            # (পেন্ডিং ব্যাচ-টাইমার বাতিল — কোয়ালিটি লেখা হলে আবার শিডিউল হবে)
+            _cancel_batch_timer(key)
             files.append({"file_id": fid, "file_type": ftype, "quality": None})
             await state.update_data(files=files, file_id=fid, file_type=ftype)
             await state.set_state(AdminStates.waiting_for_more_quality)
@@ -1846,15 +1880,15 @@ async def _collect_more_file(m: types.Message, state: FSMContext):
                 parse_mode="HTML")
             return
         if _is_dup_file(files, ntype, label):
-            # 🆕 ডুপ্লিকেট: ফাইলটা নেওয়া হবে না — মালিককে জানানো হবে
+            # 🆕 ডুপ্লিকেট: ফাইলটা নেওয়া হবে না — সাথে সাথে জানানো হয় (কাউন্ট অপরিবর্তিত)
             await m.answer(_dup_warning_text(ntype, label), parse_mode="HTML")
             return
         files.append({"file_id": fid, "file_type": ftype, "quality": label})
         files = _sorted_upload_files(files)
         await state.update_data(files=files, file_id=fid, file_type=ftype)
         await state.set_state(AdminStates.waiting_for_more_files_auto)
-        # একই স্ট্যাটাস-মেসেজ এডিট হয় — নতুন কোনো 'পরবর্তী' প্রম্পট আসে না
-        await _collect_render(m, state, files, ntype)
+        # 🆕 কোনো মেসেজ পাঠানো হয় না — ব্যাচ শেষ হলে (৬ সেকেন্ড শান্তি) ফাইলের নিচে একটাই সামারি যাবে
+        _schedule_batch_summary(m.chat.id, m.from_user.id, len(files))
 
 def _ntype_kb():
     """🎬 ফাইল পাওয়ার পরের ধাপ: এটা মুভি নাকি ওয়েব সিরিজ? (মালিকের নতুন সিস্টেম)
@@ -1970,8 +2004,7 @@ async def receive_movie_title(m: types.Message, state: FSMContext):
     data = await state.get_data()
     if data.get("ntype") == "movie":
         # 🆕 মুভি-মোড: নাম দিলেই এন্ট্রি তৈরি — আর ম্যানুয়াল কোয়ালিটি লিখতে হয় না (অটো-ডিটেক্ট হয়ে গেছে)।
-        # 🆕 একটাই স্ট্যাটাস-মেসেজ: পরে যত ফাইল শেয়ার করা হোক সব ওই এক মেসেজে কাউন্ট হয়ে
-        #    আপডেট হবে; 'পরবর্তীতে যান' বাটন পুরো আপলোডে একবারই দেখা যাবে (মালিকের নির্দেশ)।
+        # 🆕 এটাই প্রথম প্রম্পট (বাটনসহ); পরে প্রতি ব্যাচ শেষ হলে ফাইলগুলোর নিচে নতুন সামারি-মেসেজ আসে।
         await state.update_data(title=m.text.strip())
         await state.set_state(AdminStates.waiting_for_more_files_auto)
         files = data.get("files") or []
@@ -1986,13 +2019,12 @@ async def receive_movie_title(m: types.Message, state: FSMContext):
         files = _sorted_upload_files(files)
         await state.update_data(files=files)
         quals = " • ".join("Download " + str(f.get("quality") or "?") for f in files)
-        msg = await m.answer(
+        await m.answer(
             f"✅ <b>{m.text.strip()}</b> সেভ হয়েছে!\n"
             f"🗃️ লিঙ্ক হয়েছে ({len(files)}টি): <b>{quals}</b>\n\n"
-            "📥 <b>আরও কোয়ালিটি ফাইল থাকলে একসাথে শেয়ার করুন</b> — ফাইলের নামে/ক্যাপশনে কোয়ালিটি (যেমন 720p, 1080p) থাকলে অটোমেটিক লিঙ্ক হবে, আর আমি সবগুলো একসাথে কাউন্ট করে এই মেসেজেই আপডেট করে দেখাব।\n"
-            "✅ সব ফাইল দেওয়া শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে চাপুন (প্রম্পট একবারই থাকবে)।",
+            "📥 <b>আরও কোয়ালিটি ফাইল থাকলে একসাথে শেয়ার করুন</b> — ফাইলের নামে/ক্যাপশনে কোয়ালিটি (যেমন 720p, 1080p) থাকলে অটোমেটিক লিঙ্ক হবে, আর প্রতি ব্যাচ শেষ হলে আমি ফাইলগুলোর নিচে মোট কাউন্ট দিয়ে জানিয়ে দেব।\n"
+            "✅ সব ফাইল দেওয়া শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে চাপুন।",
             reply_markup=_collect_kb(), parse_mode="HTML")
-        await state.update_data(collect_msg_id=msg.message_id)
         return
     if data.get("ntype") == "series" and (data.get("files") or [{}])[0].get("quality"):
         # 🆕 ওয়েব-সিরিজ-মোড (অটো-ডিটেক্ট): মুভির মতোই সিস্টেম — প্রথম ফাইল (EP01) আগেই নেওয়া হয়েছে;
@@ -2004,15 +2036,14 @@ async def receive_movie_title(m: types.Message, state: FSMContext):
         rng = _ep_range_label(files)
         rng_line = f"\n📈 এপিসোড-রেঞ্জ: <b>{rng}</b>" if rng else ""
         first_q = str(files[0].get("quality") or "?")
-        msg = await m.answer(
+        await m.answer(
             f"✅ <b>{m.text.strip()}</b> সেভ হয়েছে!\n"
             f"✅ লিঙ্ক হয়েছে: <b>{first_q}</b> — এখন মোট <b>{len(files)}টি</b> ফাইল{rng_line}\n\n"
-            "📺 <b>আপনি আরো ইপি শেয়ার করলে শেয়ার করতে পারেন</b> — একসাথে ৯-১০টা বা যত খুশি এপিসোড ফাইল সিলেক্ট করে ছেড়ে দিন, আমি সব নিয়ে নেব।\n"
+            "📺 <b>আপনি আরো ইপি শেয়ার করলে শেয়ার করতে পারেন</b> — একসাথে ৯-১০টা বা যত খুশি এপিসোড ফাইল সিলেক্ট করে ছেড়ে দিন, আমি সব নিয়ে নেব এবং প্রতি ব্যাচ শেষ হলে ফাইলগুলোর নিচে মোট কাউন্ট দিয়ে জানিয়ে দেব।\n"
             "🔢 প্রতিটা ফাইলের <b>EP-নম্বর অটো-ডিটেক্ট</b> হবে এবং উল্টা-পাল্টা দিলেও আমি নিজে থেকেই <b>EP 1 → EP 10</b> ক্রমে সাজিয়ে রাখব।\n"
             "🔁 একই এপিসোড আবার শেয়ার করলে <b>ডুপ্লিকেট</b> জানিয়ে দেব।\n"
-            "✅ সব এপিসোড শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে চাপুন (প্রম্পট একবারই থাকবে)।",
+            "✅ সব এপিসোড শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে চাপুন।",
             reply_markup=_collect_kb(), parse_mode="HTML")
-        await state.update_data(collect_msg_id=msg.message_id)
         return
     # 📺 ওয়েব-সিরিজ-মোড / ফলব্যাক: আগের সিস্টেম — ম্যানুয়াল কোয়ালিটি/এপিসোড-ধাপ
     await state.update_data(title=m.text.strip())
@@ -2075,6 +2106,8 @@ async def quality_done_next_cb(c: types.CallbackQuery, state: FSMContext):
     # 🆕 ছোট→বড় ক্রমে সাজিয়ে সামারি দেখানো (state-এও সাজানো লিস্ট জমা থাকবে)
     files = _sorted_upload_files(files)
     await state.update_data(files=files)
+    # 🆕 পেন্ডিং ব্যাচ-টাইমার বাতিল (পুরনো মেসেজের বাটন চাপলেও পরে স্ট্রে সামারি না যায়)
+    if c.message: _cancel_batch_timer((c.message.chat.id, c.from_user.id))
     quals = [f.get("quality") or "?" for f in files]
     summary = ", ".join(str(q) for q in quals)
     if data.get("ntype") == "series":
@@ -2156,9 +2189,8 @@ async def more_files_done_cb(c: types.CallbackQuery, state: FSMContext):
     files = data.get("files") or []
     if files and not files[-1].get("quality"):
         return await c.answer("⚠️ আগে শেষ ফাইলটির কোয়ালিটি সেট করুন!", show_alert=True)
-    # 🆕 কালেক্ট-মেসেজ আইডি মুছে দেওয়া হয় — পরে কোনো ফাইল এলে নতুন কালেক্ট-মেসেজ যাবে,
-    #    এই অ্যাকশন-মেনু আর কালেক্ট-টেক্সটে বদলে যাবে না
-    await state.update_data(collect_msg_id=None)
+    # 🆕 পেন্ডিং ব্যাচ-টাইমার বাতিল — পরে আর কোনো অপ্রয়োজনীয় সামারি-মেসেজ যাবে না
+    if c.message: _cancel_batch_timer((c.message.chat.id, c.from_user.id))
     await _show_destination_menu(c, state)
 
 # (পুরনো এক-ফাইল ডেটার সাথেও সামঞ্জস্য — files না থাকলে আগের quality ফিল্ডই দেখায়)
@@ -5250,7 +5282,13 @@ async def web_ui(request: Request):
                 let quals = filesArr.map(function(f) { return (f.quality && f.quality !== 'Main') ? f.quality : 'HD'; });
                 quals = quals.filter(function(v, i) { return quals.indexOf(v) === i; });
                 if (!quals.length) quals = [(m.quality && m.quality !== 'Main') ? m.quality : 'HD'];
-                document.getElementById('detailMeta').innerHTML = `<span>${m.year || 'N/A'}</span> • <span><i class="fa-solid fa-clapperboard"></i> ${quals.join(' • ')}</span> • <span><i class="fa-solid fa-eye"></i> <b id="detailViewsNum">${m.views || 0}</b> বার দেখা হয়েছে</span>`;
+                /* 🆕 সিরিজের ডিটেইল-মেটায় সব এপিসোডের লম্বা লিস্টের বদলে রেঞ্জ: "EP 135-140"
+                   (মালিকের নির্দেশ — পোস্টারে কোয়ালিটি যেমন থাকে, সিরিজে EP-রেঞ্জ থাকবে);
+                   মুভিতে আগের মতোই কোয়ালিটি-লিস্ট। EP-রেঞ্জের সাথে 480p-জাতীয় টোকেনও থাকলে সেটাও দেখায় */
+                let epMeta = epRangeLabel(quals);
+                let qualsShow = epMeta ? quals.filter(function(q) { return !/^(?:EP|AP|Episode)\\s*[._\\-#]?\\s*\\d/i.test(String(q)); }) : quals;
+                let qualsText = epMeta ? [epMeta].concat(qualsShow).join(' • ') : quals.join(' • ');
+                document.getElementById('detailMeta').innerHTML = `<span>${m.year || 'N/A'}</span> • <span><i class="fa-solid fa-clapperboard"></i> ${qualsText}</span> • <span><i class="fa-solid fa-eye"></i> <b id="detailViewsNum">${m.views || 0}</b> বার দেখা হয়েছে</span>`;
                 document.getElementById('detailCats').innerHTML = (m.categories || []).map(function(c) { return `<span class="movie-cat-tag">${c}</span>`; }).join(' ');
 
                 let isAdult = (m.categories && m.categories.indexOf("Adult Content") !== -1) || (m.title && m.title.toUpperCase().indexOf('18+') !== -1);
@@ -5837,17 +5875,42 @@ async def web_ui(request: Request):
             }
 
             // 📺 কোয়ালিটি পিল — ফাইল-কোয়ালিটি থেকে "480p • 720p • 1080p" ধরনের স্ট্রিং
+            /* 🆕 সিরিজের EP-রেঞ্জ লেবেল: [EP 135, EP 136, …] → "EP 135-140" (একটা হলে "EP 135");
+               EP-টোকেন না থাকলে null — মুভির কোয়ালিটি-পিল আগের মতোই (মালিকের নির্দেশ) */
+            function epRangeLabel(quals) {
+                try {
+                    let eps = [];
+                    (quals || []).forEach(function(q) {
+                        if (!q) return;
+                        let mm = String(q).match(/^(?:EP|AP|Episode)\\s*[._\\-#]?\\s*0*(\\d{1,4})(?:\\s*[-–]\\s*0*(\\d{1,4}))?$/i);
+                        if (mm) { eps.push(parseInt(mm[1], 10)); if (mm[2]) eps.push(parseInt(mm[2], 10)); }
+                    });
+                    if (!eps.length) return null;
+                    eps.sort(function(a, b) { return a - b; });
+                    return (eps[0] === eps[eps.length - 1]) ? ('EP ' + eps[0]) : ('EP ' + eps[0] + '-' + eps[eps.length - 1]);
+                } catch(e) { return null; }
+            }
+
             function qualityPillsFrom(quals, fallback) {
                 try {
+                    let all = (quals || []).concat([fallback || '']);
+                    /* 🆕 সিরিজের এপিসোড-ফাইল থাকলে কার্ডে "EP 135-140"-স্টাইল রেঞ্জ-পিল দেখায় —
+                       মুভি পোস্টারে যেমন 480p • 720p • 1080p দেখায়, সিরিজে সেটা না থাকায়
+                       মালিকের নির্দেশে EP-রেঞ্জ যোগ করা হয়েছে (DB-তে আপলোড করা সব EP থেকে হিসাব) */
+                    let epLbl = epRangeLabel(all);
                     let set = [];
-                    (quals || []).concat([fallback || '']).forEach(function(q) {
+                    all.forEach(function(q) {
                         if (!q) return;
                         let mm = String(q).match(/^(\\d{3,4})p$/i);
                         if (mm) { let v = mm[1] + 'p'; if (set.indexOf(v) === -1) set.push(v); }
                     });
-                    if (!set.length) return '';
-                    set.sort(function(a, b) { return parseInt(a) - parseInt(b); });
-                    return set.slice(-3).join(' • ');
+                    let parts = [];
+                    if (epLbl) parts.push(epLbl);
+                    if (set.length) {
+                        set.sort(function(a, b) { return parseInt(a) - parseInt(b); });
+                        parts.push(set.slice(-3).join(' • '));
+                    }
+                    return parts.join(' • ');
                 } catch(e) { return ''; }
             }
 
