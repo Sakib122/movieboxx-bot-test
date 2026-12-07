@@ -2609,7 +2609,36 @@ async def get_trending_movies():
             # সর্বকালের টপ (views → clicks) দেখাই; নাহলে পুরনো ডাটাবেজে ট্রেন্ডিং কখনোই আসত না
             movies = await db.movies.find({"$nor": ADULT_MATCH_OR}).sort([("views", -1), ("clicks", -1)]).limit(10).to_list(10)
 
+        # 🛠 ডিডুপ (মালিকের রিকোয়েস্ট): একই মুভি আলাদা আলাদা কোয়ালিটি-এন্ট্রি হিসেবে আপলোড হলে
+        # (যেমন 480p এক এন্ট্রি, 1080p আরেক এন্ট্রি) ট্রেন্ডিং-এ সেম মুভি ২-৩ বার দেখাত —
+        # এখন টাইটেল-গ্রুপ করে একবারই দেখাই (আজকের-আপলোড স্টাইল): ভিউ-টপ এন্ট্রির নাম/পোস্টার থাকে,
+        # সব এন্ট্রির ভিউ/ক্লিক যোগ হয় আর কোয়ালিটি-ফাইলগুলো এক কার্ডে মার্জ হয়ে যায়
+        groups, ordered = {}, []
         for m in movies:
+            key = str(m.get("title") or "").strip().upper()
+            g = groups.get(key)
+            if g is None:
+                g = dict(m)
+                g["files"] = list(m.get("files") or [])
+                g["_views"] = m.get("views") or 0
+                g["_clicks"] = m.get("clicks") or 0
+                if key: groups[key] = g
+                ordered.append(g)
+            else:
+                g["_views"] += m.get("views") or 0
+                g["_clicks"] += m.get("clicks") or 0
+                have = {str(f.get("quality") or "") for f in g["files"]}
+                for f in (m.get("files") or []):
+                    if str(f.get("quality") or "") not in have:
+                        g["files"].append(f); have.add(str(f.get("quality") or ""))
+                ca, cb = g.get("created_at"), m.get("created_at")
+                if cb and (not ca or cb > ca): g["created_at"] = cb
+        movies = ordered
+        for m in movies:
+            m["views"] = m.pop("_views", m.get("views") or 0)
+            m["clicks"] = m.pop("_clicks", m.get("clicks") or 0)
+            try: m["files"] = sort_series_files(m["files"])
+            except Exception: pass
             m["_id"] = str(m["_id"])
         return movies
     except Exception as e:
@@ -3433,11 +3462,11 @@ async def web_ui(request: Request):
 
             /* 🏷️ কার্ড ব্যাজ-সেট: ভাষা ব্যাজ + কোয়ালিটি পিল + টাইম (কার্ড পরিষ্কার — ভিউ/ফাইল/সাল/ক্রাউন ব্যাজ সরানো) */
             .lang-badge { position: absolute; top: 8px; left: 8px; background: rgba(4, 9, 18, 0.85); border: 1px solid rgba(56, 189, 248, 0.5); color: #7DD3FC; font-size: 9px; font-weight: 800; padding: 3px 7px; border-radius: 6px; z-index: 7; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); letter-spacing: 0.3px; max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-            /* 🏷️ পোস্টারের উপরে ক্যাটাগরি-ব্যাজ (NEW ব্যাজ সহ) — এক সারিতে পাশাপাশি; ফ্রেন্ড-স্টাইল ফিল্ড
-               ভায়োলেট→মেজেন্টা গ্রেডিয়েন্ট পিল + সাদা লেখা (সফট, চোখে আরাম, স্পষ্ট পাঠযোগ্য — মালিকের নির্দেশ) */
+            /* 🏷️ ক্যাটাগরি-ট্যাগ — মালিকের স্পেক: স্বচ্ছ ডার্ক ব্যাকগ্রাউন্ড + ল্যাভেন্ডার বর্ডার + অফ-হোয়াইট লেখা
+               (পরিষ্কার ও প্রিমিয়াম লুক); 🔞 18+ ট্যাগ আগের মতোই লাল — সতর্কতা-পরিচয় থাকবে */
             .poster-cats { position: absolute; top: 6px; left: 6px; max-width: 80%; display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 3px; z-index: 6; }
-            .poster-cat { background: linear-gradient(135deg, rgba(139, 92, 246, 0.92), rgba(217, 70, 239, 0.86)); border: 1px solid rgba(240, 171, 252, 0.55); color: #FFFFFF; font-size: 8px; font-weight: 800; letter-spacing: 0.2px; padding: 2.5px 7px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; backdrop-filter: blur(4px); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45); }
-            .poster-cat.adult { background: linear-gradient(135deg, rgba(239, 68, 68, 0.92), rgba(185, 28, 28, 0.88)); border-color: rgba(252, 165, 165, 0.6); }  /* 🔞 18+ = লাল পিল */
+            .poster-cat { background: rgba(10, 14, 30, 0.68); border: 1px solid rgba(196, 181, 253, 0.62); color: #F1EFFB; font-size: 8px; font-weight: 800; letter-spacing: 0.2px; padding: 2.5px 7px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; backdrop-filter: blur(4px); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4); }
+            .poster-cat.adult { background: rgba(60, 8, 8, 0.75); border-color: rgba(239, 68, 68, 0.7); color: #FCA5A5; }  /* 🔞 18+ = লাল ট্যাগ */
             .poster-cats .mini-new { position: static !important; }
             .quality-pills { position: absolute; bottom: 8px; right: 8px; background: linear-gradient(90deg, rgba(7, 15, 30, 0.92), rgba(30, 58, 138, 0.9)); border: 1px solid rgba(56, 189, 248, 0.45); color: #BFDBFE; font-size: 9px; font-weight: 800; padding: 3px 7px; border-radius: 6px; z-index: 7; display: flex; align-items: center; gap: 4px; max-width: 75%; white-space: nowrap; }
             .movie-card .fav-btn { left: auto; right: 8px; top: 8px; }
@@ -3607,7 +3636,8 @@ async def web_ui(request: Request):
             .mini-card img { border-radius: 12px; }
             .mini-title { padding: 7px 3px 1px !important; font-size: 12px !important; color: #F8FAFC; }
             .mini-meta { padding: 1px 3px 2px !important; font-size: 10px; color: #E9C463 !important; }
-            .mini-new { background: linear-gradient(135deg, #3B82F6, #8B5CF6) !important; color: #fff !important; box-shadow: 0 3px 10px rgba(99, 102, 241, 0.45) !important; }
+            /* 🆕 NEW ব্যাজ — সায়ান বর্ডার + গ্লো (মালিকের স্পেক: পরিষ্কার ও প্রিমিয়াম লুক) */
+            .mini-new { background: rgba(3, 12, 24, 0.88) !important; border: 1.5px solid #22D3EE !important; color: #67E8F9 !important; box-shadow: 0 0 10px rgba(34, 211, 238, 0.55), inset 0 0 4px rgba(34, 211, 238, 0.18) !important; text-shadow: 0 0 6px rgba(34, 211, 238, 0.55); }
             .mini-rank { background: rgba(3, 10, 22, 0.9) !important; border: 1px solid rgba(251, 191, 36, 0.5) !important; color: #FBBF24 !important; }
 
             /* 6) সেকশন হেডার / নেভ / পেজিনেশন — ভায়োলেট অ্যাকসেন্ট */
@@ -5569,6 +5599,7 @@ async def web_ui(request: Request):
                             '</div>';
                     }).join('');
                     wrap.style.display = 'block';
+                    startAutoSlider('todaySlider');  // 🎞 আজকের আপলোডেও অটো-স্লাইডার (ট্রেন্ডিং-এর মতো; হাতে টানাও চলবে)
                 } catch(e) {}
             }
             function showTodayAll() {
