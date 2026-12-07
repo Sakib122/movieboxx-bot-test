@@ -923,13 +923,13 @@ GROUP_SEARCH_DEBUG = os.getenv("GROUP_SEARCH_DEBUG", "0") == "1"
 
 # এই সাধারণ চ্যাট-শব্দগুলো সার্চ-ম্যাচে ধরা হয় না ('রঘু ডাকাত টা দেও' → 'রঘু ডাকাত' খোঁজে)
 GROUP_SEARCH_FILLERS = {
-    "মুভি", "মুভি", "movie", "movies", "film", "নাম", "name", "দেখাও", "দেখো",
+    "মুভি", "মুবি", "movie", "movies", "film", "নাম", "name", "দেখাও", "দেখো",
     "দেও", "দাও", "চাই", "chai", "লিংক", "link", "please", "pls", "plx",
     "ভাই", "bro", "কই", "এর", "টা", "টি", "দিবে", "দিবো", "দিও", "send", "do",
     "নতুন", "আছে", "হবে", "দেখি", "চলো", "কি", "কী", "নাকি", "লাগবে", "খুঁজছি",
     "খুজতেছি", "চাচ্ছি", "need", "want", "give", "old", "new", "একটা", "টার",
     # 🗣️ ভাষা/কোয়ালিটি-শব্দও চ্যাট-শব্দ — "2026 হিন্দি ডাব" জাতীয় সার্চও বটের মতোই রেসপন্স পাক
-    "হিন্দি", "হিন্দি", "বাংলা", "তামিল", "তেলুগু", "ইংলিশ", "ইংরেজি", "ইংরাজি",
+    "হিন্দি", "হিন্দী", "বাংলা", "তামিল", "তেলুগু", "ইংলিশ", "ইংরেজি", "ইংরাজি",
     "ডাব", "ডাবড", "ডাবিং", "hindi", "bangla", "bengali", "tamil", "telugu",
     "english", "dub", "dubbed", "dubbing", "hd", "full", "সিনেমা", "cinema", "ওয়েবসিরিজ",
 }
@@ -3445,48 +3445,113 @@ async def web_ui(request: Request):
             .req-send:active { transform: scale(0.97); }
 
             /* ═════════════════════════════════════════════════════════════
-               THEME v5 REFINEMENT — premium navy-cyan ekbastro:
-               1) poster-card text readability (title/lang/quality badge clear)
-               2) cat-chips: single-row horizontal scroll (friend-style)
-               3) sob purono red/gold accent ek jaaygay navy-cyan
+               🎨 THEME v6 — PREMIUM FLAT "MIDNIGHT VIOLET" (মালিকের নতুন নির্দেশ):
+               1) ফ্রেন্ড-স্টাইলের মতো ফ্ল্যাট ডিজাইন — কোনো বক্স-লেআউটের ভিতরে কিছু রাখা হয় না
+                  (স্পটলাইট / ২৪ ঘণ্টা / আজকের আপলোড / হোম-ফিড সব ফ্ল্যাট)
+               2) ভায়োলেট-ইন্ডিগো প্রাইমারি অ্যাকসেন্ট + নরম ডার্ক নেভি — চোখে আরাম, দেখতে প্রিমিয়াম
+               3) ক্যাটাগরি চিপে প্রতিটার আলাদা জোজলবি রং — মানুষের চোখে সরাসরি পড়ে
+               4) হোম-ফিড কার্ড আরও ছোট-গোছানো: পোস্টার + নিচে প্লেইন টাইটেল (বক্স নেই)
                ═════════════════════════════════════════════════════════════ */
 
-            /* 1) Home feed card — lekhata shobsom naazar porbe */
-            .movie-title { font-size: 14.5px !important; font-weight: 800 !important; letter-spacing: 0.2px; color: #F8FAFC !important; }
-            .movie-info { background: rgba(7, 13, 26, 0.92) !important; border-top: 1px solid rgba(34, 211, 238, 0.12); }
-            body.oled-mode .movie-info { background: rgba(3, 5, 9, 0.92) !important; }
-            .lang-badge { background: rgba(3, 10, 22, 0.94) !important; color: #FFFFFF !important; border: 1px solid rgba(34, 211, 238, 0.55) !important; font-size: 10px !important; padding: 4px 8px !important; backdrop-filter: blur(6px); }
-            .quality-pills { background: rgba(3, 10, 22, 0.94) !important; color: #FFFFFF !important; border: 1px solid rgba(56, 189, 248, 0.5) !important; font-size: 10px !important; padding: 4px 8px !important; backdrop-filter: blur(6px); }
-            .mini-title { color: #F8FAFC; }
-            .spot-meta { color: #A9B7D6 !important; }
+            /* 1) হেডার লোগো + রিকোয়েস্ট বাটন + ওয়েলকাম স্ক্রিন */
+            .logo { background: linear-gradient(45deg, #A78BFA, #818CF8, #67E8F9) !important; -webkit-background-clip: text !important; }
+            .hdr-request-btn { background: linear-gradient(135deg, #8B5CF6, #D946EF) !important; box-shadow: 0 4px 14px rgba(139, 92, 246, 0.45) !important; }
+            .ws-brand { background: linear-gradient(45deg, #A78BFA, #818CF8, #22D3EE) !important; -webkit-background-clip: text !important; }
+            .sending-open-btn { background: linear-gradient(45deg, #8B5CF6, #D946EF) !important; }
 
-            /* 2) Category chips — ek laine horizontal scroll (friend-er moto), ghure dekha sohoje */
+            /* 2) ক্যাটাগরি চিপস — এক লাইনে হরাইজন্টাল স্ক্রল + প্রতিটার নিজস্ব রং (--c1/--c2 inline দেওয়া) */
             .cat-row { flex-wrap: nowrap !important; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding: 13px 15px 9px 15px; scroll-snap-type: x proximity; }
             .cat-row::-webkit-scrollbar { display: none; }
-            .cat-chip { flex-shrink: 0; scroll-snap-align: start; padding: 8px 15px; font-weight: 700; }
+            .cat-chip { flex-shrink: 0; scroll-snap-align: start; padding: 8px 15px; font-weight: 700; background: rgba(148, 163, 184, 0.07) !important; border: 1px solid var(--c1, #24355C) !important; color: var(--c1, #A9B7D6) !important; }
+            .cat-chip.active { background: linear-gradient(135deg, var(--c1, #22D3EE), var(--c2, #6366F1)) !important; border-color: transparent !important; color: #fff !important; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45) !important; }
 
-            /* 3) Section icon + wrapper — shudhu navy-cyan family */
-            .section-header i { color: #22D3EE !important; }
-            .trending-section-wrapper { background: rgba(12, 20, 38, 0.55) !important; border-color: #1D2C4A !important; }
-            body.oled-mode .trending-section-wrapper { background: #030509 !important; border-color: #101620 !important; }
+            /* 3) হোম-ফিড কার্ড — ফ্রেন্ড-স্টাইল ফ্ল্যাট: গ্রেডিয়েন্ট বর্ডার-বক্স + ইনফো-বক্স সরানো;
+               টাইটেল পোস্টারের নিচে প্লেইন বোল্ড — সাথে সাথেই চোখে পড়ে */
+            .movie-card { background: transparent !important; border-radius: 14px; }
+            body.oled-mode .movie-card { background: transparent !important; }
+            .movie-card::before { display: none !important; }
+            .movie-card img { border-radius: 12px; }
+            .movie-info { background: transparent !important; border-top: none !important; padding: 9px 4px 2px !important; }
+            body.oled-mode .movie-info { background: transparent !important; }
+            .movie-list { gap: 12px !important; }
+            .movie-title { font-size: 14px !important; font-weight: 800 !important; letter-spacing: 0.2px; color: #F8FAFC !important; }
+            .time-ago { color: #8B9BC4 !important; }
+            .movie-cat-tag { background: rgba(148, 163, 184, 0.16) !important; color: #CBD5E1 !important; }
+            .lang-badge { background: rgba(3, 10, 22, 0.94) !important; color: #FFFFFF !important; border: 1px solid rgba(34, 211, 238, 0.55) !important; font-size: 10px !important; padding: 4px 8px !important; backdrop-filter: blur(6px); }
+            .quality-pills { background: rgba(3, 10, 22, 0.94) !important; color: #FFFFFF !important; border: 1px solid rgba(56, 189, 248, 0.5) !important; font-size: 10px !important; padding: 4px 8px !important; backdrop-filter: blur(6px); }
 
-            /* 4) Pinned badge + NEW/rank badge recolor */
-            .spot-badge { background: linear-gradient(90deg, #22D3EE, #3B82F6) !important; box-shadow: 0 4px 14px rgba(34, 211, 238, 0.45) !important; }
-            .mini-new { background: linear-gradient(135deg, #22D3EE, #3B82F6) !important; color: #04202B !important; }
-            .mini-rank { background: rgba(3, 10, 22, 0.9) !important; border: 1px solid rgba(34, 211, 238, 0.5); color: #67E8F9 !important; }
+            /* 4) স্পটলাইট (পিন করা মুভি) — বক্স-লেআউট সরানো; ফ্রেন্ড-স্টাইল: পোস্টারের নিচে
+               টাইটেল + ছোট কমপ্যাক্ট "Watch" পিল + মেটা; অটো-স্লাইড + ‹› + ডট অক্ষত */
+            .spotlight-wrap { margin: 4px 12px 14px; background: transparent !important; border: none !important; padding: 0 !important; }
+            body.oled-mode .spotlight-wrap { background: transparent !important; }
+            .spot-card { position: relative; flex: 0 0 100%; min-width: 100%; height: auto !important; background: transparent !important; box-shadow: none !important; overflow: visible !important; border-radius: 0; scroll-snap-align: start; cursor: pointer; }
+            .spot-imgwrap { position: relative; border-radius: 14px; overflow: hidden; aspect-ratio: 16/9; background: #0A1220; }
+            body.oled-mode .spot-imgwrap { background: #030509; }
+            .spot-imgwrap img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+            .spot-below { padding: 9px 4px 0; }
+            .spot-titlerow { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+            .spot-title { font-size: 14.5px !important; font-weight: 800 !important; color: #F8FAFC !important; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: none !important; display: block !important; }
+            .spot-watch { margin-top: 0 !important; background: linear-gradient(135deg, #8B5CF6, #D946EF) !important; color: #fff; padding: 8px 16px !important; border-radius: 999px; font-weight: 800; font-size: 12.5px !important; box-shadow: 0 5px 14px rgba(139, 92, 246, 0.42) !important; display: inline-flex; gap: 6px; align-items: center; flex-shrink: 0; font-family: 'Inter', sans-serif; }
+            .spot-card:active .spot-watch { transform: scale(0.95); }
+            .spot-meta { font-size: 11px; color: #93A5C8 !important; margin-top: 4px; font-weight: 700; }
+            .spot-arrow { top: 36%; }
+            .spot-badge { background: linear-gradient(90deg, #F59E0B, #F97316) !important; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.45) !important; }
+            .spot-dot.on { background: #A78BFA !important; box-shadow: 0 0 8px rgba(167, 139, 250, 0.65) !important; }
 
-            /* 5) History card recolor */
+            /* 5) ২৪ ঘণ্টা টপ ট্রেন্ডিং + আজকের আপলোড — বক্স-লেআউট সরানো (ফ্রেন্ড-স্টাইল সেকশন);
+               ট্রেন্ডিং হেডার গোল্ড-অ্যাম্বার (চোখে পড়ে), মিনি-কার্ড ফ্ল্যাট */
+            .trending-section-wrapper { background: transparent !important; border: none !important; padding: 0 !important; margin: 2px 12px 16px; }
+            body.oled-mode .trending-section-wrapper { background: transparent !important; border-color: transparent !important; }
+            .trending-section-wrapper .section-header { color: #FBD38D !important; }
+            .trending-section-wrapper .section-header i { color: #F59E0B !important; }
+            #todaySectionWrap .section-header { color: #fff !important; }
+            #todaySectionWrap .section-header i { color: #22D3EE !important; }
+            .trending-section-wrapper .see-all-btn { background: transparent !important; border: none !important; padding: 2px 4px !important; color: #FBBF24 !important; }
+            #todaySectionWrap .see-all-btn { color: #67E8F9 !important; }
+            .mini-card { background: transparent !important; border: none !important; box-shadow: none !important; overflow: visible !important; }
+            body.oled-mode .mini-card { background: transparent !important; }
+            .mini-card img { border-radius: 12px; }
+            .mini-title { padding: 7px 3px 1px !important; font-size: 12px !important; color: #F8FAFC; }
+            .mini-meta { padding: 1px 3px 2px !important; font-size: 10px; color: #E9C463 !important; }
+            .mini-new { background: linear-gradient(135deg, #F59E0B, #F97316) !important; color: #fff !important; }
+            .mini-rank { background: rgba(3, 10, 22, 0.9) !important; border: 1px solid rgba(251, 191, 36, 0.5) !important; color: #FBBF24 !important; }
+
+            /* 6) সেকশন হেডার / নেভ / পেজিনেশন — ভায়োলেট অ্যাকসেন্ট */
+            .section-header i { color: #A78BFA !important; }
+            .nav-item.active { color: #A78BFA !important; }
+            .page-btn.active { background: linear-gradient(135deg, #8B5CF6, #6366F1) !important; border-color: transparent !important; box-shadow: 0 0 10px rgba(139, 92, 246, 0.4) !important; }
+            .see-all-btn { background: rgba(139, 92, 246, 0.12) !important; border: 1px solid rgba(167, 139, 250, 0.4) !important; color: #C4B5FD !important; }
+            .fav-btn.active { color: #A78BFA !important; }
+
+            /* 7) হিস্ট্রি কার্ড রিকালার */
             .hist-card { background: #0A1220 !important; border-color: #1D2C4A !important; }
             body.oled-mode .hist-card { background: #030509 !important; border-color: #101620 !important; }
-            .hist-badge { background: linear-gradient(90deg, #22D3EE, #3B82F6) !important; }
-            .hist-watch { color: #67E8F9 !important; }
+            .hist-badge { background: linear-gradient(90deg, #8B5CF6, #D946EF) !important; }
+            .hist-watch { color: #C4B5FD !important; }
 
-            /* 6) Request modal recolor */
-            .req-input:focus { border-color: #22D3EE !important; box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.15) !important; }
-            .req-send { background: linear-gradient(90deg, #3B82F6, #8B5CF6) !important; }
+            /* 8) রিকোয়েস্ট সিস্টেম — ভায়োলেট + পাবলিক রিকোয়েস্ট লিস্ট (ফ্রেন্ড-স্টাইল, নিজস্ব লুক) */
+            .req-input { background: #0A1220 !important; border: 1.5px solid #1D2C4A !important; }
+            body.oled-mode .req-input { background: #030509 !important; }
+            .req-input:focus { border-color: #A78BFA !important; box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.15) !important; }
+            .req-send { background: linear-gradient(90deg, #8B5CF6, #D946EF) !important; }
+            .rq-item { background: #0C1526; border: 1px solid #1D2C4A; border-radius: 12px; padding: 11px 13px; margin-bottom: 9px; }
+            body.oled-mode .rq-item { background: #030509; border-color: #101620; }
+            .rq-title { font-size: 13px; font-weight: 800; color: #F8FAFC; line-height: 1.4; }
+            .rq-title i { color: #A78BFA; margin-right: 5px; }
+            .rq-meta { font-size: 11px; color: #93A5C8; margin-top: 4px; font-weight: 600; }
+            .rq-meta b { color: #FBBF24; font-weight: 800; }
+            .rq-ago { color: #34D399; }
+            .rq-done { display: inline-block; margin-top: 6px; font-size: 10px; font-weight: 800; color: #34D399; background: rgba(52, 211, 153, 0.12); border: 1px solid rgba(52, 211, 153, 0.35); padding: 2px 8px; border-radius: 99px; }
+            .rq-pend { display: inline-block; margin-top: 6px; font-size: 10px; font-weight: 800; color: #FBBF24; background: rgba(251, 191, 36, 0.1); border: 1px solid rgba(251, 191, 36, 0.3); padding: 2px 8px; border-radius: 99px; }
+            .rq-new-btn { width: 100%; margin-top: 12px; background: linear-gradient(90deg, #8B5CF6, #D946EF); border: none; color: #fff; font-weight: 900; font-size: 13.5px; padding: 13px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif; }
+            .rq-new-btn:active { transform: scale(0.97); }
+            .rq-list-link { width: 100%; margin-top: 8px; background: rgba(139, 92, 246, 0.1); border: 1px solid rgba(139, 92, 246, 0.4); color: #C4B5FD; font-weight: 800; font-size: 12.5px; padding: 11px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif; }
+            .rq-list-link:active { transform: scale(0.97); }
 
-            /* 7) Upcoming chip-er count pill (sob kota category-e kota movie ache) */
-            .upc-chip b { background: rgba(34, 211, 238, 0.18); border-radius: 99px; padding: 1px 7px; font-size: 10px; font-weight: 800; margin-left: 2px; color: #67E8F9; }
+            /* 9) আসন্ন মুভি ব্যানার — ভায়োলেট টিন্ট + আপকামিং চিপের কাউন্ট-পিল */
+            .upc-banner { border-color: rgba(139, 92, 246, 0.45) !important; }
+            .upc-banner-txt { color: #C4B5FD !important; }
+            .upc-chip b { background: rgba(167, 139, 250, 0.18); border-radius: 99px; padding: 1px 7px; font-size: 10px; font-weight: 800; margin-left: 2px; color: #C4B5FD; }
             .upc-chip.active b { background: rgba(255, 255, 255, 0.3); color: #fff; }
 
         </style>
@@ -3507,16 +3572,16 @@ async def web_ui(request: Request):
             <div class="search-box"><input type="text" id="searchInput" class="search-input" placeholder="🔎 ১-২ অক্ষর লিখে মুভি খুঁজুন..." oninput="debounceSuggest(this.value, 'suggestBoxHome')" onkeydown="if(event.key==='Enter'){ goSearchFromHome(); }"></div>
             <div id="suggestBoxHome" class="suggest-box"></div>
             <div class="cat-row">
-                <div class="cat-chip active" onclick="filterCat('Home', this)">HOME</div>
-                <div class="cat-chip" onclick="filterCat('Bangla', this)">BANGLA</div>
-                <div class="cat-chip" onclick="filterCat('Bangla Dubbed', this)">BANGLA DUBBED</div>
-                <div class="cat-chip" onclick="filterCat('Hindi Dubbed', this)">HINDI DUBBED</div>
-                <div class="cat-chip" onclick="filterCat('Hollywood', this)">HOLLYWOOD</div>
-                <div class="cat-chip" onclick="filterCat('Web Series', this)">WEB SERIES</div>
-                <div class="cat-chip" onclick="filterCat('K-Drama', this)">K-DRAMA</div>
-                <div class="cat-chip" onclick="filterCat('Anime', this)">ANIME</div>
-                <div class="cat-chip" onclick="filterCat('Horror', this)">HORROR</div>
-                <div class="cat-chip" onclick="verify18(this)">ADULT CONTENT</div>
+                <div class="cat-chip active" style="--c1:#60A5FA;--c2:#2563EB" onclick="filterCat('Home', this)">HOME</div>
+                <div class="cat-chip" style="--c1:#34D399;--c2:#059669" onclick="filterCat('Bangla', this)">BANGLA</div>
+                <div class="cat-chip" style="--c1:#A78BFA;--c2:#7C3AED" onclick="filterCat('Bangla Dubbed', this)">BANGLA DUBBED</div>
+                <div class="cat-chip" style="--c1:#FB923C;--c2:#EA580C" onclick="filterCat('Hindi Dubbed', this)">HINDI DUBBED</div>
+                <div class="cat-chip" style="--c1:#F472B6;--c2:#DB2777" onclick="filterCat('Hollywood', this)">HOLLYWOOD</div>
+                <div class="cat-chip" style="--c1:#818CF8;--c2:#4F46E5" onclick="filterCat('Web Series', this)">WEB SERIES</div>
+                <div class="cat-chip" style="--c1:#FB7185;--c2:#E11D48" onclick="filterCat('K-Drama', this)">K-DRAMA</div>
+                <div class="cat-chip" style="--c1:#22D3EE;--c2:#0891B2" onclick="filterCat('Anime', this)">ANIME</div>
+                <div class="cat-chip" style="--c1:#F87171;--c2:#B91C1C" onclick="filterCat('Horror', this)">HORROR</div>
+                <div class="cat-chip" style="--c1:#94A3B8;--c2:#475569" onclick="verify18(this)">ADULT CONTENT</div>
             </div>
             
             <!-- 🏠 হোম-ফিড এক্সট্রা সেকশন (ব্যানার/পিন/ট্রেন্ডিং/আজকের আপলোড/TMDB আপকামিং):
@@ -3529,11 +3594,12 @@ async def web_ui(request: Request):
                 <button class="upc-alert-btn" onclick="event.stopPropagation(); openUpcModal()">🔔 Alert</button>
             </div>
 
-            <!-- 📌 পিন করা মুভি (সর্বোচ্চ ৫টা) — অটো-স্লাইড + ‹› অ্যারো + ডট; আঙুল টেনেও স্লাইড; পুরো কার্ডে ক্লিক → মুভি পেজ -->
+            <!-- 📌 পিন করা মুভি (সর্বোচ্চ ৫টা) — অটো-স্লাইড + ‹› অ্যারো + ডট; ফ্রেন্ড-স্টাইল ফ্ল্যাট —
+                 কোনো বক্স-লেআউট নেই; পোস্টারের নিচে টাইটেল + ছোট Watch পিল (মালিকের নির্দেশ) -->
             <div class="spotlight-wrap" id="spotlightWrap" style="display:none;">
-                <div class="sec-head-flex" style="margin-bottom: 10px;">
-                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-thumbtack" style="color:#22D3EE;"></i> 📌 পিন করা মুভি</div>
-                    <span style="font-size: 10px; font-weight: 700; color: #7FA3D8;">এই মুভিগুলো দেখার সাজেস্ট রইলো ✨</span>
+                <div class="sec-head-flex" style="margin-bottom: 8px;">
+                    <div class="section-header" style="margin: 0; font-size: 16px;"><i class="fa-solid fa-thumbtack"></i> 📌 পিন করা মুভি</div>
+                    <span style="font-size: 10px; font-weight: 700; color: #8B9BC4;">সাজেস্টেড ✨</span>
                 </div>
                 <div style="position: relative;">
                     <div id="spotlightSlider" class="spot-scroll"><div style="width: 100%; text-align: center; color: #64748b; padding: 60px 0;">Loading...</div></div>
@@ -3894,17 +3960,30 @@ async def web_ui(request: Request):
             </div>
         </div>
 
-        <!-- 📩 মুভি রিকোয়েস্ট মোডাল (নতুন): ইউজারের চাওয়া মুভি সরাসরি অ্যাডমিনের প্যানেলে + বটে মেসেজ -->
+        <!-- 📩 মুভি রিকোয়েস্ট মোডাল: ইউজারের চাওয়া মুভি সরাসরি অ্যাডমিনের প্যানেলে + নিচে পাবলিক রিকোয়েস্ট লিস্ট লিংক -->
         <div id="reqModal" class="modal">
             <div class="modal-content">
                 <button class="close-icon" onclick="closeModal('reqModal')"><i class="fa-solid fa-xmark"></i></button>
-                <h2 style="color:#fbbf24; font-size: 18px;">📩 মুভি / ভিডিও রিকোয়েস্ট করুন</h2>
-                <div style="background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 12px; padding: 10px 12px; font-size: 11.5px; color: #fde68a; line-height: 1.6; margin-top: 10px; text-align: left;">
+                <h2 style="color:#C4B5FD; font-size: 18px;">📩 মুভি / ভিডিও রিকোয়েস্ট করুন</h2>
+                <div style="background: rgba(139, 92, 246, 0.09); border: 1px solid rgba(139, 92, 246, 0.4); border-radius: 12px; padding: 10px 12px; font-size: 11.5px; color: #DDD6FE; line-height: 1.6; margin-top: 10px; text-align: left;">
                   ⚠️ <b>রিকোয়েস্টের আগে:</b> মুভির <b>সঠিক নাম</b>টা Google-এ সার্চ করে নিন (নাম+পোস্টার মিলিয়ে নিন) → তারপর অ্যাপে সার্চ করুন → <b>না পেলে তবেই রিকোয়েস্ট করুন।</b> সঠিক নাম দিলে আপলোড দ্রুত হয়! ✅
                 </div>
-                <button onclick="searchFromRequest()" style="width: 100%; margin-top: 10px; background: #121216; border: 1px solid rgba(245, 158, 11, 0.5); color: #fbbf24; font-weight: 800; font-size: 12.5px; padding: 11px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif;"><i class="fa-solid fa-magnifying-glass"></i> 🔍 অ্যাপে সার্চ করে দেখুন</button>
+                <button onclick="searchFromRequest()" style="width: 100%; margin-top: 10px; background: #0C1526; border: 1px solid rgba(139, 92, 246, 0.5); color: #C4B5FD; font-weight: 800; font-size: 12.5px; padding: 11px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif;"><i class="fa-solid fa-magnifying-glass"></i> 🔍 অ্যাপে সার্চ করে দেখুন</button>
                 <input type="text" id="reqTitle" class="req-input" placeholder="🎬 মুভির নাম লিখুন..." maxlength="120">
                 <button class="req-send" onclick="sendRequest()"><i class="fa-solid fa-paper-plane"></i> 🚀 রিকোয়েস্ট পাঠান</button>
+                <button class="rq-list-link" onclick="closeModal('reqModal'); openReqListModal()"><i class="fa-solid fa-clipboard-list"></i> 📋 সব রিকোয়েস্ট লিস্ট দেখুন</button>
+            </div>
+        </div>
+
+        <!-- 📋 পাবলিক রিকোয়েস্ট লিস্ট মোডাল (ফ্রেন্ড-স্টাইল): কে কী চেয়েছে, কতবার চাওয়া হয়েছে, কবে —
+             সবাই দেখতে পারে; নিচে "+ নতুন মুভি রিকোয়েস্ট করুন" বাটন -->
+        <div id="reqListModal" class="modal">
+            <div class="modal-content">
+                <button class="close-icon" onclick="closeModal('reqListModal')"><i class="fa-solid fa-xmark"></i></button>
+                <h2 style="color:#C4B5FD; font-size: 18px;"><i class="fa-solid fa-clipboard-list"></i> রিকোয়েস্ট লিস্ট</h2>
+                <div style="font-size: 11.5px; color: #8B9BC4; margin: 6px 0 12px; line-height: 1.5;">সব ইউজারের চাওয়া মুভিগুলো এখানে দেখা যায় — যেটা যত বেশি বার চাওয়া হয়, আপলোডের তালিকায় সেটা তত আগে আসে! 👇</div>
+                <div id="reqListItems" style="max-height: 46vh; overflow-y: auto; padding-right: 2px;"><div style="text-align:center; color:#64748b; padding: 24px;">লোড হচ্ছে...</div></div>
+                <button class="rq-new-btn" onclick="closeModal('reqListModal'); openRequestModal()"><i class="fa-solid fa-plus"></i> + নতুন মুভি রিকোয়েস্ট করুন</button>
             </div>
         </div>
 
@@ -5196,18 +5275,26 @@ async def web_ui(request: Request):
                 wrap.style.display = 'block';  // 🛠 ফিক্স: র‍্যাপার HTML-এ display:none দিয়ে শুরু — ডেটা থাকলে দেখাতেই হবে
                 window.__spotMovies = top;
                 box.innerHTML = top.map(function(m, i) {
+                    /* 🎨 ফ্রেন্ড-স্টাইল ফ্ল্যাট স্পটলাইট: পোস্টার (ব্যাজ + কোয়ালিটি-পিল সহ) → নিচে টাইটেল +
+                       ছোট কমপ্যাক্ট "Watch" পিল + মেটা লাইন — কোনো বড় বাটন/বক্স নেই */
+                    const catList = (m.categories || []).filter(function(c) { return c !== 'Adult Content'; });
+                    const pills = qualityPillsFrom((m.files || []).map(function(f) { return f.quality; }), m.quality);
                     const metaBits = [];
+                    if (catList.length) metaBits.push(escHtml(catList[0]));
                     if (m.views) metaBits.push('👁 ' + m.views);
                     if (timeAgo(m.created_at)) metaBits.push(timeAgo(m.created_at));
-                    if (bnFullDate(m.created_at)) metaBits.push(bnFullDate(m.created_at));
                     return '<div class="spot-card" onclick="spotOpen(' + i + ')">' +
-                        '<img src="/api/image/' + m.photo_id + '" loading="lazy" alt="' + m.title + '">' +
-                        '<div class="spot-shade"></div>' +
+                        '<div class="spot-imgwrap">' +
+                        '<img src="/api/image/' + m.photo_id + '" loading="lazy" alt="' + escHtml(m.title) + '">' +
                         '<div class="spot-badge">📌 #' + (i + 1) + ' PINNED</div>' +
-                        '<div class="spot-info">' +
-                        '<div class="spot-title">' + m.title + '</div>' +
+                        (pills ? '<div class="quality-pills"><i class="fa-solid fa-film"></i> ' + pills + '</div>' : '') +
+                        '</div>' +
+                        '<div class="spot-below">' +
+                        '<div class="spot-titlerow">' +
+                        '<div class="spot-title">' + escHtml(m.title) + '</div>' +
+                        '<div class="spot-watch"><i class="fa-solid fa-play"></i> Watch</div>' +
+                        '</div>' +
                         (metaBits.length ? '<div class="spot-meta">' + metaBits.join(' • ') + '</div>' : '') +
-                        '<div class="spot-watch"><i class="fa-solid fa-play"></i> Watch Now</div>' +
                         '</div></div>';
                 }).join('');
                 spotSetupDots(top.length);
@@ -5555,6 +5642,31 @@ async def web_ui(request: Request):
 
             // 📩 মুভি রিকোয়েস্ট — সরাসরি অ্যাডমিন প্যানেলে জমা হবে + বটে মেসেজ যাবে
             function openRequestModal() { document.getElementById('reqTitle').value = ''; document.getElementById('reqModal').style.display = 'flex'; }
+
+            /* 📋 পাবলিক রিকোয়েস্ট লিস্ট (ফ্রেন্ড-স্টাইল): কে কী চেয়েছে, একই মুভি কতবার চাওয়া হয়েছে,
+               কবে চাওয়া হয়েছে — সবাই দেখতে পারে; নিচের বাটন থেকে নতুন রিকোয়েস্ট করা যায় */
+            function openReqListModal() { document.getElementById('reqListModal').style.display = 'flex'; loadRequestList(); }
+            async function loadRequestList() {
+                const box = document.getElementById('reqListItems');
+                if (!box) return;
+                box.innerHTML = '<div style="text-align:center; color:#64748b; padding: 24px;">লোড হচ্ছে...</div>';
+                try {
+                    const res = await fetch('/api/requests');
+                    const rows = await res.json();
+                    if (!rows || !rows.length) { box.innerHTML = '<div style="text-align:center; color:#64748b; padding: 24px;">এখনো কোনো রিকোয়েস্ট নেই — প্রথম রিকোয়েস্টটা আপনিই করুন! 🎬</div>'; return; }
+                    box.innerHTML = rows.map(function(r) {
+                        const done = r.status === 'done';
+                        return '<div class="rq-item">' +
+                            '<div class="rq-title"><i class="fa-solid fa-clapperboard"></i>' + escHtml(r.title) + '</div>' +
+                            '<div class="rq-meta">👤 ' + escHtml(r.name || 'User') + ' • <b>' + (r.req_count || 1) + ' বার</b>' +
+                            (timeAgo(r.created_at) ? ' • <span class="rq-ago">' + timeAgo(r.created_at) + '</span>' : '') + '</div>' +
+                            (done ? '<div class="rq-done">✅ আপলোড হয়েছে</div>' : '<div class="rq-pend">⏳ চাওয়া হয়েছে</div>') +
+                            '</div>';
+                    }).join('');
+                } catch(e) {
+                    box.innerHTML = '<div style="text-align:center; color:#64748b; padding: 24px;">লোড করা যায়নি — একটু পরে আবার চেষ্টা করুন।</div>';
+                }
+            }
             // 🔍 রিকোয়েস্টের আগে অ্যাপে সার্চ — লেখা নাম দিয়ে সরাসরি সার্চ-ট্যাবে নিয়ে যায়
             function searchFromRequest() {
                 const t = document.getElementById('reqTitle').value.trim();
@@ -6860,6 +6972,32 @@ async def request_create(d: MovieRequestModel):
         return {"ok": False}
     # (মালিকের নির্দেশ: রিকোয়েস্ট এখন আর বটে যায় না — সরাসরি অ্যাডমিন প্যানেলের "রিকোয়েস্ট" ট্যাবে জমা হয়)
     return {"ok": True}
+
+@app.get("/api/requests")
+async def public_requests_list():
+    # 📋 পাবলিক রিকোয়েস্ট লিস্ট (ফ্রেন্ড-স্টাইল নতুন ফিচার): সর্বশেষ ১০০টা রিকোয়েস্ট + প্রতিটা মুভি
+    # মোট কতবার চাওয়া হয়েছে (req_count) — ইউজারনাম/নাম ছাড়া কোনো সংবেদনশীল তথ্য যায় না
+    try:
+        rows = await db.movie_requests.find({}).sort("created_at", -1).limit(100).to_list(100)
+        counts = {}
+        async for c in db.movie_requests.aggregate([
+            {"$group": {"_id": {"$toUpper": {"$trim": {"input": {"$ifNull": ["$title", ""]}}}}, "n": {"$sum": 1}}}
+        ]):
+            counts[c["_id"]] = c["n"]
+        out = []
+        for r in rows:
+            out.append({
+                "_id": str(r["_id"]),
+                "title": r.get("title", ""),
+                "name": r.get("name", "User"),
+                "status": r.get("status", "pending"),
+                "created_at": r.get("created_at"),
+                "req_count": counts.get(str(r.get("title") or "").strip().upper(), 1),
+            })
+        return out
+    except Exception as e:
+        print(f"public requests error: {e}")
+        return []
 
 @app.get("/api/admin/requests")
 async def admin_get_requests(auth: bool = Depends(verify_admin)):
