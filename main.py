@@ -2606,15 +2606,11 @@ async def admin_stats(auth: bool = Depends(verify_admin)):
 async def get_trending_movies():
     try:
         now = datetime.datetime.utcnow()
-        # 🔥 ২৪ ঘণ্টার টপ ট্রেন্ডিং (নতুন): গত ২৪ ঘণ্টায় সবচেয়ে বেশি দেখা মুভি (Top 10) — 🔞 অ্যাডাল্ট বাদ।
-        # ২৪ ঘণ্টায় যথেষ্ট মুভি না জমলে ধাপে ধাপে ৩ দিন → ৭ দিন → ৩০ দিন পর্যন্ত উইন্ডো বাড়ানো হয় —
-        # তাই ট্রেন্ডিং/স্পটলাইট স্লাইডার কখনো খালি দেখাবে না (নতুন বটেও সাথে সাথেই কাজ করবে)।
-        movies = []
-        for days in (1, 3, 7, 30):
-            since = now - datetime.timedelta(days=days)
-            movies = await db.movies.find({"created_at": {"$gte": since}, "$nor": ADULT_MATCH_OR}).sort("views", -1).limit(10).to_list(10)
-            if len(movies) >= 5:
-                break
+        # 🔥 ৭ দিনের টপ ট্রেন্ডিং (মালিকের রিকোয়েস্ট: ২৪-ঘণ্টা উইন্ডো বাদ — আজকের আপলোডের সাথেই সেম মুভি চলে আসত):
+        # গত ৭ দিনে সবচেয়ে বেশি দেখা মুভি (Top 10) — 🔞 অ্যাডাল্ট বাদ।
+        # ৭ দিনেও যথেষ্ট মুভি না জমলে ফলব্যাক নিচে — তাই ট্রেন্ডিং স্লাইডার কখনো খালি দেখাবে না।
+        since = now - datetime.timedelta(days=7)
+        movies = await db.movies.find({"created_at": {"$gte": since}, "$nor": ADULT_MATCH_OR}).sort("views", -1).limit(10).to_list(10)
         if len(movies) < 5:
             # 🛟 চূড়ান্ত ফলব্যাক: পুরনো অনেক মুভিতে created_at ফিল্ডই নেই — তাই তারিখ-ফিল্টার ছাড়াই
             # সর্বকালের টপ (views → clicks) দেখাই; নাহলে পুরনো ডাটাবেজে ট্রেন্ডিং কখনোই আসত না
@@ -3851,9 +3847,6 @@ async def web_ui(request: Request):
             </style>
 
             <script>
-            /* 🔢 ইংরেজি সংখ্যা → বাংলা সংখ্যা — মেটা-লাইনে বাংলা+ইংরেজি মিশে ছিল (মালিকের রিকোয়েস্ট: সব এক ভাষায়)
-               (গ্লোবাল হেল্পার — IIFE-এর বাইরে সংজ্ঞায়িত, তাই সব স্ক্রিপ্ট-ব্লক থেকে ব্যবহারযোগ্য) */
-            function toBn(num) { return String(num).replace(/[0-9]/g, function(d) { return '০১২৩৪৫৬৭৮৯'[+d]; }); }
             (function() {
               const TMDB_KEY = "7dc544d9253bccc3cfecc1c677f69819"; // 💡 নিজের TMDB API কী থাকলে এখানে বদলে দিন (themoviedb.org থেকে ফ্রি)
               const LANG_MAP = {
@@ -3880,17 +3873,17 @@ async def web_ui(request: Request):
               }
 
               function getBadgeText(diff) {
-                if (diff <= 0) return "🔥 আজই রিলিজ!";
-                if (diff === 1) return "⚡ আগামীকাল রিলিজ";
-                if (diff === 2) return "⏰ ২ দিন বাকি";
-                if (diff === 3) return "⏰ ৩ দিন বাকি";
-                return "⏰ " + toBn(diff) + " দিন বাকি";
+                if (diff <= 0) return "🔥 Releasing today!";  /* 🛠 মালিকের রিকোয়েস্ট: কাউন্টডাউন ইংরেজিতে (টাইটেল/মেটা ইংরেজি) */
+                if (diff === 1) return "⚡ Releasing tomorrow!";
+                if (diff === 2) return "⏰ 2 days left";
+                if (diff === 3) return "⏰ 3 days left";
+                return "⏰ " + diff + " days left";
               }
 
               function formatDisplayDate(dateStr) {
                 try {
                   const d = new Date(dateStr);
-                  return d.toLocaleDateString("bn-BD", { day: "numeric", month: "short", year: "numeric" });
+                  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });  /* 🛠 মালিকের রিকোয়েস্ট: আপকামিং রিলিজ-তারিখ ইংরেজিতে — "10 Dec 2026" */
                 } catch {
                   return dateStr;
                 }
@@ -3940,14 +3933,14 @@ async def web_ui(request: Request):
               // watch-provider-ঘোষিত (US/IN) — চার সোর্সের ইউনিয়ন (বিস্তারিত নিচে fetchUpcoming-এ)
               const TMDB_CATS = [
                 { key: "all", label: "সব" },
+                { key: "nflx", label: "Netflix" },  /* 🛠 মালিকের রিকোয়েস্ট: Netflix সবার শেষে ছিল — এখন "সব"-এর পরে সবার সামনে */
                 { key: "bn", label: "বাংলা" },
                 { key: "hi", label: "হিন্দি" },
                 { key: "south", label: "সাউথ" },
                 { key: "ta", label: "তামিল" },
                 { key: "ml", label: "মালায়ালম" },
                 { key: "en", label: "ইংরেজি" },
-                { key: "ko", label: "কোরিয়ান" },
-                { key: "nflx", label: "Netflix" }
+                { key: "ko", label: "কোরিয়ান" }
               ];
               window.__tmdbCat = "all";
 
@@ -4545,7 +4538,7 @@ async def web_ui(request: Request):
                             ${isNewUpload(m) ? '<div class="mini-new">NEW</div>' : ''}
                             <div class="mini-rank">#${rank}</div>
                             <div class="mini-title">${m.title}</div>
-                            <div class="mini-meta">👁 ${toBn(m.views || 0)}${timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : ''}</div>
+                            <div class="mini-meta">👁 ${m.views || 0}${timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : ''}</div>
                         </div>
                         `;
                     }).join('');
@@ -4721,13 +4714,13 @@ async def web_ui(request: Request):
                 // 🏷️ পোস্টারের উপরে ক্যাটাগরি-ব্যাজ (মালিকের নির্দেশ): ফ্রেন্ড-স্টাইল ফিল্ড গ্রেডিয়েন্ট-পিল,
                 // সাদা লেখা — এক সারিতে পাশাপাশি; "Adult Content" দেখানো হয় ছোট লাল "18+" পিল হিসেবে
                 let catList = (m.categories || []).map(function(c) { return c === 'Adult Content' ? '18+' : c; });
-                let catPills = catList.slice(0, 3).map(function(c) { return '<span class="poster-cat' + (c === '18+' ? ' adult' : '') + '">' + c + '</span>'; }).join('');
-                if (catList.length > 3) catPills += '<span class="poster-cat">+' + toBn(catList.length - 3) + '</span>';  /* 🛠 ট্যাগ ম্যাক্স ৩ + "+N" — পোস্টার জুড়ে ট্যাগ ছড়াবে না */
+                /* 🛠 মালিকের রিকোয়েস্ট: "+N" পিল বাদ — যতগুলো ক্যাটাগরি আছে সবগুলোই ট্যাগ হিসেবে দেখাবে */
+                let catPills = catList.map(function(c) { return '<span class="poster-cat' + (c === '18+' ? ' adult' : '') + '">' + c + '</span>'; }).join('');
                 let pills = qualityPillsFrom(filesArr.map(function(f) { return f.quality; }), m.quality);
                 // ⏱ মেটা-লাইন: আগে "👁 ভিউ", এরপর "X মিনিট আগে", শেষে "৬ ডিসেম্বর, ২০২৬"
                 // (ভিউ = পোস্টার/পোস্ট খুললেই কাউন্ট হয় — openDetail-এ countView আগে থেকেই আছে)
                 let metaBits = [];
-                metaBits.push('👁 ' + toBn(m.views || 0));
+                metaBits.push('👁 ' + (m.views || 0));
                 let agoTxt = timeAgo(m.created_at);
                 if (agoTxt) metaBits.push(agoTxt);
                 let dateTxt = bnFullDate(m.created_at);
@@ -5453,11 +5446,11 @@ async def web_ui(request: Request):
                     if (isNaN(d.getTime())) return '';
                     let diff = Math.floor((Date.now() - d.getTime()) / 1000);
                     if (diff < 0) diff = 0;
-                    if (diff < 60) return 'এখনই';
-                    if (diff < 3600) return toBn(Math.floor(diff / 60)) + ' মিনিট আগে';
-                    if (diff < 86400) return toBn(Math.floor(diff / 3600)) + ' ঘণ্টা আগে';
-                    if (diff < 604800) return toBn(Math.floor(diff / 86400)) + ' দিন আগে';
-                    return d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'long', year: 'numeric' });
+                    if (diff < 60) return 'just now';
+                    if (diff < 3600) return Math.floor(diff / 60) + ' minutes ago';
+                    if (diff < 86400) return Math.floor(diff / 3600) + ' hours ago';
+                    if (diff < 604800) return Math.floor(diff / 86400) + ' days ago';
+                    return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });  /* 🛠 মালিকের রিকোয়েস্ট: তারিখ ইংরেজিতে — "7 December 2026" (টাইটেলগুলোও ইংরেজি) */
                 } catch(e) { return ''; }
             }
 
@@ -5468,7 +5461,7 @@ async def web_ui(request: Request):
                     let s = String(ts);
                     let d = new Date((s.endsWith('Z') || /[+\\-]\\d{2}:?\\d{2}$/.test(s)) ? s : s + 'Z');
                     if (isNaN(d.getTime())) return '';
-                    return d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'long', year: 'numeric' });
+                    return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });  /* 🛠 মালিকের রিকোয়েস্ট: তারিখ ইংরেজিতে — "7 December 2026" (টাইটেলগুলোও ইংরেজি) */
                 } catch(e) { return ''; }
             }
 
@@ -5522,7 +5515,7 @@ async def web_ui(request: Request):
                     const pills = qualityPillsFrom((m.files || []).map(function(f) { return f.quality; }), m.quality);
                     const metaBits = [];
                     if (catList.length) metaBits.push(escHtml(catList[0]));
-                    if (m.views) metaBits.push('👁 ' + toBn(m.views));
+                    if (m.views) metaBits.push('👁 ' + m.views);
                     if (timeAgo(m.created_at)) metaBits.push(timeAgo(m.created_at));
                     return '<div class="spot-card" onclick="spotOpen(' + i + ')">' +
                         '<div class="spot-imgwrap">' +
@@ -5622,7 +5615,7 @@ async def web_ui(request: Request):
                             '<img src="/api/image/' + m.photo_id + '" loading="lazy" alt="' + m.title + '">' +
                             (isNewUpload(m) ? '<div class="mini-new">NEW</div>' : '') +
                             '<div class="mini-title">' + m.title + '</div>' +
-                            '<div class="mini-meta">👁 ' + toBn(m.views || 0) + (timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : '') + '</div>' +
+                            '<div class="mini-meta">👁 ' + (m.views || 0) + (timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : '') + '</div>' +
                             '</div>';
                     }).join('');
                     wrap.style.display = 'block';
@@ -5655,7 +5648,7 @@ async def web_ui(request: Request):
                     '</div>' +
                     '<div class="hist-body">' +
                     '<div class="hist-title">' + m.title + '</div>' +
-                    '<div class="hist-meta"><span>👁 ' + toBn(m.views || 0) + (bnFullDate(m.created_at) ? ' • ' + bnFullDate(m.created_at) : '') + '</span><span class="hist-watch">Watch Now →</span></div>' +
+                    '<div class="hist-meta"><span>👁 ' + (m.views || 0) + (bnFullDate(m.created_at) ? ' • ' + bnFullDate(m.created_at) : '') + '</span><span class="hist-watch">Watch Now →</span></div>' +
                     '</div></div>';
             }
             function renderHistoryStrip() {
@@ -5767,17 +5760,17 @@ async def web_ui(request: Request):
                     const t = new Date(); t.setHours(0, 0, 0, 0);
                     const diff = Math.ceil((d - t) / 86400000);
                     if (isNaN(diff)) return '';
-                    if (diff <= 0) return '🔥 রিলিজ হয়ে গেছে!';
-                    if (diff === 1) return '⚡ আগামীকাল রিলিজ';
-                    return '⏰ ' + toBn(diff) + ' দিন বাকি';
+                    if (diff <= 0) return '🔥 Already released!';
+                    if (diff === 1) return '⚡ Releasing tomorrow!';
+                    return '⏰ ' + diff + ' days left';
                 } catch(e) { return ''; }
             }
             /* ⏳ কাউন্টডাউন টেক্সট — অ্যাডমিন আইটেমে তারিখ থেকে, TMDB আইটেমে diffDays থেকে */
             function upcCountdownTxt(dateStr, diff) {
                 if (diff != null) {
-                    if (diff <= 0) return '🔥 আজই রিলিজ!';
-                    if (diff === 1) return '⚡ আগামীকাল রিলিজ';
-                    return '⏰ ' + toBn(diff) + ' দিন বাকি';
+                    if (diff <= 0) return '🔥 Releasing today!';
+                    if (diff === 1) return '⚡ Releasing tomorrow!';
+                    return '⏰ ' + diff + ' days left';
                 }
                 return upcCountdown(dateStr);
             }
