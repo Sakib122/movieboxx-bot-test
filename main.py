@@ -246,6 +246,10 @@ class AdminStates(StatesGroup):
     # 🆕 মালিকের নতুন মুভি-আপলোড সিস্টেম (ওদের বটের মতো, বাট আমাদের স্টাইলে):
     waiting_for_ntype = State()          # ফাইল পাওয়ার পর "মুভি নাকি ওয়েব সিরিজ?"
     waiting_for_more_files_auto = State() # মুভি-মোড: আরও কোয়ালিটি-ফাইল (অটো-ডিটেক্ট লুপ) → "পরবর্তীতে যান"
+    # 🆕 কম্বাইন্ড মোড (ওয়েব সিরিজ): ফুল সিজন/পার্ট একটাই ভিডিওতে — ফাইল → লেবেল মালিক নিজে লিখবে
+    waiting_for_combine_choice = State()  # ক্যাটাগরির পরে: আলাদা এপিসোড নাকি কম্বাইন্ড?
+    waiting_for_combined_file = State()   # কম্বাইন্ড ভিডিও শেয়ার করুন
+    waiting_for_combined_label = State()  # শেয়ার করা ফাইলের লেবেল লিখুন (যেমন: EP 1-10, Season 1 Combined)
     waiting_for_upc_photo = State()
     waiting_for_upc_title = State()
     waiting_for_upc_date = State()
@@ -1802,9 +1806,23 @@ def _collect_text(files, ntype):
              "আর সব ফাইল শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে ক্লিক করুন 👇")
     return t
 
-def _collect_kb():
+def _collect_kb(ntype="movie"):
+    """কালেক্ট-প্রম্পটের কিবোর্ড: '➡️ পরবর্তীতে যান' সবসময়; সিরিজ-মোডে '🎞 কম্বাইন্ড ফাইল যোগ করুন'
+    বাটনও থাকে — আলাদা এপিসোডের পাশাপাশি 'EP 121-128 Combo'-জাতীয় ফাইল একই সেশনে যোগ করা যায়
+    (মালিকের নির্দেশ — ওয়েব অ্যাপে এপিসোড আর কম্বাইন্ড পাশাপাশি দেখায়)।"""
     builder = InlineKeyboardBuilder()
     builder.button(text="➡️ পরবর্তীতে যান", callback_data="more_files_done")
+    if ntype == "series":
+        builder.button(text="🎞 কম্বাইন্ড ফাইল যোগ করুন", callback_data="add_combined")
+    builder.adjust(1)
+    return builder.as_markup()
+
+def _combined_kb():
+    """🎞 কম্বাইন্ড মোডের প্রম্পট-কিবোর্ড: আরো ফাইল শেয়ার করা যায় (শুধু ফাইল ছুড়ে দিলেই হয়),
+    সব শেষ হলে 'পরবর্তীতে যান'।"""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="➡️ পরবর্তীতে যান", callback_data="combined_done")
+    builder.button(text="❌ বাতিল করুন", callback_data="ntype_cancel")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -1844,8 +1862,8 @@ async def _batch_summary_task(chat_id, user_id, expect_count):
         ntype = data.get("ntype") or "movie"
         files = _sorted_upload_files(files)
         await ctx.update_data(files=files)
-        # 🆕 সামারি ফাইলগুলোর নিচে নতুন মেসেজ হিসেবে যায় — 'পরবর্তী' বাটন এই এক মেসেজেই
-        await bot.send_message(chat_id, _collect_text(files, ntype), reply_markup=_collect_kb(), parse_mode="HTML")
+        # 🆕 সামারি ফাইলগুলোর নিচে নতুন মেসেজ হিসেবে যায় — 'পরবর্তী' + (সিরিজে) 'কম্বাইন্ড ফাইল' বাটন এই এক মেসেজেই
+        await bot.send_message(chat_id, _collect_text(files, ntype), reply_markup=_collect_kb(ntype), parse_mode="HTML")
 
 async def _collect_more_file(m: types.Message, state: FSMContext):
     """🆕 মুভি-মোড: কোয়ালিটি অটো-ডিটেক্ট → চুপচাপ কালেক্ট; সিরিজ-মোড: EP-নম্বর অটো-ডিটেক্ট → চুপচাপ কালেক্ট।
@@ -1976,8 +1994,11 @@ async def ntype_series_cb(c: types.CallbackQuery, state: FSMContext):
     await state.set_state(AdminStates.waiting_for_cats)
     await safe_edit(c, "✅ ঠিক আছে — <b>ওয়েব সিরিজ</b>!\n\n📂 এই কনটেন্টের <b>Category সিলেক্ট</b> করুন (একাধিক ক্যাটাগরি হলে সবগুলো বসান):", reply_markup=_cats_kb([]), alert="📂 ক্যাটাগরি ধাপ")
 
-@dp.callback_query(AdminStates.waiting_for_ntype, F.data == "ntype_cancel")
+# 🆕 'বাতিল করুন' বাটন এখন ntype + কম্বাইন্ড-বাছাই + কম্বাইন্ড-মোড — সব ধাপ থেকেই কাজ করে
+@dp.callback_query(StateFilter(AdminStates.waiting_for_ntype, AdminStates.waiting_for_combine_choice, AdminStates.waiting_for_combined_file, AdminStates.waiting_for_combined_label), F.data == "ntype_cancel")
 async def ntype_cancel_cb(c: types.CallbackQuery, state: FSMContext):
+    # 🆕 কম্বাইন্ড-মোড থেকে বাতিল করলে পেন্ডিং ব্যাচ-টাইমারও বাতিল
+    if c.message: _cancel_batch_timer((c.message.chat.id, c.from_user.id))
     await state.clear()
     await safe_edit(c, "🚫 আপলোড বাতিল হয়েছে। নতুন আপলোড শুরু করতে শুধু ফাইলটা আবার শেয়ার করুন।", alert="🚫 বাতিল")
 
@@ -2042,8 +2063,8 @@ async def receive_movie_title(m: types.Message, state: FSMContext):
             "📺 <b>আপনি আরো ইপি শেয়ার করলে শেয়ার করতে পারেন</b> — একসাথে ৯-১০টা বা যত খুশি এপিসোড ফাইল সিলেক্ট করে ছেড়ে দিন, আমি সব নিয়ে নেব এবং প্রতি ব্যাচ শেষ হলে ফাইলগুলোর নিচে মোট কাউন্ট দিয়ে জানিয়ে দেব।\n"
             "🔢 প্রতিটা ফাইলের <b>EP-নম্বর অটো-ডিটেক্ট</b> হবে এবং উল্টা-পাল্টা দিলেও আমি নিজে থেকেই <b>EP 1 → EP 10</b> ক্রমে সাজিয়ে রাখব।\n"
             "🔁 একই এপিসোড আবার শেয়ার করলে <b>ডুপ্লিকেট</b> জানিয়ে দেব।\n"
-            "✅ সব এপিসোড শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে চাপুন।",
-            reply_markup=_collect_kb(), parse_mode="HTML")
+            "✅ সব এপিসোড শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে চাপুন (আর চাইলে '🎞 কম্বাইন্ড ফাইল যোগ করুন' — পুরো সিজন একটা ভিডিওতে থাকলে সেটাও এখানেই যোগ করা যাবে)।",
+            reply_markup=_collect_kb("series"), parse_mode="HTML")
         return
     # 📺 ওয়েব-সিরিজ-মোড / ফলব্যাক: আগের সিস্টেম — ম্যানুয়াল কোয়ালিটি/এপিসোড-ধাপ
     await state.update_data(title=m.text.strip())
@@ -2168,11 +2189,141 @@ async def finish_category_selection(c: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     selected_cats = data.get("categories", [])
     if not selected_cats: return await c.answer("⚠️ অন্তত ১টি সিলেক্ট করুন!", show_alert=True)
-    # 🆕 মুভি ও ওয়েব সিরিজ দুই মোডেই এখন একই ধাপ: ক্যাটাগরির পরে থাম্বনেল → নাম → আরও ফাইল → "পরবর্তীতে যান"
-    kind = "মুভির" if data.get("ntype") == "movie" else "সিরিজের"
+    # 🆕 সিরিজ-মোড: ক্যাটাগরির পরেই মালিক বেছে নেবে — আলাদা এপিসোড নাকি কম্বাইন্ড (ফুল সিজন এক ভিডিওতে)?
+    # (মালিকের নির্দেশ: "পরবর্তী ধাপের আগে আরেকটা বাটন থাকবে কম্বাইন্ড")
+    if data.get("ntype") == "series":
+        await state.set_state(AdminStates.waiting_for_combine_choice)
+        await safe_edit(c,
+            "✅ ক্যাটাগরি সেট!\n\n"
+            "❓ এই সিরিজের এপিসোডগুলো <b>কীভাবে যোগ করবেন</b>?\n\n"
+            "📺 <b>আলাদা এপিসোড</b> → EP 1, EP 2, EP 3… একটা একটা ভিডিও (সব একসাথে ছেড়ে দিলে বট নিজেই EP-নম্বর ধরে সাজাবে)\n"
+            "🎞 <b>কম্বাইন্ড</b> → পুরো সিজন/পার্ট একটাই ভিডিওতে (যেমন: EP 1-10 এক ভিডিওতে, বা EP 01-05 + EP 06-10 দুই ভিডিওতে) — লেবেল আপনি নিজে লিখবেন",
+            reply_markup=_combine_choice_kb(), alert="🎞 কম্বাইন্ড বাছাই")
+        return
+    kind = "মুভির"
     await state.set_state(AdminStates.waiting_for_photo)
     await safe_edit(c, f"✅ ক্যাটাগরি সেট!\n\n🖼️ এবার {kind} <b>পোস্টার/ছবি (Thumbnail)</b> পাঠান (পোস্টার ছাড়া আপলোড করতে চাইলে <b>/skip</b> লিখুন)।", alert="🖼️ থাম্বনেল ধাপ")
     return
+
+# ==========================================
+# 7.4c 🆕 কম্বাইন্ড মোড (ওয়েব সিরিজ) — মালিকের নির্দেশ:
+#   কখনো পুরো সিজন একটাই ভিডিওতে থাকে (যেমন: EP 1-10 এক ভিডিও, বা EP 01-05 + EP 06-10 দুই
+#   ভিডিও, বা 'EP 121-128 Combo' আলাদা এপিসোডের পাশাপাশি)। সেজন্য:
+#   ১) ক্যাটাগরির পরে বাছাই: "📺 আলাদা এপিসোড" নাকি "🎞 কম্বাইন্ড (ফুল সিজন এক ভিডিওতে)"।
+#   ২) কম্বাইন্ড বাছলে: ফাইল শেয়ার → লেবেল মালিক নিজের মতো লিখবে (EP 1-10 / Season 1
+#      Combined / সিজন 1 কম্বাইন্ড — যা খুশি) → "আরো ফাইল শেয়ার করবা নাকি পরবর্তীতে যাবা"।
+#   ৩) সেশন-মাঝেও (আলাদা-এপিসোড মোডে) '🎞 কম্বাইন্ড ফাইল যোগ করুন' বাটন থাকবে — এপিসোড
+#      আর কম্বাইন্ড একই সেশনে মিশতে পারবে (ওয়েব অ্যাপে যেমন পাশাপাশি দেখায়)।
+#   কম্বাইন্ড লেবেলে EP-নম্বর-ডুপ্লিকেট-চেক হয় না — 'EP 121-128 Combo' আর 'EP 121'
+#   পাশাপাশি থাকতে পারে; শুধু হুবহু একই লেবেল দিলে ডুপ্লিকেট জানানো হয়।
+# ==========================================
+def _combine_choice_kb():
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📺 আলাদা এপিসোড (EP 1, EP 2…)", callback_data="combine_eps")
+    builder.button(text="🎞 কম্বাইন্ড (ফুল সিজন এক ভিডিওতে)", callback_data="combine_combined")
+    builder.button(text="❌ বাতিল করুন", callback_data="ntype_cancel")
+    builder.adjust(1)
+    return builder.as_markup()
+
+@dp.callback_query(AdminStates.waiting_for_combine_choice, F.data == "combine_eps")
+async def combine_eps_cb(c: types.CallbackQuery, state: FSMContext):
+    # 📺 আলাদা এপিসোড: আগের মতোই ফ্লো — প্রথম ফাইল (EP01) অক্ষত রেখে থাম্বনেল → নাম → EP-কালেক্ট
+    await state.set_state(AdminStates.waiting_for_photo)
+    await safe_edit(c, "✅ ঠিক আছে!\n\n🖼️ এবার সিরিজের <b>পোস্টার/ছবি (Thumbnail)</b> পাঠান (পোস্টার ছাড়া আপলোড করতে চাইলে <b>/skip</b> লিখুন)।", alert="🖼️ থাম্বনেল ধাপ")
+
+@dp.callback_query(AdminStates.waiting_for_combine_choice, F.data == "combine_combined")
+async def combine_combined_cb(c: types.CallbackQuery, state: FSMContext):
+    # 🎞 কম্বাইন্ড মোড: প্রথম অটো-ডিটেক্ট হওয়া ফাইল বাদ — কম্বাইন্ড ভিডিওগুলোই আসল ফাইল,
+    # প্রতিটার লেবেল মালিক নিজে লিখবে (ফাইল → লেবেল → আরো ফাইল? → পরবর্তী)
+    await state.update_data(files=[], pending_combined=[], combined_from="branch")
+    await state.set_state(AdminStates.waiting_for_combined_file)
+    await safe_edit(c,
+        "🎞 <b>কম্বাইন্ড মোড চালু!</b>\n\n"
+        "📤 এবার <b>ফুল-সিজন / কম্বাইন্ড ভিডিওটা শেয়ার করুন</b> — একটা হলে (EP 1-10 এক ভিডিও) বা একাধিক পার্ট হলে (EP 01-05, EP 06-10) একসাথে বা একটা একটা করে দিতে পারেন।\n"
+        "✍️ প্রতিটা ফাইলের পরে আমি <b>লেবেল লিখতে</b> বলব — আপনি নিজের মতো লিখবেন (যেমন: EP 1-10, Season 1 Combined, সিজন 1 কম্বাইন্ড)।",
+        alert="🎞 কম্বাইন্ড মোড")
+
+@dp.message(AdminStates.waiting_for_combined_file, F.content_type.in_({'video', 'document'}))
+async def receive_combined_file(m: types.Message, state: FSMContext):
+    fid = m.video.file_id if m.video else m.document.file_id
+    ftype = "video" if m.video else "document"
+    await state.update_data(file_id=fid, file_type=ftype)
+    await state.set_state(AdminStates.waiting_for_combined_label)
+    await m.answer(
+        "✅ ফাইল পেয়েছি!\n\n"
+        "✍️ এবার এই ফাইলের <b>লেবেল নিজের মতো লিখুন</b> — যেমন: <b>EP 1-10</b>, <b>EP 01-05</b>, <b>EP 121-128 Combo</b>, <b>Season 1 Combined</b>, <b>সিজন 1 কম্বাইন্ড</b>…\n"
+        "🏷️ এই লেখাটাই ওয়েব অ্যাপে ডাউনলোড-বাটনের নাম হিসেবে দেখাবে।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_combined_file)
+async def fallback_combined_file(m: types.Message):
+    await m.answer("⚠️ শুধুমাত্র <b>ভিডিও/ডকুমেন্ট ফাইল</b> পাঠান। বাতিল করতে /cancel লিখুন।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_combined_label, F.content_type.in_({'video', 'document'}))
+async def buffer_combined_file(m: types.Message, state: FSMContext):
+    # একসাথে একাধিক পার্ট ছেড়ে দিলে বাকিগুলো বাফার — লেবেল একটা একটা করে চাওয়া হবে
+    data = await state.get_data()
+    pend = data.get("pending_combined") or []
+    fid = m.video.file_id if m.video else m.document.file_id
+    pend.append({"file_id": fid, "file_type": "video" if m.video else "document"})
+    await state.update_data(pending_combined=pend)
+    await m.answer(
+        f"📄 আরেকটা ফাইল বাফার হয়েছে (মোট {len(pend)}টা অপেক্ষমাণ)। আগে বর্তমান ফাইলের <b>লেবেল</b> লিখুন — তারপর এগুলোরও একটা একটা করে লেবেল চাওয়া হবে।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_combined_label, F.text)
+async def receive_combined_label(m: types.Message, state: FSMContext):
+    label = (m.text or "").strip()[:60]
+    data = await state.get_data()
+    files = data.get("files") or []
+    # কম্বাইন্ড লেবেলে হুবহু-মিল হলেই ডুপ্লিকেট ('EP 121-128 Combo' আর 'EP 121' পাশাপাশি থাকতে পারে)
+    if any(str(f.get("quality") or "").strip().lower() == label.lower() for f in files):
+        await m.answer(f"⚠️ <b>ডুপ্লিকেট!</b> \"{label}\" লেবেলটা অলরেডি আছে ✅ — অন্য কিছু লিখুন।", parse_mode="HTML")
+        return
+    files.append({"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": label})
+    files = _sorted_upload_files(files)
+    pend = data.get("pending_combined") or []
+    if pend:
+        nxt = pend.pop(0)
+        await state.update_data(files=files, pending_combined=pend, file_id=nxt["file_id"], file_type=nxt["file_type"])
+        await m.answer(
+            f"✅ \"{label}\" জমা হয়েছে — এখন মোট <b>{len(files)}টি</b> ফাইল।\n\n"
+            f"✍️ এবার <b>পরের ফাইলটার লেবেল</b> লিখুন (বাফারে আরও {len(pend)}টা অপেক্ষমাণ)।", parse_mode="HTML")
+        return
+    await state.update_data(files=files)
+    if data.get("combined_from") == "collect":
+        # 🆕 সেশন-মাঝে কম্বাইন্ড যোগ শেষ → আবার আলাদা-এপিসোড কালেক্টে ফেরা —
+        # আপডেটেড লিস্টসহ সামারি নতুন মেসেজে (ফাইলের নিচে) যায়
+        await state.set_state(AdminStates.waiting_for_more_files_auto)
+        await bot.send_message(m.chat.id, _collect_text(files, "series"), reply_markup=_collect_kb("series"), parse_mode="HTML")
+        return
+    rng = _ep_range_label(files)
+    rng_line = f"\n📈 এপিসোড-রেঞ্জ: <b>{rng}</b>" if rng else ""
+    await state.set_state(AdminStates.waiting_for_combined_file)
+    await m.answer(
+        f"✅ ঠিক আছে! \"{label}\" জমা হয়েছে — এখন মোট <b>{len(files)}টি</b> ফাইল।{rng_line}\n\n"
+        "📤 <b>আরো ফাইল শেয়ার করতে চাইলে শেয়ার করুন</b> (যেমন: পরের পার্ট / সিজন 2) —\n"
+        "আর সব ফাইল শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে ক্লিক করুন 👇",
+        reply_markup=_combined_kb(), parse_mode="HTML")
+
+@dp.callback_query(AdminStates.waiting_for_combined_file, F.data == "combined_done")
+async def combined_more_done_cb(c: types.CallbackQuery, state: FSMContext):
+    # ➡️ কম্বাইন্ড মোডের 'পরবর্তীতে যান' — আগের ধাপগুলোই (লগ/ব্রডকাস্ট/অ্যাড-অনলি মেনু)
+    data = await state.get_data()
+    if not (data.get("files") or []):
+        return await c.answer("⚠️ অন্তত ১টা কম্বাইন্ড ফাইল শেয়ার করুন!", show_alert=True)
+    await _show_destination_menu(c, state)
+
+@dp.callback_query(StateFilter(AdminStates.waiting_for_more_files_auto, AdminStates.waiting_for_more_file), F.data == "add_combined")
+async def add_combined_cb(c: types.CallbackQuery, state: FSMContext):
+    # 🆕 সেশন-মাঝে কম্বাইন্ড: আলাদা এপিসোডের সেশনেই 'EP 121-128 Combo'-জাতীয় ফাইল যোগ করা যায়;
+    #    লেবেল লেখা হলে আবার আলাদা-এপিসোড কালেক্টে ফিরে যাওয়া হয়
+    if c.message: _cancel_batch_timer((c.message.chat.id, c.from_user.id))
+    await state.update_data(combined_from="collect", pending_combined=[])
+    await state.set_state(AdminStates.waiting_for_combined_file)
+    await safe_edit(c,
+        "🎞 <b>কম্বাইন্ড ফাইল যোগ করুন!</b>\n\n"
+        "📤 কম্বাইন্ড ভিডিওটা শেয়ার করুন (যেমন: EP 121-128 একটাই ভিডিও) — শেয়ার করার পর আমি <b>লেবেল লিখতে</b> বলব, আপনি নিজের মতো লিখবেন (যেমন: <b>EP 121-128 Combo</b>)।\n"
+        "✅ লেবেল লেখা হলে আবার আলাদা এপিসোড শেয়ার করতে ফিরে আসবেন।",
+        alert="🎞 কম্বাইন্ড ফাইল")
 
 # 🆕 মুভি-মোডের অটো-ফাইল-লুপ: টাইটেল দেওয়ার পর আরও কোয়ালিটি-ফাইল শেয়ার করলে
 # কোয়ালিটি অটো-ডিটেক্ট হয়ে লিঙ্ক জমা হয় — আর ম্যানুয়ালে কিছু লিখতে হয় না।
