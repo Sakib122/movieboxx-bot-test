@@ -224,7 +224,7 @@ db = client['movie_database']
 admin_cache = set([OWNER_ID]) 
 banned_cache = set() 
 
-CATEGORIES = ["Bangla", "Bangla Dubbed", "Hindi Dubbed", "Hollywood", "K-Drama", "Anime", "Horror", "Web Series", "Adult Content"]
+CATEGORIES = ["Bangla", "Bangla Dubbed", "Hindi Dubbed", "English", "K-Drama", "Anime", "Horror", "Web Series", "Adult Content"]
 
 # কিউ সিস্টেম যোগ করা হলো (একসাথে একাধিক ব্রডকাস্ট রান করে বট যেন হ্যাং না করে)
 broadcast_queue = asyncio.Queue()
@@ -2407,6 +2407,7 @@ async def action_new_broadcast(c: types.CallbackQuery, state: FSMContext):
     # ওয়েব অ্যাপ টাইটেল-গ্রুপ করে ডাউনলোড পপ-আপে সব কোয়ালিটির বাটন একসাথে দেখায়
     # 🆕 ছোট→বড় ক্রমেই DB-তে জমবে (480p → 720p → 1080p / EP 1 → EP 10)
     files = _sorted_upload_files(data.get("files") or [{"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": data.get("quality") or "HD"}])
+    await _mark_new_ep_if_existing(data["title"])  # 🎞 আগের সিরিজে নতুন EP এলে ২৪ ঘণ্টার অটো-উল্টানো চালু
     movie_id = None
     for f in files:
         doc = {"title": data["title"], "quality": f.get("quality") or "HD", "photo_id": data["photo_id"], "file_id": f["file_id"], "file_type": f["file_type"], "year": data.get("year", "N/A"), "categories": selected_cats, "clicks": 0, "views": 0, "created_at": datetime.datetime.utcnow()}
@@ -2445,6 +2446,7 @@ async def action_log_only(c: types.CallbackQuery, state: FSMContext):
     # ওয়েব অ্যাপ টাইটেল-গ্রুপ করে ডাউনলোড পপ-আপে সব কোয়ালিটির বাটন একসাথে দেখায়
     # 🆕 ছোট→বড় ক্রমেই DB-তে জমবে (480p → 720p → 1080p / EP 1 → EP 10)
     files = _sorted_upload_files(data.get("files") or [{"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": data.get("quality") or "HD"}])
+    await _mark_new_ep_if_existing(data["title"])  # 🎞 আগের সিরিজে নতুন EP এলে ২৪ ঘণ্টার অটো-উল্টানো চালু
     movie_id = None
     for f in files:
         doc = {"title": data["title"], "quality": f.get("quality") or "HD", "photo_id": data["photo_id"], "file_id": f["file_id"], "file_type": f["file_type"], "year": data.get("year", "N/A"), "categories": selected_cats, "clicks": 0, "views": 0, "created_at": datetime.datetime.utcnow()}
@@ -2478,6 +2480,7 @@ async def action_add_file_only(c: types.CallbackQuery, state: FSMContext):
     # 🆕 মাল্টি-কোয়ালিটি: সব ফাইল একই টাইটেলে আলাদা ডক হিসেবে জমে (দেখুন action_new_broadcast)
     # 🆕 ছোট→বড় ক্রমেই DB-তে জমবে (480p → 720p → 1080p / EP 1 → EP 10)
     files = _sorted_upload_files(data.get("files") or [{"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": data.get("quality") or "HD"}])
+    await _mark_new_ep_if_existing(data["title"])  # 🎞 আগের সিরিজে নতুন EP এলে ২৪ ঘণ্টার অটো-উল্টানো চালু
     for f in files:
         await db.movies.insert_one({"title": data["title"], "quality": f.get("quality") or "HD", "photo_id": data["photo_id"], "file_id": f["file_id"], "file_type": f["file_type"], "year": data.get("year", "N/A"), "categories": selected_cats, "clicks": 0, "views": 0, "created_at": datetime.datetime.utcnow()})
 
@@ -2842,6 +2845,28 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     <button class="btn btn-grad" onclick="saveSeriesPerPage()" style="padding:8px 14px;"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
                     <span class="sub" style="font-size:12px; color:var(--mut);">১–৫০ (ডিফল্ট ১০)। বট কমান্ড /setseriespage-এর সাথে সিঙ্ক করা। ইউজাররা চিপ/তীর দিয়ে পেজ সুইচ করবে, ⇅ Latest/Oldest দিয়ে ক্রম বদলাবে।</span>
                 </div>
+                <!-- 🧭 ডিসপ্লে সেটিংস (নতুন — মালিকের নির্দেশ): ডাউনলোড লিস্টের ডিফল্ট ক্রম, কম্বাইন্ড-ফাইলের অবস্থান,
+                     নতুন EP-তে ২৪ ঘণ্টার অটো-উল্টানো — সব অ্যাডমিনের হাতে -->
+                <div class="row" style="margin-top:16px; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <label style="font-size:13px; font-weight:700;">🧭 ডিসপ্লে সেটিংস — ডাউনলোড লিস্টের ডিফল্ট ক্রম:</label>
+                    <select id="defOrderSelect" style="padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.05); color:#fff; font-weight:700;">
+                        <option value="old">Oldest first — ছোট→বড় (EP 1 → 10, 480p → 1080p)</option>
+                        <option value="new">Newest first — বড়→ছোট (EP 10 → 1, 1080p → 480p)</option>
+                    </select>
+                </div>
+                <div class="row" style="margin-top:10px; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <label style="font-size:13px; font-weight:700;">🎞 কম্বাইন্ড/কম্বো ফাইল (যেমন EP 121-128 Combo) থাকবে:</label>
+                    <select id="comboPosSelect" style="padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.05); color:#fff; font-weight:700;">
+                        <option value="bottom">সবার নিচে (ডিফল্ট)</option>
+                        <option value="top">সবার উপরে</option>
+                    </select>
+                </div>
+                <div class="row" style="margin-top:10px; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <label style="font-size:13px; font-weight:700;">⚡ নতুন EP দিলে ২৪ ঘণ্টার জন্য নতুন-আগে (Newest first) দেখানো:</label>
+                    <button class="btn" id="autoFlipBtn" onclick="toggleAutoFlip()" style="padding:8px 14px;"></button>
+                    <button class="btn btn-grad" onclick="saveDisplaySettings()" style="padding:8px 14px;"><i class="fa-solid fa-floppy-disk"></i> সেটিংস সেভ করুন</button>
+                    <span class="sub" style="font-size:12px; color:var(--mut);">চালু থাকলে আগের সিরিজে নতুন এপিসোড যোগ হওয়ার ২৪ ঘণ্টা পর্যন্ত ওই সিরিজের লিস্ট নতুন-আগে দেখাবে (NEW-ট্যাগ এপিসোড সাথে সাথে চোখে পড়বে), তারপর আবার ডিফল্ট ক্রমে ফিরে যাবে। ইউজাররা ⇅ বাটনে যেকোনো সময় নিজের পছন্দমতো ক্রম বদলাতে পারবে।</span>
+                </div>
                 <!-- 🎧 অ্যাডমিন কন্টাক্ট (নতুন): অ্যাপের Request-এর পাশের 🎧 বাটনের ৪-অপশন মেনু এই ইউজারনেমে মেসেজ খোলে -->
                 <div class="row" style="margin-top:16px; align-items:center; gap:10px; flex-wrap:wrap;">
                     <label style="font-size:13px; font-weight:700;">🎧 অ্যাডমিন কন্টাক্ট — সাপোর্ট-মেনুর ৪ অপশন যেখানে মেসেজ যাবে:</label>
@@ -2912,7 +2937,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 if (name === 'overview') { fetchStats(); fetchFunnel(); }
                 if (name === 'ads') fetchConfig();
                 if (name === 'gate') { fetchConfig(); loadSeriesPerPage(); }  // 🎬 সিরিজ পেজিনেশন সেটিং-ও লোড
-                if (name === 'gate') { loadAdminContact(); }  // 🎧 অ্যাডমিন কন্টাক্ট সেটিং-ও লোড
+                if (name === 'gate') { loadAdminContact(); loadDisplaySettings(); }  // 🎧 অ্যাডমিন কন্টাক্ট + 🧭 ডিসপ্লে সেটিংস-ও লোড
                 if (name === 'requests') loadRequests();  // 📩 রিকোয়েস্ট ট্যাব খুললেই লোড (নতুন)
             }
 
@@ -3003,6 +3028,27 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 try { const res = await fetch('/api/admin/series-per-page', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({value: v}) });
                     const d = await res.json(); if (d.ok) showToast('✅ সেভ হয়েছে — এখন পপ-আপে প্রতি পেজে ' + d.value + 'টি এপিসোড', true); else showToast('❌ ব্যর্থ', false);
                 } catch(e) { showToast('❌ এরর', false); } }
+            /* ═══ 🧭 ডিসপ্লে সেটিংস (নতুন — মালিকের নির্দেশ) ═══
+               ডাউনলোড লিস্টের ডিফল্ট ক্রম (Oldest/Newest first) + কম্বাইন্ড-ফাইলের অবস্থান (নিচে/উপরে)
+               + নতুন EP দিলে ২৪ ঘণ্টার অটো-উল্টানো চালু/বন্ধ — সব অ্যাডমিন এখান থেকে কন্ট্রোল করবে */
+            let __autoFlipOn = true;
+            function paintAutoFlip() { const b = document.getElementById('autoFlipBtn'); if (b) { b.textContent = __autoFlipOn ? '⚡ চালু আছে' : '⛔ বন্ধ আছে'; b.className = 'btn ' + (__autoFlipOn ? 'btn-grad' : 'btn-ghost'); } }
+            function toggleAutoFlip() { __autoFlipOn = !__autoFlipOn; paintAutoFlip(); }
+            async function loadDisplaySettings() {
+                try { const res = await fetch('/api/admin/display-settings'); const d = await res.json(); if (!d.ok) return;
+                    document.getElementById('defOrderSelect').value = d.series_default_order;
+                    document.getElementById('comboPosSelect').value = d.combo_position;
+                    __autoFlipOn = d.auto_flip_on_new !== false; paintAutoFlip();
+                } catch(e) {}
+            }
+            async function saveDisplaySettings() {
+                try { const res = await fetch('/api/admin/display-settings', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
+                        series_default_order: document.getElementById('defOrderSelect').value,
+                        combo_position: document.getElementById('comboPosSelect').value,
+                        auto_flip_on_new: __autoFlipOn }) });
+                    const d = await res.json(); if (d.ok) showToast('✅ ডিসপ্লে সেটিংস সেভ হয়েছে — অ্যাপে ৫ মিনিটের মধ্যে কাজ করবে', true); else showToast('❌ ব্যর্থ', false);
+                } catch(e) { showToast('❌ এরর', false); }
+            }
             /* 🎧 অ্যাডমিন কন্টাক্ট — অ্যাপের সাপোর্ট-মেনু (Request-এর পাশের 🎧 বাটন) যে অ্যাকাউন্টে মেসেজ খুলবে */
             async function saveAdminContact() {
                 const v = document.getElementById('adminContactInput').value.trim().replace(/^@+/, '');
@@ -3111,7 +3157,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 try { const res = await fetch('/api/admin/request/' + id, { method: 'DELETE' }); const d = await res.json(); if (d.ok) { allRequests = allRequests.filter(x => x._id !== id); renderRequests(); showToast('🗑️ মুছে ফেলা হয়েছে', true); } } catch(e) {} }
 
             /* ═══ BOOT ═══ */
-            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage(); loadPinned(); loadAdminContact();  // 🎬 সিরিজ পেজিনেশন + 📌 পিন লিস্ট + 🎧 অ্যাডমিন কন্টাক্ট বুটে লোড
+            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage(); loadDisplaySettings(); loadPinned(); loadAdminContact();  // 🎬 সিরিজ পেজিনেশন + 🧭 ডিসপ্লে সেটিংস + 📌 পিন লিস্ট + 🎧 অ্যাডমিন কন্টাক্ট বুটে লোড
             setInterval(fetchStats, 60000); setInterval(fetchFunnel, 120000);
         </script>
     </body></html>'''
@@ -3299,6 +3345,28 @@ async def set_series_per_page(value: int = Body(..., embed=True), auth: bool = D
     v = min(50, max(1, int(value)))
     await db.settings.update_one({"id": "series_per_page"}, {"$set": {"value": v}}, upsert=True)
     return {"ok": True, "value": v}
+
+# 🧭 ডিসপ্লে সেটিংস (নতুন — মালিকের নির্দেশ): ডাউনলোড লিস্টের ডিফল্ট ক্রম (Oldest/Newest first),
+# কম্বাইন্ড/কম্বো ফাইল সবার নিচে নাকি উপরে, আর নতুন EP দিলে ২৪ ঘণ্টার জন্য অটো-উল্টানো চালু/বন্ধ
+@app.get("/api/admin/display-settings")
+async def get_display_settings(auth: bool = Depends(verify_admin)):
+    o = await get_setting("series_default_order", "old")
+    c = await get_setting("combo_position", "bottom")
+    a = await get_setting("auto_flip_on_new", True)
+    return {"ok": True,
+            "series_default_order": "new" if str(o).lower() == "new" else "old",
+            "combo_position": "top" if str(c).lower() == "top" else "bottom",
+            "auto_flip_on_new": False if str(a).lower() in ("false", "0", "off", "no") else bool(a)}
+
+@app.post("/api/admin/display-settings")
+async def set_display_settings(d: dict = Body(...), auth: bool = Depends(verify_admin)):
+    order = str(d.get("series_default_order") or "old").lower()
+    combo = str(d.get("combo_position") or "bottom").lower()
+    await db.settings.update_one({"id": "series_default_order"}, {"$set": {"value": "new" if order == "new" else "old"}}, upsert=True)
+    await db.settings.update_one({"id": "combo_position"}, {"$set": {"value": "top" if combo == "top" else "bottom"}}, upsert=True)
+    if d.get("auto_flip_on_new") is not None:
+        await db.settings.update_one({"id": "auto_flip_on_new"}, {"$set": {"value": bool(d["auto_flip_on_new"])}}, upsert=True)
+    return {"ok": True}
 
 # ==========================================
 # 🎬 সিরিজ পেজিনেশন + 🏷️ সিরিজ ট্যাগ (নতুন ফিচার — আগের সব কমান্ড অক্ষত)
@@ -4263,7 +4331,7 @@ async def web_ui(request: Request):
                 <div class="cat-chip" onclick="filterCat('Bangla', this)">Bangla</div>
                 <div class="cat-chip" onclick="filterCat('Bangla Dubbed', this)">Bangla Dubbed</div>
                 <div class="cat-chip" onclick="filterCat('Hindi Dubbed', this)">Hindi Dubbed</div>
-                <div class="cat-chip" onclick="filterCat('Hollywood', this)">Hollywood</div>
+                <div class="cat-chip" onclick="filterCat('English', this)">English</div>
                 <div class="cat-chip" onclick="filterCat('Web Series', this)">Web Series</div>
                 <div class="cat-chip" onclick="filterCat('K-Drama', this)">K-Drama</div>
                 <div class="cat-chip" onclick="filterCat('Anime', this)">Anime</div>
@@ -4394,7 +4462,7 @@ async def web_ui(request: Request):
                 ta: "🇮🇳 Tamil",
                 ml: "🇮🇳 Malayalam",
                 kn: "🇮🇳 Kannada",
-                en: "🌐 Hollywood",
+                en: "🌐 English",
                 ko: "🇰🇷 Korean"
               };
 
@@ -4662,7 +4730,7 @@ async def web_ui(request: Request):
         <div id="tabHistory" class="page-section">
             <div class="details-topbar">
                 <button class="back-btn" onclick="switchTab('home')"><i class="fa-solid fa-arrow-left"></i></button>
-                <div class="details-topbar-title">🕒 আপনার দেখার হিস্ট্রি</div>
+                <div class="details-topbar-title">🕒 আপনার দেখার হিস্ট্রি — মোট <span id="histCountNum">০</span>টি</div>
             </div>
             <div class="sec-head-flex" style="padding: 10px 15px 6px;">
                 <span style="font-size: 12px; color: #7c8db5; font-weight: 600;">আপনি এ পর্যন্ত যত মুভি খুলেছেন সব এখানে জমা থাকে</span>
@@ -4930,7 +4998,7 @@ async def web_ui(request: Request):
             let activeCat = "Home"; let userFavs = []; let active18Btn = null; let activeFileId = null; let activeIsAdult = false; let adStartTime = 0; let currentViewMovies = [];
             // 🔙 ডিটেইলস খোলার আগের ট্যাব + স্ক্রল পজিশন — ব্যাক করলে সেখানেই ফেরা যাবে
             let detailsReturnTab = 'home'; let detailsReturnScroll = 0;
-            let adRound = 0; let adCountdownTimer = null; let adSettings = {ad_count: 1, ad_wait: 10, series_per_page: 10, active_link: '', active_adult_link: ''}; let adAwayMs = 0; let adAwayStart = null; let adWasHidden = false;
+            let adRound = 0; let adCountdownTimer = null; let adSettings = {ad_count: 1, ad_wait: 10, series_per_page: 10, series_default_order: 'old', combo_position: 'bottom', auto_flip_on_new: true, active_link: '', active_adult_link: ''}; let adAwayMs = 0; let adAwayStart = null; let adWasHidden = false;
             // 📡 অটো-সেন্ড ফ্লো গার্ড: ১০ সেকেন্ড শেষ + অ্যাপে ফিরতেই একবারই "Sending File..." ট্রিগার হবে (ডাবল-ট্রিগার আটকায়)
             let adAutoTriggered = false;
             // 🛡️ সার্ভার-সাইড গেট স্টেট: লিংক সার্ভার দেয় (/api/ad/start), সময় সার্ভারই যাচাই করে (/api/ad/verify)
@@ -5001,7 +5069,7 @@ async def web_ui(request: Request):
                 'Bangla':        ['fa-clapperboard', '🇧🇩 বাংলা মুভি'],
                 'Bangla Dubbed': ['fa-clapperboard', '🇧🇩 বাংলা ডাবড মুভি'],
                 'Hindi Dubbed':  ['fa-clapperboard', '🇮🇳 হিন্দি ডাবড মুভি'],
-                'Hollywood':     ['fa-clapperboard', '🌐 হলিউড মুভি'],
+                'English':       ['fa-clapperboard', '🌐 English মুভি'],
                 'Web Series':    ['fa-tv', '📺 ওয়েব সিরিজ'],
                 'K-Drama':       ['fa-tv', '🇰🇷 কে-ড্রামা'],
                 'Anime':         ['fa-dragon', '🇯🇵 অ্যানিমে'],
@@ -5251,7 +5319,8 @@ async def web_ui(request: Request):
 
                 // 🏷️ পোস্টারের উপরে ক্যাটাগরি-ব্যাজ (মালিকের নির্দেশ): ফ্রেন্ড-স্টাইল ফিল্ড গ্রেডিয়েন্ট-পিল,
                 // সাদা লেখা — এক সারিতে পাশাপাশি; "Adult Content" দেখানো হয় ছোট লাল "18+" পিল হিসেবে
-                let catList = (m.categories || []).map(function(c) { return c === 'Adult Content' ? '18+' : c; });
+                // 🆕 "Hollywood" ক্যাটাগরির নাম এখন সব জায়গায় "English" (পুরনো ডাটাও English দেখাবে)
+                let catList = (m.categories || []).map(function(c) { return c === 'Adult Content' ? '18+' : catDisp(c); });
                 /* 🛠 মালিকের রিকোয়েস্ট: "+N" পিল বাদ — যতগুলো ক্যাটাগরি আছে সবগুলোই ট্যাগ হিসেবে দেখাবে */
                 let catPills = catList.map(function(c) { return '<span class="poster-cat' + (c === '18+' ? ' adult' : '') + '">' + c + '</span>'; }).join('');
                 let pills = qualityPillsFrom(filesArr.map(function(f) { return f.quality; }), m.quality);
@@ -5306,9 +5375,26 @@ async def web_ui(request: Request):
                 renderSeriesPage(1);
             }
 
+            /* 🎞 কম্বাইন্ড/কম্বো ফাইল চেনা (মালিকের নির্দেশ — ওগুলো সবসময় লিস্টের এক প্রান্তে থাকবে):
+               'EP 121-128 Combo', 'EP 129-134 Combined', 'Season 1 Combined', 'সিজন 1 কম্বাইন্ড',
+               'EP 01-05' (রেঞ্জ-পার্ট) — combo/combined/কম্বাইন্ড/সম্পূর্ণ/season শব্দ থাকা, অথবা
+               একই লেবেলে দুই-সংখ্যার ঊর্ধ্বমুখী রেঞ্জ (EP 129-134) থাকলেই কম্বাইন্ড। '1080p', 'EP 5' — না। */
+            function isComboToken(q) {
+                const s = String(q || '');
+                if (/combo|combined|কম্বাইন্ড|সম্পূর্ণ|সম্পুর্ণ|season|সিজন/i.test(s)) return true;
+                const nums = s.match(/\\d+/g) || [];
+                return nums.length >= 2 && parseInt(nums[1], 10) > parseInt(nums[0], 10);
+            }
+
             function renderSeriesPage(page) {
                 const st = seriesState, perPage = Math.max(1, st.perPage || 10);
-                const total = st.files.length;
+                // 🎞 কম্বাইন্ড/কম্বো ফাইল আলাদা করা — EP-পেজিনেশন শুধু আলাদা এপিসোডগুলোর উপর চলে;
+                // কম্বাইন্ডগুলো সবসময় লিস্টের এক প্রান্তে (ডিফল্ট সবার নিচে, অ্যাডমিন চাইলে সবার উপরে) —
+                // ⇅ ক্রম উল্টালেও এদের অবস্থান বদলায় না ("কম্বাইন্ড সবসময় নিচে ফ্লোতে থাকবে" — মালিকের নির্দেশ)
+                const comboPos = (adSettings.combo_position === 'top') ? 'top' : 'bottom';
+                const normalFiles = st.files.filter(function(f) { return !isComboToken(f.quality); });
+                const comboFiles = st.files.filter(function(f) { return isComboToken(f.quality); });
+                const total = normalFiles.length;
                 const totalPages = Math.max(1, Math.ceil(total / perPage));
                 if (page < 1) page = 1;
                 if (page > totalPages) page = totalPages;
@@ -5318,13 +5404,16 @@ async def web_ui(request: Request):
                 let pageFiles, lo, hi;
                 if (desc) {
                     hi = total - (page - 1) * perPage; lo = Math.max(1, hi - perPage + 1);
-                    pageFiles = st.files.slice(Math.max(0, total - page * perPage), total - (page - 1) * perPage).slice().reverse();
+                    pageFiles = normalFiles.slice(Math.max(0, total - page * perPage), total - (page - 1) * perPage).slice().reverse();
                 } else {
                     lo = (page - 1) * perPage + 1; hi = Math.min(page * perPage, total);
-                    pageFiles = st.files.slice(lo - 1, hi);
+                    pageFiles = normalFiles.slice(lo - 1, hi);
                 }
-                // 🏷️ NEW/END ব্যাজ সর্বশেষ এপিসোডের বাটনে বসবে — ক্রম উল্টালেও ব্যাজ এপিসোড ফলো করে (রেফারেন্সের মতো)
-                const newEpId = total ? st.files[total - 1].id : null;
+                // 🏷️ NEW/END ব্যাজ সর্বশেষ (আলাদা) এপিসোডের বাটনে বসবে — ক্রম উল্টালেও ব্যাজ এপিসোড ফলো করে (রেফারেন্সের মতো)
+                const newEpId = total ? normalFiles[total - 1].id : null;
+                // ⇅ ক্রম-টগলের লেখা/আইকন — বর্তমান ক্রমই বাটনে দেখায় (রেফারেন্স: "Oldest first / Newest first")
+                const orderTxt = desc ? 'Newest first' : 'Oldest first';
+                const orderIcon = desc ? 'arrow-down-short-wide' : 'arrow-up-short-wide';
                 let btnsHtml = pageFiles.map(function(f, i) {
                     let isFree = f.is_unlocked || isUserVip;
                     let fq = (f.quality && f.quality !== 'Main') ? f.quality : 'HD';
@@ -5340,15 +5429,31 @@ async def web_ui(request: Request):
                         else { s = (p - 1) * perPage + 1; e = Math.min(p * perPage, total); range = s + '-' + e; }
                         chips += `<button class="ep-page-chip ${p === page ? 'active' : ''}" onclick="renderSeriesPage(${p})">${st.label ? st.label + ' ' : ''}${range}</button>`;
                     }
-                    const orderTxt = desc ? 'Latest' : 'Oldest';  // রেফারেন্সের মতো ইংরেজি লেখা (বাংলা নয় — মালিকের নির্দেশ)
-                    const orderIcon = desc ? 'arrow-down-short-wide' : 'arrow-up-short-wide';
+                    const orderIcon2 = desc ? 'arrow-down-short-wide' : 'arrow-up-short-wide';
                     btnsHtml = `<div class="ep-pagination">
                             <button class="ep-nav-btn" ${page <= 1 ? 'disabled' : ''} onclick="renderSeriesPage(${page - 1})" aria-label="Previous page"><i class="fa-solid fa-chevron-left"></i></button>
                             <div class="ep-chip-row">${chips}</div>
                             <button class="ep-nav-btn" ${page >= totalPages ? 'disabled' : ''} onclick="renderSeriesPage(${page + 1})" aria-label="Next page"><i class="fa-solid fa-chevron-right"></i></button>
-                            <button class="ep-order-btn" onclick="toggleSeriesOrder()" title="Toggle episode order"><i class="fa-solid ${orderIcon}"></i> ${orderTxt}</button>
+                            <button class="ep-order-btn" onclick="toggleSeriesOrder()" title="Toggle episode order"><i class="fa-solid ${orderIcon2}"></i> ${orderTxt}</button>
                         </div>
                         <div class="ep-page-indicator"><i class="fa-regular fa-file-lines"></i> Page ${page}/${totalPages} &nbsp;•&nbsp; <i class="fa-solid fa-clapperboard"></i> ${total} ${st.label === 'Part' ? 'Parts' : 'Episodes'}</div>` + btnsHtml;
+                } else if (total > 1) {
+                    // 🧭 এক-পেজের লিস্টেও ক্রম-টগল কর্নারে থাকবে (রেফারেন্সের মতো — ৫টা EP এক পেজে হলেও
+                    // ইউজার Oldest first ↔ Newest first উল্টাতে পারবে)
+                    btnsHtml = `<div class="ep-pagination" style="justify-content:flex-end;">
+                            <span class="ep-page-indicator" style="background:none; border:none; padding:0;"><i class="fa-solid fa-clapperboard"></i> ${total} ${st.label === 'Part' ? 'Parts' : 'Episodes'}</span>
+                            <button class="ep-order-btn" onclick="toggleSeriesOrder()" title="Toggle episode order"><i class="fa-solid ${orderIcon}"></i> ${orderTxt}</button>
+                        </div>` + btnsHtml;
+                }
+                // 🎞 কম্বাইন্ড/কম্বো বাটনগুলো — ডিফল্টে সবার নিচে (অ্যাডমিন 'উপরে' সেট করলে সবার উপরে);
+                // পেজিনেশনের বাইরে — যে পেজে থাকুক ইউজার কম্বাইন্ড ফাইলটা সাথে সাথে দেখতে পাবে
+                if (comboFiles.length) {
+                    const comboHtml = comboFiles.map(function(f) {
+                        let isFree = f.is_unlocked || isUserVip;
+                        let fq = (f.quality && f.quality !== 'Main') ? f.quality : 'HD';
+                        return `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" onclick="handleFileClick('${f.id}', ${isFree ? 'true' : 'false'}, ${st.isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${fq}</span><i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
+                    }).join('');
+                    btnsHtml = (comboPos === 'top') ? (comboHtml + btnsHtml) : (btnsHtml + comboHtml);
                 }
                 document.getElementById('fileButtonsContainer').innerHTML = btnsHtml;
                 // অ্যাক্টিভ চিপটা চিপ-রো-তে মাঝখানে এনে দেখানো (বড় সিরিজে সুবিধা)
@@ -5424,6 +5529,9 @@ async def web_ui(request: Request):
             function fmtCount(n) { n = n || 0; if (n >= 1000000) return (n/1000000).toFixed(1) + 'M'; if (n >= 1000) return (n/1000).toFixed(1) + 'K'; return String(n); }
             // 🆕 বাংলা সংখ্যা (১ ২ ৩...) — আজকের আপলোড কাউন্ট-ব্যাজে ব্যবহার হয় (মালিকের নির্দেশ)
             function bnDigit(n) { const mp = {'0':'০','1':'১','2':'২','3':'৩','4':'৪','5':'৫','6':'৬','7':'৭','8':'৮','9':'৯'}; return String(n).replace(/[0-9]/g, function(d) { return mp[d] || d; }); }
+            /* 🆕 ক্যাটাগরি-নাম ম্যাপিং (মালিকের নির্দেশ): "Hollywood" ক্যাটাগরির নাম এখন সব জায়গায় "English" —
+               পুরনো মুভিগুলোতে DB-তে Hollywood ট্যাগ থাকলেও ডিসপ্লেতে English দেখাবে (ফিল্টারে দুটোই মেলে) */
+            function catDisp(c) { return c === 'Hollywood' ? 'English' : c; }
 
             function renderDetailsPage(m) {
                 document.getElementById('detailImg').src = `/api/image/${m.photo_id}`;
@@ -5440,7 +5548,7 @@ async def web_ui(request: Request):
                 let qualsShow = epMeta ? quals.filter(function(q) { return !/^(?:EP|AP|Episode)\\s*[._\\-#]?\\s*\\d/i.test(String(q)); }) : quals;
                 let qualsText = epMeta ? [epMeta].concat(qualsShow).join(' • ') : quals.join(' • ');
                 document.getElementById('detailMeta').innerHTML = `<span>${m.year || 'N/A'}</span> • <span><i class="fa-solid fa-clapperboard"></i> ${qualsText}</span> • <span><i class="fa-solid fa-eye"></i> <b id="detailViewsNum">${m.views || 0}</b> বার দেখা হয়েছে</span>`;
-                document.getElementById('detailCats').innerHTML = (m.categories || []).map(function(c) { return `<span class="movie-cat-tag">${c}</span>`; }).join(' ');
+                document.getElementById('detailCats').innerHTML = (m.categories || []).map(function(c) { return `<span class="movie-cat-tag">${catDisp(c)}</span>`; }).join(' ');
 
                 let isAdult = (m.categories && m.categories.indexOf("Adult Content") !== -1) || (m.title && m.title.toUpperCase().indexOf('18+') !== -1);
                 activeIsAdult = isAdult;
@@ -5458,10 +5566,15 @@ async def web_ui(request: Request):
                     seriesState.tag = m.tag || '';
                     // একই মুভি + একই সোর্সে আবার রেন্ডার হলে (স্ট্যাট রিলোড) ইউজারের বেছে নেওয়া ক্রম থাকে;
                     // নতুন মুভি বা সোর্স বদলালে (হোম ↔ সার্চ ইত্যাদি) সোর্স অনুযায়ী ডিফল্ট ক্রমে ফিরে যায়
-                    // 🆕 ডিফল্ট ক্রম এখন সব সোর্সে 'old' (ছোট→বড়): 480p → 720p → 1080p আর EP 1 → EP 10
-                    //    (মালিকের নির্দেশ: ডাউনলোড স্টোরে 1080p আগে এসে উল্টো ক্রম দেখাবে না);
-                    //    ⇅ বাটনে ইউজার চাইলে এখনো Latest-first-এ টগল করতে পারবে
-                    if (seriesState.key !== detailTitle(m) || seriesState.src !== activeDetailSrc) { seriesState.key = detailTitle(m); seriesState.src = activeDetailSrc; seriesState.order = 'old'; }
+                    // 🧭 ডিফল্ট ক্রম এখন অ্যাডমিন প্যানেল থেকে কন্ট্রোল হয় (ডিফল্ট 'old' = ছোট→বড়: EP 1 → 10,
+                    //    480p → 1080p); ⚡ চালু থাকলে আগের সিরিজে নতুন EP যোগ হওয়ার ২৪ ঘণ্টা পর্যন্ত অটো 'new'
+                    //    (মালিকের নির্দেশ: "৬ নাম্বার এপিসোড শেয়ার করলে উল্টানো হয়ে যাবে — একদিনের জন্য,
+                    //    NEW-ট্যাগ এপিসোড ইউজার সাথে সাথে পাবে; পরে নিজে থেকেই ডিফল্টে ফিরে যাবে");
+                    //    ⇅ বাটনে ইউজার যেকোনো সময় নিজের পছন্দমতো টগল করতে পারবে
+                    if (seriesState.key !== detailTitle(m) || seriesState.src !== activeDetailSrc) {
+                        seriesState.key = detailTitle(m); seriesState.src = activeDetailSrc;
+                        seriesState.order = (adSettings.auto_flip_on_new !== false && m.auto_new_first) ? 'new' : (adSettings.series_default_order === 'new' ? 'new' : 'old');
+                    }
                     renderSeriesPage(1);
                 } else {
                     let isFree = isUserVip;
@@ -6249,6 +6362,9 @@ async def web_ui(request: Request):
             function renderHistoryTab() {
                 const list = document.getElementById('movieListHistory');
                 if (!list) return;
+                // 🆕 হিস্ট্রি-কাউন্ট (মালিকের নির্দেশ): "আপনার হিস্ট্রি — মোট Xটি" — ক্লিয়ার করলে ০ দেখাবে
+                const cnt = document.getElementById('histCountNum');
+                if (cnt) cnt.innerText = bnDigit(historyMovies.length);
                 if (!historyMovies.length) { list.innerHTML = '<p style="text-align:center; color:#64748b; padding:30px;">এখনো কোনো হিস্ট্রি নেই! মুভি দেখা শুরু করুন 🎬</p>'; return; }
                 window.__histMovies = historyMovies;
                 list.innerHTML = historyMovies.map(function(m, i) { return histCardHTML(m, i, true); }).join('');
@@ -6667,6 +6783,9 @@ async def web_ui(request: Request):
                     adSettings.active_link = s.active_link || '';
                     adSettings.active_adult_link = s.active_adult_link || '';
                     adSettings.series_per_page = Math.max(1, s.series_per_page || 10);  // 🎬 সিরিজ পেজিনেশন সেটিং (অ্যাডমিন সেট করেন)
+                    adSettings.series_default_order = (s.series_default_order === 'new') ? 'new' : 'old';  // 🧭 ডাউনলোড লিস্টের ডিফল্ট ক্রম (অ্যাডমিন সেট করেন)
+                    adSettings.combo_position = (s.combo_position === 'top') ? 'top' : 'bottom';  // 🎞 কম্বাইন্ড ফাইল সবার উপরে/নিচে (অ্যাডমিন সেট করেন)
+                    adSettings.auto_flip_on_new = (s.auto_flip_on_new !== false);  // ⚡ নতুন EP-তে ২৪ ঘণ্টার অটো-উল্টানো (অ্যাডমিন চালু/বন্ধ করেন)
                     // 🎛️ ব্যানার-টগল: OFF হলে সব ব্যানার স্লট বন্ধ + টপ-অ্যাড-বার লুকাও
                     AD_BANNERS_ON = (s.banners !== false);
                     if (!AD_BANNERS_ON) {
@@ -6774,6 +6893,28 @@ def sort_series_files(files):
 
 # 🏷️ সিরিজ ট্যাগ (NEW/END): টাইটেল-ভিত্তিক ট্যাগ মুভি-লিস্ট রেসপন্সের সাথেই এমবেড হয় —
 # ইউজারের ব্রাউজার থেকে অতিরিক্ত কোনো রিকোয়েস্ট লাগে না (ব্যান্ডউইথ-জিরো সিস্টেম অক্ষত)
+def _auto_new_first(new_ep_at):
+    """🎞 নতুন এপিসোড যোগ হওয়ার ২৪ ঘণ্টার মধ্যে থাকলে True — ওয়েব অ্যাপ ওই সিরিজের ডাউনলোড-লিস্ট
+    অটোমেটিক 'নতুন আগে' (Newest first) ক্রমে দেখাবে (মালিকের নির্দেশ: "৬ নাম্বার এপিসোড শেয়ার করলে
+    উল্টানো হয়ে যাবে — একদিনের জন্য"), ২৪ ঘণ্টা পর নিজে থেকেই অ্যাডমিন-সেট ডিফল্ট ক্রমে ফিরে যায়।"""
+    try:
+        if not isinstance(new_ep_at, datetime.datetime): return False
+        return (datetime.datetime.utcnow() - new_ep_at) < datetime.timedelta(hours=24)
+    except Exception:
+        return False
+
+async def _mark_new_ep_if_existing(title):
+    """🎞 নতুন EP আগের সিরিজে (একই টাইটেল DB-তে আগে থেকেই আছে) যোগ হলে ওই টাইটেলের সব ডকে
+    new_ep_at বসায় — এর ভিত্তিতে ওয়েব অ্যাপ ২৪ ঘণ্টার জন্য 'নতুন আগে' ক্রম দেখায়। নতুন পোস্টে
+    (টাইটেল আগে নেই) কিছু করার দরকার নেই — সে EP 1 থেকেই দেখাবে।"""
+    try:
+        t = (title or "").strip()
+        if not t: return
+        if await db.movies.count_documents({"title": t}, limit=1) == 0: return
+        await db.movies.update_many({"title": t}, {"$set": {"new_ep_at": datetime.datetime.utcnow()}})
+    except Exception as e:
+        print(f"⚠️ new_ep_at mark error: {e}")
+
 async def attach_series_tags(movies):
     try:
         titles = []
@@ -6806,7 +6947,8 @@ async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home
         match_stage = {"$or": ADULT_MATCH_OR}
     else:
         if q: match_stage["title"] = {"$regex": q, "$options": "i"}
-        if cat and cat != "Home": match_stage["categories"] = {"$in": [cat]}
+        # 🆕 "English" পিলে Hollywood-ট্যাগ করা পুরনো মুভিও দেখাবে (ক্যাটাগরির নাম Hollywood → English হয়েছে)
+        if cat and cat != "Home": match_stage["categories"] = {"$in": ["English", "Hollywood"]} if cat == "English" else {"$in": [cat]}
         # 🔞 অ্যাডাল্ট মুভি আবার হোম/ক্যাটাগরি/সার্চ ফিডেই থাকবে (মালিকের নতুন নির্দেশ) —
         #    তবে ১৮+ ভেরিফাই না-করা ইউজারের কাছে কার্ড ব্লার + "18+" ব্যাজ দেখাবে (কার্ডে ক্লিক করলেই বয়স-মোডাল),
         #    ভেরিফাই করা ইউজার (Yes চেপেছে) সবকিছু স্বাভাবিকভাবেই দেখতে পাবে। ব্লার-লজিক মিনি-অ্যাপের কার্ডে।
@@ -6816,7 +6958,7 @@ async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home
     
     pipeline = [
         {"$match": match_stage}, {"$sort": {"created_at": -1}},  # 🛠 নতুন-ডক-আগে: $first সর্বশেষ আপলোডের পুরো ক্যাটাগরি নেয় (নইলে পুরনো ডকের ১-ক্যাটাগরি দেখায়)
-        {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}, 
+        {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "new_ep_at": {"$max": "$new_ep_at"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
         {"$sort": {"created_at": -1}}, {"$skip": (page - 1) * limit}, {"$limit": limit},
         {"$addFields": {"title": "$_id"}}  # <--- এই লাইনটি যোগ করা হয়েছে
     ]
@@ -6824,6 +6966,7 @@ async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home
     for m in movies:
         m["is_adult"] = is_adult_movie(m)
         m["files"] = sort_series_files(m["files"])  # 🎬 এপিসোড ন্যাচারাল সর্ট (EP 1,2,...10) — শুধু দেখানোর ক্রম
+        m["auto_new_first"] = _auto_new_first(m.pop("new_ep_at", None))  # 🎞 নতুন EP-তে ২৪ ঘণ্টার অটো-উল্টানো ফ্ল্যাগ
         # নিচের লাইনে movie_id কনভার্সন করা হয়েছে, এটি ঠিক আছে কিন্তু চেক করে দেখুন
         for f in m["files"]: 
             # ফাইল আনলক চেক
@@ -6862,12 +7005,13 @@ async def get_single_movie(movie_id: str, uid: int = 0):
         # একই টাইটেলের সব ফাইল একত্র করা (লিস্ট API-এর গ্রুপ ফরম্যাটেই)
         pipeline = [
             {"$match": {"title": movie["title"]}}, {"$sort": {"created_at": -1}},
-            {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}
+            {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "new_ep_at": {"$max": "$new_ep_at"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}
         ]
         movies = await db.movies.aggregate(pipeline).to_list(1)
         if not movies: return {"movie": None}
         m = movies[0]; m["title"] = m["_id"]; m["is_adult"] = is_adult_movie(m)
         m["files"] = sort_series_files(m["files"])  # 🎬 এপিসোড ন্যাচারাল সর্ট (ডিপ-লিংকেও ঠিক ক্রম)
+        m["auto_new_first"] = _auto_new_first(m.pop("new_ep_at", None))  # 🎞 নতুন EP-তে ২৪ ঘণ্টার অটো-উল্টানো ফ্ল্যাগ
         for f in m["files"]: f["is_unlocked"] = f["id"] in unlocked_ids
         await attach_series_tags([m])  # 🏷️ NEW/END ট্যাগ এমবেড
         return {"movie": m, "is_new": is_new}
@@ -6887,12 +7031,20 @@ async def get_public_settings():
         sp = await get_setting("series_per_page", 10)
         try: sp = max(1, min(50, int(sp)))
         except: sp = 10
+        # 🧭 ডিসপ্লে সেটিংস (নতুন): ডাউনলোড লিস্টের ডিফল্ট ক্রম + কম্বাইন্ড-ফাইলের অবস্থান + নতুন-EP অটো-উল্টানো
+        def_order = await get_setting("series_default_order", "old")
+        def_order = "new" if str(def_order).lower() == "new" else "old"
+        combo_pos = await get_setting("combo_position", "bottom")
+        combo_pos = "top" if str(combo_pos).lower() == "top" else "bottom"
+        auto_flip = await get_setting("auto_flip_on_new", True)
+        auto_flip = False if str(auto_flip).lower() in ("false", "0", "off", "no") else bool(auto_flip)
         return {"ad_count": ac, "ad_wait": aw, "banners": banners,
                 "series_per_page": sp,
+                "series_default_order": def_order, "combo_position": combo_pos, "auto_flip_on_new": auto_flip,
                 "active_link": (links[0] if links else ""), "active_adult_link": (alinks[0] if alinks else ""),
                 "has_normal": bool(links), "has_adult": bool(alinks)}
     except:
-        return {"ad_count": 1, "ad_wait": 10, "banners": False, "series_per_page": 10, "active_link": "", "active_adult_link": "", "has_normal": False, "has_adult": False}
+        return {"ad_count": 1, "ad_wait": 10, "banners": False, "series_per_page": 10, "series_default_order": "old", "combo_position": "bottom", "auto_flip_on_new": True, "active_link": "", "active_adult_link": "", "has_normal": False, "has_adult": False}
 
 # 🖼️ প্লেসহোল্ডার-পোস্টার (সার্ভার নিজেই সার্ভ করে — বাইরের সার্ভিস মরলেও পোস্টার আর কখনো ভাঙবে না;
 # আগে একটা বাইরের প্লেসহোল্ডার-সার্ভিসে রিডাইরেক্ট হতো — সেটা মরে যাওয়ায় কিছু পোস্টার ব্রোকেন দেখাত)
@@ -7459,12 +7611,13 @@ async def web_details(movie_id: str, uid: int = 0):
         if not movie: return {"movie": None}
         pipeline = [
             {"$match": {"title": movie["title"]}}, {"$sort": {"created_at": -1}},
-            {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}
+            {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "new_ep_at": {"$max": "$new_ep_at"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}
         ]
         rows = await db.movies.aggregate(pipeline).to_list(1)
         if not rows: return {"movie": None}
         m = rows[0]; m["title"] = m["_id"]; m["is_adult"] = is_adult_movie(m)
         m["files"] = sort_series_files(m["files"])  # 🎬 এপিসোড ন্যাচারাল সর্ট
+        m["auto_new_first"] = _auto_new_first(m.pop("new_ep_at", None))  # 🎞 নতুন EP-তে ২৪ ঘণ্টার অটো-উল্টানো ফ্ল্যাগ
         for f in m["files"]: f["is_unlocked"] = False
         if uid != 0:
             time_limit = datetime.datetime.utcnow() - datetime.timedelta(hours=24)
