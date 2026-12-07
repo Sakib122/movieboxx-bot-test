@@ -2961,7 +2961,7 @@ async def web_ui(request: Request):
             header { display: flex; justify-content: flex-start; align-items: center; padding: 12px 15px; border-bottom: 1px solid #1e293b; position: sticky; top: 0; background: rgba(15, 23, 42, 0.95); backdrop-filter: blur(10px); z-index: 1000; cursor: pointer; }
             body.oled-mode header { background: rgba(0, 0, 0, 0.95); border-color: #1a1a1a; }
             .logo { display: flex; align-items: center; font-size: 24px; font-weight: 900; background: linear-gradient(45deg, #ff416c, #ff4b2b); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
-            .page-section { display: none; padding-bottom: 80px; }
+            .page-section { display: none; padding-bottom: 96px; }  /* 🛠 নেভ-বারের নিচে শেষ লাইন ঢাকা পড়ত — পর্যাপ্ত padding */
             .page-section.active { display: block; }
             .cat-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 15px; }
             .cat-chip { background: #1e293b; padding: 6px 12px; border-radius: 18px; white-space: nowrap; cursor: pointer; border: 1px solid #ef4444; font-weight: 700; font-size: 11px; transition: 0.3s; color: #cbd5e1; }
@@ -3240,7 +3240,7 @@ async def web_ui(request: Request):
             @keyframes adArrowVibe { 0%, 100% { transform: translate(0,0) rotate(0deg); } 20% { transform: translate(2px,-2px) rotate(9deg); } 40% { transform: translate(-2px,2px) rotate(-9deg); } 60% { transform: translate(2px,1px) rotate(7deg); } 80% { transform: translate(-2px,-1px) rotate(-6deg); } }
             .btn-ad-unlock { background: linear-gradient(135deg, #10b981, #059669); color: white; box-shadow: 0 6px 18px rgba(16,185,129,.35); animation: greenPulse 1.8s infinite; }
             .btn-ad-tryagain { background: linear-gradient(135deg, #ef4444, #dc2626); color: white; }
-            .search-box { padding: 0 15px 15px; }
+            .search-box { padding: 12px 15px 15px; }  /* 🛠 বাটন-জোড়া ও সার্চ-বক্সের মাঝে ১২px গ্যাপ (লেগে ছিল) */
             .search-input { width: 100%; padding: 14px; border-radius: 12px; border: none; outline: none; background: #1e293b; color: #fff; font-size: 15px; border: 1px solid rgba(167, 139, 250, 0.35); }
             .search-input::placeholder { color: #94A3B8; opacity: 1; }  /* 🛠 মালিকের স্পেক: প্লেসহোল্ডার আর ঝাপসা নয় */
             body.oled-mode .search-input { background: #0a0a0a; border-color: #1a1a1a; }
@@ -3443,7 +3443,7 @@ async def web_ui(request: Request):
             #welcomeScreen { background: radial-gradient(circle at 50% 25%, #0F1E3C 0%, #081222 55%, #04070F 100%) !important; }
             .ws-brand { background: linear-gradient(90deg, #22D3EE, #818CF8, #EF4444, #F59E0B, #22D3EE) !important; background-size: 400% 100% !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; animation: wsColorShift 3.2s linear infinite, pulse 1.5s infinite !important; }
             @keyframes wsColorShift { 0% { background-position: 0% 50%; } 100% { background-position: 400% 50%; } }
-            header { background: rgba(6, 11, 22, 0.96) !important; border-bottom: 1px solid #14203A !important; }
+            header { background: #060B16 !important; border-bottom: 1px solid #14203A !important; }  /* 🛠 সলিড ব্যাকগ্রাউন্ড — স্ক্রলে হেডিং কাটা পরিষ্কার দেখায় */
             body.oled-mode header { background: rgba(3, 5, 9, 0.96) !important; border-color: #101620 !important; }
             .logo { background: linear-gradient(45deg, #22D3EE, #818CF8) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
             #topAdBar { background: rgba(6, 11, 22, 0.97) !important; border-color: #14203A !important; }
@@ -3498,6 +3498,10 @@ async def web_ui(request: Request):
             #spotlightSlider { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; -webkit-overflow-scrolling: touch; border-radius: 16px; }
             #spotlightSlider::-webkit-scrollbar { display: none; }
             .spot-card { position: relative; flex: 0 0 100%; min-width: 100%; height: 230px; border-radius: 16px; overflow: hidden; background: #0A1220; scroll-snap-align: start; cursor: pointer; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55); }
+            /* 🛠 পিন-স্লাইডার: mandatory snap — হাতে টানা অর্ধেকে থামলেও কার্ড ঠিক জায়গায় বসবে
+               (আগে মাঝ-পথে আটকে আগের কার্ডের সরু অংশ উঁকি দিচ্ছিল) */
+            .spot-scroll { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+            .spot-scroll::-webkit-scrollbar { display: none; }
             .spot-arrow { position: absolute; top: 50%; margin-top: -18px; width: 36px; height: 36px; border-radius: 50%; background: rgba(0, 0, 0, 0.6); border: 1px solid rgba(196, 181, 253, 0.35); color: #FFFFFF; font-size: 17px; font-weight: 900; cursor: pointer; z-index: 20; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px); transition: 0.2s; padding: 0; line-height: 1; }  /* 🛠 মালিকের স্পেক: ছবিতে আর মিশে না যায় */
             .spot-arrow:active { transform: scale(0.9); background: rgba(34, 211, 238, 0.35); color: #fff; }
             .spot-arrow.prev { left: 10px; }
@@ -3522,7 +3526,7 @@ async def web_ui(request: Request):
             .mini-rank { position: absolute; bottom: 6px; right: 6px; min-width: 19px; height: 17px; border-radius: 6px; background: linear-gradient(135deg, #fbbf24, #ef4444); color: #1c0606; font-size: 9px; font-weight: 900; display: flex; align-items: center; justify-content: center; padding: 0 4px; z-index: 6; }
             .mini-new { position: absolute; top: 6px; left: 6px; background: linear-gradient(135deg, #f59e0b, #ef4444); color: #fff; font-size: 8px; font-weight: 900; padding: 2.5px 7px; border-radius: 6px; z-index: 6; }
             .mini-18 { position: absolute; top: 6px; right: 6px; background: #ef4444; color: #fff; font-size: 8px; font-weight: 900; padding: 2.5px 7px; border-radius: 6px; z-index: 6; }
-            .mini-title { padding: 7px 8px 1px; font-size: 12px; font-weight: 800; color: #fff; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 33px; }
+            .mini-title { padding: 7px 8px 1px; font-size: 12px; font-weight: 800; color: #fff; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 46px; }  /* 🛠 ২-লাইন টাইটেল-বক্স — ১-লাইন ও ২-লাইন কার্ডে মেটা-গ্যাপ একই থাকবে */
             .mini-meta { padding: 1px 8px 8px; font-size: 10px; color: #8FA3C8; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
             /* 📅 আসন্ন মুভি ব্যানার + ক্যাটালগ মোডাল */
@@ -3613,12 +3617,12 @@ async def web_ui(request: Request):
             .movie-card img { border-radius: 12px; }
             .movie-info { background: transparent !important; border-top: none !important; padding: 9px 4px 2px !important; }
             body.oled-mode .movie-info { background: transparent !important; }
-            .movie-list { gap: 12px !important; }
+            .movie-list { gap: 16px !important; }  /* 🛠 কার্ডের মাঝে ১৬px — আরেকটু স্পষ্ট বিরতি */
             .movie-title { font-size: 14px !important; font-weight: 800 !important; letter-spacing: 0.2px; color: #F8FAFC !important; }
             .time-ago { color: #A5B4FC !important; font-size: 12.5px !important; font-weight: 600; }  /* 🛠 মালিকের স্পেক: সেকেন্ডারি লেখা #A5B4FC + ১২-১৩px */
             .movie-cat-tag { background: rgba(148, 163, 184, 0.16) !important; color: #CBD5E1 !important; }
             .lang-badge { background: rgba(3, 10, 22, 0.94) !important; color: #FFFFFF !important; border: 1px solid rgba(34, 211, 238, 0.55) !important; font-size: 10px !important; padding: 4px 8px !important; backdrop-filter: blur(6px); }
-            .quality-pills { background: rgba(0, 0, 0, 0.75) !important; color: #FFFFFF !important; border: 1px solid rgba(148, 163, 184, 0.5) !important; font-size: 9px !important; padding: 3px 7px !important; backdrop-filter: blur(6px); }  /* 🛠 মালিকের স্পেক: সব ছবিতে পরিষ্কার পড়া যায় */
+            .quality-pills { background: rgba(0, 0, 0, 0.75) !important; color: #FFFFFF !important; border: 1px solid rgba(148, 163, 184, 0.5) !important; font-size: 8.5px !important; padding: 2.5px 6px !important; max-width: 62% !important; backdrop-filter: blur(6px); bottom: 6px; right: 6px; }  /* 🛠 সামান্য ছোট + কোণায় — পোস্টারের টাইটেল আর ঢাকে না */
 
             /* 4) স্পটলাইট (পিন করা মুভি) — বক্স-লেআউট সরানো; ফ্রেন্ড-স্টাইল: পোস্টারের নিচে
                টাইটেল + ছোট কমপ্যাক্ট "Watch" পিল + মেটা; অটো-স্লাইড + ‹› + ডট অক্ষত */
@@ -3630,7 +3634,7 @@ async def web_ui(request: Request):
             .spot-imgwrap img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
             .spot-below { padding: 9px 4px 0; }
             .spot-titlerow { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-            .spot-title { font-size: 14.5px !important; font-weight: 800 !important; color: #F8FAFC !important; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: none !important; display: block !important; }
+            .spot-title { font-size: 14.5px !important; font-weight: 800 !important; color: #F8FAFC !important; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: none !important; display: block !important; min-width: 0; }  /* 🛠 min-width:0 — লম্বা টাইটেলেও Watch বাটন কার্ডের ভিতরে থাকবে */
             .spot-watch { margin-top: 0 !important; background: linear-gradient(135deg, #8B5CF6, #D946EF) !important; color: #fff; padding: 8px 16px !important; border-radius: 999px; font-weight: 800; font-size: 12.5px !important; box-shadow: 0 5px 14px rgba(139, 92, 246, 0.42) !important; display: inline-flex; gap: 6px; align-items: center; flex-shrink: 0; font-family: 'Inter', sans-serif; }
             .spot-card:active .spot-watch { transform: scale(0.95); }
             .spot-meta { font-size: 11px; color: #93A5C8 !important; margin-top: 4px; font-weight: 700; }
@@ -3646,16 +3650,18 @@ async def web_ui(request: Request):
             .trending-section-wrapper .section-header i { color: #F59E0B !important; }
             #todaySectionWrap .section-header { color: #fff !important; }
             #todaySectionWrap .section-header i { color: #22D3EE !important; }
-            .trending-section-wrapper .see-all-btn { background: transparent !important; border: none !important; padding: 2px 4px !important; color: #FBBF24 !important; }
-            #todaySectionWrap .see-all-btn { color: #67E8F9 !important; }
+            /* 🛠 সব-দেখুন বাটন — সব সেকশনে একই ধাঁচ (bordered pill); রং সেকশন-অনুযায়ী */
+            .trending-section-wrapper .see-all-btn { background: rgba(251, 191, 36, 0.10) !important; border: 1px solid rgba(251, 191, 36, 0.45) !important; padding: 4px 11px !important; border-radius: 999px !important; }
+            #todaySectionWrap .see-all-btn { color: #67E8F9 !important; background: rgba(34, 211, 238, 0.10) !important; border: 1px solid rgba(34, 211, 238, 0.45) !important; padding: 4px 11px !important; border-radius: 999px !important; }
             .mini-card { background: transparent !important; border: none !important; box-shadow: none !important; overflow: visible !important; }
             body.oled-mode .mini-card { background: transparent !important; }
             .mini-card img { border-radius: 12px; }
-            .mini-title { padding: 7px 3px 1px !important; font-size: 12px !important; color: #F8FAFC; }
-            .mini-meta { padding: 1px 3px 2px !important; font-size: 12px !important; color: #A5B4FC !important; }  /* 🛠 মালিকের স্পেক: সেকেন্ডারি লেখা #A5B4FC, মিনিমাম ১২px */
+            .mini-title { padding: 7px 3px 2px !important; font-size: 12px !important; color: #F8FAFC; }
+            .mini-meta { padding: 4px 3px 2px !important; font-size: 12px !important; color: #A5B4FC !important; }  /* 🛠 মালিকের স্পেক: সেকেন্ডারি লেখা #A5B4FC, মিনিমাম ১২px + টাইটেল থেকে নিচে গ্যাপ */
             /* 🆕 NEW ব্যাজ — সায়ান বর্ডার + গ্লো (মালিকের স্পেক: পরিষ্কার ও প্রিমিয়াম লুক) */
             .mini-new { background: rgba(3, 12, 24, 0.88) !important; border: 1.5px solid #22D3EE !important; color: #67E8F9 !important; box-shadow: 0 0 10px rgba(34, 211, 238, 0.55), inset 0 0 4px rgba(34, 211, 238, 0.18) !important; text-shadow: 0 0 6px rgba(34, 211, 238, 0.55); }
-            .mini-rank { background: rgba(3, 10, 22, 0.9) !important; border: 1px solid rgba(251, 191, 36, 0.5) !important; color: #FBBF24 !important; }
+            /* 🛠 র‍্যাঙ্ক-ব্যাজ এখন NEW-এর নিচে বাঁ-কোণে — পাশের কার্ড উঁকি দিলেও ব্যাজ দেখা যাবে (আগে ডানে কেটে যেত) */
+            .mini-rank { background: rgba(3, 10, 22, 0.9) !important; border: 1px solid rgba(251, 191, 36, 0.5) !important; color: #FBBF24 !important; top: 30px !important; left: 6px !important; right: auto !important; bottom: auto !important; }
 
             /* 6) সেকশন হেডার / নেভ / পেজিনেশন — ভায়োলেট অ্যাকসেন্ট */
             .section-header i { color: #A78BFA !important; }
@@ -3759,7 +3765,7 @@ async def web_ui(request: Request):
             <!-- ✅ TRENDING NOW SLIDER — ২৪ ঘণ্টার টপ ট্রেন্ডিং + "সব দেখুন" -->
             <div class="trending-section-wrapper">
                 <div class="sec-head-flex">
-                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-fire"></i> 🔥 ট্রেন্ডিং</div>
+                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-fire"></i> ট্রেন্ডিং</div>
                     <button class="see-all-btn" onclick="showTrendAll()">সব দেখুন →</button>
                 </div>
                 <div class="trending-slider-container" id="trendingSlider">
@@ -3770,7 +3776,7 @@ async def web_ui(request: Request):
             <!-- 🆕 আজকের আপলোড (নতুন) — আজ যা যা আপলোড হয়েছে সব এই সেকশনে; "সব দেখুন" → ফুল লিস্ট -->
             <div class="trending-section-wrapper" id="todaySectionWrap" style="display:none;">
                 <div class="sec-head-flex">
-                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-calendar-day" style="color:#22d3ee;"></i> 🆕 আজকের আপলোড</div>
+                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-calendar-day" style="color:#22d3ee;"></i> আজকের আপলোড</div>
                     <button class="see-all-btn" onclick="showTodayAll()">সব দেখুন →</button>
                 </div>
                 <div class="trending-slider-container" id="todaySlider"></div>
@@ -3782,12 +3788,11 @@ async def web_ui(request: Request):
             <div id="tmdb-upcoming-root" style="font-family: 'Inter', system-ui, sans-serif; color: #fff; padding: 6px 4px 14px 4px; box-sizing: border-box; width: 100%; position: relative;">
               <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; padding: 0 4px;">
                 <div style="display: flex; align-items: center; gap: 6px;">
-                  <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 10px #22c55e;"></span>
                   <span style="font-size: 13px; font-weight: 800; background: linear-gradient(90deg, #22D3EE, #818CF8); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">🔥 আপকামিং মুভি</span>
                 </div>
                 <button onclick="event.stopPropagation(); openUpcModal()" style="font-size: 10px; font-weight: 800; color: #67E8F9; background: rgba(34, 211, 238, 0.12); padding: 4px 10px; border-radius: 99px; border: 1px solid rgba(34, 211, 238, 0.4); cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif;">ক্লিক করে বিস্তারিত দেখুন →</button>
               </div>
-              <div id="tmdbChips" style="display: flex; flex-wrap: wrap; gap: 6px; padding: 0 4px 8px 4px;"></div>
+              <div id="tmdbChips" style="display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; gap: 6px; padding: 0 4px 8px 4px;"></div>
               <div id="tmdb-carousel" style="display: flex; gap: 9px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x mandatory; padding: 2px 2px 8px 2px;">
                 <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(29, 44, 74, 0.6); animation: pulse 1.5s infinite;"></div>
                 <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(29, 44, 74, 0.6); animation: pulse 1.5s infinite;"></div>
@@ -3823,6 +3828,7 @@ async def web_ui(request: Request):
 
             <style>
               #tmdb-carousel::-webkit-scrollbar { display: none; }
+              #tmdbChips::-webkit-scrollbar { display: none; }
               @keyframes tmdbPulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 0.8; } }
               .tmdb-card {
                 min-width: 104px;
@@ -3845,6 +3851,9 @@ async def web_ui(request: Request):
             </style>
 
             <script>
+            /* 🔢 ইংরেজি সংখ্যা → বাংলা সংখ্যা — মেটা-লাইনে বাংলা+ইংরেজি মিশে ছিল (মালিকের রিকোয়েস্ট: সব এক ভাষায়)
+               (গ্লোবাল হেল্পার — IIFE-এর বাইরে সংজ্ঞায়িত, তাই সব স্ক্রিপ্ট-ব্লক থেকে ব্যবহারযোগ্য) */
+            function toBn(num) { return String(num).replace(/[0-9]/g, function(d) { return '০১২৩৪৫৬৭৮৯'[+d]; }); }
             (function() {
               const TMDB_KEY = "7dc544d9253bccc3cfecc1c677f69819"; // 💡 নিজের TMDB API কী থাকলে এখানে বদলে দিন (themoviedb.org থেকে ফ্রি)
               const LANG_MAP = {
@@ -3875,7 +3884,7 @@ async def web_ui(request: Request):
                 if (diff === 1) return "⚡ আগামীকাল রিলিজ";
                 if (diff === 2) return "⏰ ২ দিন বাকি";
                 if (diff === 3) return "⏰ ৩ দিন বাকি";
-                return "⏰ " + diff + " দিন বাকি";
+                return "⏰ " + toBn(diff) + " দিন বাকি";
               }
 
               function formatDisplayDate(dateStr) {
@@ -3990,7 +3999,7 @@ async def web_ui(request: Request):
                     '<div style="position: relative; width: 100%; height: 112px; overflow: hidden; background: #0A1220;">' +
                     '<img src="' + poster + '" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />' +
                     '<span style="position: absolute; top: 4px; left: 4px; font-size: 7.5px; font-weight: 800; background: rgba(4,9,18,0.85); color: #7DD3FC; padding: 1.5px 4px; border-radius: 4px; border: 1px solid rgba(56,189,248,0.45); backdrop-filter: blur(4px);">' + lang + '</span>' +
-                    '<span style="position: absolute; bottom: 4px; inset-x: 4px; font-size: 7.5px; font-weight: 800; background: linear-gradient(90deg, rgba(245,158,11,0.95), rgba(239,68,68,0.95)); color: #fff; text-align: center; padding: 1.5px 3.5px; border-radius: 4px; box-shadow: 0 2px 6px rgba(0,0,0,0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + countdown + '</span>' +
+                    '<span style="position: absolute; top: 4px; right: 4px; font-size: 7.5px; font-weight: 800; background: linear-gradient(90deg, rgba(245,158,11,0.95), rgba(239,68,68,0.95)); color: #fff; text-align: center; padding: 1.5px 3.5px; border-radius: 4px; box-shadow: 0 2px 6px rgba(0,0,0,0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + countdown + '</span>' +
                     '</div>' +
                     '<div style="padding: 6px 5px 7px 5px;">' +
                     '<div style="font-size: 10px; font-weight: 700; line-height: 1.25; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + m.title + '</div>' +
@@ -4107,7 +4116,7 @@ async def web_ui(request: Request):
             <!-- ✅ RECENTLY ADDED HEADER — ক্যাটাগরি ক্লিক করলে এই হেডারেই ক্যাটাগরির নাম বসে যায় (যেমন: 🇧🇩 বাংলা মুভি) -->
             <div style="padding: 0 15px 10px 15px;">
                 <div class="section-header" style="margin-bottom: 5px; margin-left: 0px;">
-                    <i class="fa-solid fa-clock" id="recentlyHeaderIcon"></i>&nbsp;<span id="recentlyHeaderText">Recently Added</span>
+                    <i class="fa-solid fa-clock" id="recentlyHeaderIcon"></i><span id="recentlyHeaderText">Recently Added</span>
                 </div>
             </div>
 
@@ -4536,7 +4545,7 @@ async def web_ui(request: Request):
                             ${isNewUpload(m) ? '<div class="mini-new">NEW</div>' : ''}
                             <div class="mini-rank">#${rank}</div>
                             <div class="mini-title">${m.title}</div>
-                            <div class="mini-meta">👁 ${m.views || 0}${timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : ''}</div>
+                            <div class="mini-meta">👁 ${toBn(m.views || 0)}${timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : ''}</div>
                         </div>
                         `;
                     }).join('');
@@ -4712,12 +4721,13 @@ async def web_ui(request: Request):
                 // 🏷️ পোস্টারের উপরে ক্যাটাগরি-ব্যাজ (মালিকের নির্দেশ): ফ্রেন্ড-স্টাইল ফিল্ড গ্রেডিয়েন্ট-পিল,
                 // সাদা লেখা — এক সারিতে পাশাপাশি; "Adult Content" দেখানো হয় ছোট লাল "18+" পিল হিসেবে
                 let catList = (m.categories || []).map(function(c) { return c === 'Adult Content' ? '18+' : c; });
-                let catPills = catList.slice(0, 4).map(function(c) { return '<span class="poster-cat' + (c === '18+' ? ' adult' : '') + '">' + c + '</span>'; }).join('');
+                let catPills = catList.slice(0, 3).map(function(c) { return '<span class="poster-cat' + (c === '18+' ? ' adult' : '') + '">' + c + '</span>'; }).join('');
+                if (catList.length > 3) catPills += '<span class="poster-cat">+' + toBn(catList.length - 3) + '</span>';  /* 🛠 ট্যাগ ম্যাক্স ৩ + "+N" — পোস্টার জুড়ে ট্যাগ ছড়াবে না */
                 let pills = qualityPillsFrom(filesArr.map(function(f) { return f.quality; }), m.quality);
                 // ⏱ মেটা-লাইন: আগে "👁 ভিউ", এরপর "X মিনিট আগে", শেষে "৬ ডিসেম্বর, ২০২৬"
                 // (ভিউ = পোস্টার/পোস্ট খুললেই কাউন্ট হয় — openDetail-এ countView আগে থেকেই আছে)
                 let metaBits = [];
-                metaBits.push('👁 ' + (m.views || 0));
+                metaBits.push('👁 ' + toBn(m.views || 0));
                 let agoTxt = timeAgo(m.created_at);
                 if (agoTxt) metaBits.push(agoTxt);
                 let dateTxt = bnFullDate(m.created_at);
@@ -5444,9 +5454,9 @@ async def web_ui(request: Request):
                     let diff = Math.floor((Date.now() - d.getTime()) / 1000);
                     if (diff < 0) diff = 0;
                     if (diff < 60) return 'এখনই';
-                    if (diff < 3600) return Math.floor(diff / 60) + ' মিনিট আগে';
-                    if (diff < 86400) return Math.floor(diff / 3600) + ' ঘণ্টা আগে';
-                    if (diff < 604800) return Math.floor(diff / 86400) + ' দিন আগে';
+                    if (diff < 3600) return toBn(Math.floor(diff / 60)) + ' মিনিট আগে';
+                    if (diff < 86400) return toBn(Math.floor(diff / 3600)) + ' ঘণ্টা আগে';
+                    if (diff < 604800) return toBn(Math.floor(diff / 86400)) + ' দিন আগে';
                     return d.toLocaleDateString('bn-BD', { day: 'numeric', month: 'long', year: 'numeric' });
                 } catch(e) { return ''; }
             }
@@ -5512,7 +5522,7 @@ async def web_ui(request: Request):
                     const pills = qualityPillsFrom((m.files || []).map(function(f) { return f.quality; }), m.quality);
                     const metaBits = [];
                     if (catList.length) metaBits.push(escHtml(catList[0]));
-                    if (m.views) metaBits.push('👁 ' + m.views);
+                    if (m.views) metaBits.push('👁 ' + toBn(m.views));
                     if (timeAgo(m.created_at)) metaBits.push(timeAgo(m.created_at));
                     return '<div class="spot-card" onclick="spotOpen(' + i + ')">' +
                         '<div class="spot-imgwrap">' +
@@ -5612,7 +5622,7 @@ async def web_ui(request: Request):
                             '<img src="/api/image/' + m.photo_id + '" loading="lazy" alt="' + m.title + '">' +
                             (isNewUpload(m) ? '<div class="mini-new">NEW</div>' : '') +
                             '<div class="mini-title">' + m.title + '</div>' +
-                            '<div class="mini-meta">👁 ' + (m.views || 0) + (timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : '') + '</div>' +
+                            '<div class="mini-meta">👁 ' + toBn(m.views || 0) + (timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : '') + '</div>' +
                             '</div>';
                     }).join('');
                     wrap.style.display = 'block';
@@ -5645,7 +5655,7 @@ async def web_ui(request: Request):
                     '</div>' +
                     '<div class="hist-body">' +
                     '<div class="hist-title">' + m.title + '</div>' +
-                    '<div class="hist-meta"><span>👁 ' + (m.views || 0) + (bnFullDate(m.created_at) ? ' • ' + bnFullDate(m.created_at) : '') + '</span><span class="hist-watch">Watch Now →</span></div>' +
+                    '<div class="hist-meta"><span>👁 ' + toBn(m.views || 0) + (bnFullDate(m.created_at) ? ' • ' + bnFullDate(m.created_at) : '') + '</span><span class="hist-watch">Watch Now →</span></div>' +
                     '</div></div>';
             }
             function renderHistoryStrip() {
@@ -5759,7 +5769,7 @@ async def web_ui(request: Request):
                     if (isNaN(diff)) return '';
                     if (diff <= 0) return '🔥 রিলিজ হয়ে গেছে!';
                     if (diff === 1) return '⚡ আগামীকাল রিলিজ';
-                    return '⏰ ' + diff + ' দিন বাকি';
+                    return '⏰ ' + toBn(diff) + ' দিন বাকি';
                 } catch(e) { return ''; }
             }
             /* ⏳ কাউন্টডাউন টেক্সট — অ্যাডমিন আইটেমে তারিখ থেকে, TMDB আইটেমে diffDays থেকে */
@@ -5767,7 +5777,7 @@ async def web_ui(request: Request):
                 if (diff != null) {
                     if (diff <= 0) return '🔥 আজই রিলিজ!';
                     if (diff === 1) return '⚡ আগামীকাল রিলিজ';
-                    return '⏰ ' + diff + ' দিন বাকি';
+                    return '⏰ ' + toBn(diff) + ' দিন বাকি';
                 }
                 return upcCountdown(dateStr);
             }
