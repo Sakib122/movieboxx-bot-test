@@ -608,6 +608,31 @@ async def _start_flow(message: types.Message, state: FSMContext):
                 # নতুন ইউজার f_ লিংকে এলে স্বাভাবিক রেজিস্ট্রেশন হবে; Watch Now বাটন ওই মুভির পেজ খুলবে
                 payload = movie_id
 
+    # 🎬 লগ-চ্যানেল ডেলিভারি (?start=m_<movie_id>) — মালিকের ৫ম রাউন্ডের নির্দেশ (রেফারেন্স বটের ফ্লো):
+    # লগ-পোস্টের Watch Now চাপলে ইউজার বটে স্টার্ট হবে → ওই মুভির **সব ফাইল সরাসরি** বট-চ্যাটে চলে যাবে,
+    # প্রতিটা ফাইলের সাথে 🎬 Watch Now বাটন — আবার চাপলে সেইম মুভির পোস্টার/ডাউনলোড পেজ খুলবে।
+    # ব্রডকাস্ট-পোস্টের Watch Now আগের মতোই সরাসরি মিনি-অ্যাপে যায় (অপরিবর্তিত)।
+    if payload.startswith("m_") and ObjectId.is_valid(payload[2:]):
+        movie_id = payload[2:]
+        mdoc = await db.movies.find_one({"_id": ObjectId(movie_id)})
+        if not mdoc:
+            payload = ""  # মুভি আর DB-তে নেই → সাধারণ স্টার্ট
+        else:
+            docs = sort_series_files(await db.movies.find({"title": mdoc["title"]}).to_list(500))  # ছোট→বড় ক্রমে ডেলিভারি
+            _watch = f"{APP_URL}?open={movie_id}" if APP_URL else None  # Watch Now → মুভির পেজ (পোস্টার/ডাউনলোড)
+            delivered = False
+            for d in docs:
+                try:
+                    ok, _err = await deliver_movie_file(uid, d, watch_url=_watch)
+                    if ok: delivered = True
+                except Exception as _de:
+                    print(f"⚠️ log-channel delivery error ({d.get('title')}): {_de}")
+            if delivered:
+                await db.movies.update_one({"_id": ObjectId(movie_id)}, {"$inc": {"clicks": 1}})
+                await db.user_unlocks.update_one({"user_id": uid, "movie_id": movie_id}, {"$set": {"unlocked_at": now}}, upsert=True)
+                try: await db.pending_files.delete_many({"user_id": uid, "movie_id": movie_id})
+                except Exception: pass
+
     user = await db.users.find_one({"user_id": uid})
 
     if not user:
@@ -948,7 +973,36 @@ group_last_reply: dict = {}        # chat_id → শেষ রিপ্লাই
 # না-পাওয়া গেলে গ্রুপে একটা সফট হিন্ট যাবে কি না (0 দিলে বন্ধ; ডিফল্ট চালু — বট যেন মৃত না দেখায়)
 GROUP_SEARCH_MISS_REPLY = os.getenv("GROUP_SEARCH_MISS_REPLY", "1") == "1"
 GROUP_SEARCH_MISS_TTL_SEC = 0      # 0 = রিকোয়েস্ট-হিন্ট থেকে যাবে চিরদিন (মালিক পরে দেখে মুভি অ্যাড করবেন); অটো-ডিলিট চাইলে সেকেন্ড বসাও
-PRIVATE_SEARCH_TTL_SEC = 60        # প্রাইভেট-বটে সার্চ-রিপ্লাই ১ মিনিট পর অটো-ডিলিট (ইউজার+অ্যাডমিন — দুজনেরই; ডেলিভারি-ফাইলের del_time আলাদা)
+# 🧹 মালিকের ৫ম রাউন্ড (রেফারেন্স বটের মতো ক্লিন-বট): প্রাইভেট-বটে সার্চ-মেসেজ সাথে সাথে ডিলিট হয়,
+# রেজাল্ট-কার্ড/সতর্কবার্তা ১০ সেকেন্ড দেখিয়ে নিজে নিজে ডিলিট হয় — চ্যাট সবসময় পরিষ্কার থাকে।
+PRIVATE_SEARCH_TTL_SEC = 10        # প্রাইভেট-বটে সার্চ-রেজাল্ট-কার্ড ১০ সেকেন্ডে অটো-ডিলিট (মালিকের নির্দেশ; ডেলিভারি-ফাইলের del_time আলাদা)
+BOT_NOTICE_TTL_SEC = 10            # সতর্কবার্তা/না-পাওয়া-নোটিশ ১০ সেকেন্ডে অটো-ডিলিট
+USER_MSG_RATE = {}                 # uid → সাম্প্রতিক মেসেজের টাইমস্ট্যাম্প (৩০ সেকেন্ডে ৩টার বেশি লিখলে = "বারবার লেখা")
+_LINKY_RE = re.compile(r"(https?://|t\.me/|telegram\.me/|telegram\.dog/|joinchat)", re.I)  # লিঙ্ক/প্রমোশন-মেসেজ চেনার প্যাটার্ন
+
+def _spam_warn_text(name):
+    """বটে র‍্যান্ডম মেসেজ/লিংক/বারবার-লেখার সতর্কবার্তা (রেফারেন্স বটের "বটে মেসেজ দিবেন না"-ধাঁচের)"""
+    return (f"🤖 <b>দুঃখিত {name}, বটে এভাবে মেসেজ দেওয়া যাবে না!</b>\n\n"
+            f"🎬 মুভি দেখতে 'Watch Now' বাটনে ক্লিক করুন, অথবা শুধু <b>মুভির নামটা</b> লিখে পাঠান — পোস্টারসহ খুঁজে দেখাবো।\n\n"
+            f"⚠️ বারবার র‍্যান্ডম মেসেজ বা লিঙ্ক দিলে বট আপনাকে ব্লক করে দেবে।")
+
+async def _bot_notice(uid: int, text: str, ttl_sec: int = BOT_NOTICE_TTL_SEC):
+    """ছোট নোটিশ পাঠায় + ttl সেকেন্ড পর অটো-ডিলিট (টাইমার + auto_delete-রেকর্ড — বট রিস্টার্ট হলেও ওয়ার্কার মুছবে)"""
+    try:
+        sent = await bot.send_message(uid, text, parse_mode="HTML", disable_web_page_preview=True)
+    except Exception:
+        return None
+    if sent and ttl_sec and ttl_sec > 0:
+        try: await db.auto_delete.insert_one({"chat_id": uid, "message_id": sent.message_id, "delete_at": datetime.datetime.utcnow() + datetime.timedelta(seconds=ttl_sec)})
+        except Exception: pass
+        async def _zap(cid=uid, mid=sent.message_id, ttl=ttl_sec):
+            await asyncio.sleep(ttl)
+            try: await bot.delete_message(cid, mid)
+            except Exception: pass
+            try: await db.auto_delete.delete_many({"chat_id": cid, "message_id": mid})
+            except Exception: pass
+        asyncio.create_task(_zap())
+    return sent
 
 # ── 🌐 ল্যাটিন↔বাংলা ট্রান্সলিট-ফলব্যাক: ব্যঞ্জন-কঙ্কাল ম্যাচিং ──
 # "Raghu Dakat" (ইংরেজি অক্ষরে) দিয়েও "রঘু ডাকাত"-এর মতো বাংলা টাইটেল ধরতে:
@@ -1045,11 +1099,41 @@ async def _similar_buttons(words, limit=4):
 async def handle_user_messages(m: types.Message):
     uid = m.from_user.id
     name = m.from_user.first_name or "Friend"
+
+    # ⏱ রেট-গার্ড: ৩০ সেকেন্ডে ৩টার বেশি মেসেজ = "বারবার লেখা" → সার্চ না-করেই সতর্কবার্তা (রেফারেন্সের মতো)
+    _ts = datetime.datetime.utcnow().timestamp()
+    _recent = [t for t in USER_MSG_RATE.get(uid, []) if _ts - t < 30]
+    _recent.append(_ts)
+    USER_MSG_RATE[uid] = _recent
+    _spamming = len(_recent) > 3
+
+    async def _zap_user_msg():
+        # 🗑 ইউজারের মেসেজ তৎক্ষণাৎ ডিলিট (প্রাইভেটে বট ইউজারের যেকোনো মেসেজ ডিলিট করতে পারে) —
+        # ডিলিট ব্যর্থ হলেও (পুরনো মেসেজ/রাইটস) বাকি ফ্লো ঠিকভাবে চলবে
+        try: await m.delete()
+        except Exception: pass
+
+    # 🚫 টেক্সট না-হলে (ফাইল/ফটো/স্টিকার/ভয়েস/কন্টাক্ট...) — তৎক্ষণাৎ ডিলিট + সতর্কবার্তা (১০ সেকেন্ডে অটো-ডিলিট)
     if m.content_type not in ['text']:
-        await m.answer("⚠️ দুঃখিত! আমি শুধুমাত্র টেক্সট মেসেজ গ্রহণ করি।\n\n🎬 মুভি দেখতে নিচের 'Watch Now' বাটনে ক্লিক করুন।", parse_mode="HTML")
+        await _zap_user_msg()
+        if not _spamming: await _bot_notice(uid, _spam_warn_text(name))
         return
     q = (m.text or "").strip()
     if not q or q.startswith("/"): return
+
+    # 🔗 উল্টাপাল্টা লিঙ্ক/প্রমোশন-মেসেজ — সার্চ-কোয়েরি নয়: তৎক্ষণাৎ ডিলিট + সতর্কবার্তা (রেফারেন্স বটের মতো বট ক্লিন থাকে)
+    if _LINKY_RE.search(q):
+        await _zap_user_msg()
+        if not _spamming: await _bot_notice(uid, _spam_warn_text(name))
+        return
+
+    if _spamming:
+        await _zap_user_msg()
+        await _bot_notice(uid, _spam_warn_text(name))
+        return
+
+    # 🗑 সার্চ-মেসেজটাও সাথে সাথে ডিলিট (মালিকের নির্দেশ: "মেসেজটা কেটে সাথে সাথে মুভিটা দেখাই")
+    await _zap_user_msg()
     results = await search_movies_smart(q)
     if results:
         # 🔍 লেটেস্ট-ফার্স্ট + সিমিলার বাটনসহ রেন্ডার ('AP30'-স্টাইল এপিসোড ম্যাচও ধরা হয়)
@@ -1064,7 +1148,8 @@ async def handle_user_messages(m: types.Message):
             try:
                 sent = await m.answer(caption, parse_mode="HTML", reply_markup=markup, disable_web_page_preview=True)
             except Exception: pass
-        # ⏱ প্রাইভেট-সার্চ-রিপ্লাই ১ মিনিটে অটো-ডিলিট (টাইমার + auto_delete-রেকর্ড — রিস্টার্ট হলেও ওয়ার্কার মুছবে)
+        # ⏱ প্রাইভেট-সার্চ-রেজাল্ট-কার্ড ১০ সেকেন্ডে অটো-ডিলিট (টাইমার + auto_delete-রেকর্ড — রিস্টার্ট হলেও ওয়ার্কার মুছবে;
+        # মালিকের নির্দেশ — রেফারেন্স বটের মতো রেজাল্ট দেখিয়ে ১০ সেকেন্ডে মুছে চ্যাট ক্লিন রাখা)
         if sent:
             try:
                 await db.auto_delete.insert_one({"chat_id": uid, "message_id": sent.message_id, "delete_at": datetime.datetime.utcnow() + datetime.timedelta(seconds=PRIVATE_SEARCH_TTL_SEC)})
@@ -1077,26 +1162,9 @@ async def handle_user_messages(m: types.Message):
                 except Exception: pass
             asyncio.create_task(_zap_private())
         return
-    # ❌ পাওয়া যায়নি → সুন্দর গাইড মেসেজ (সঠিক নাম নিয়ে আবার লিখতে বলা) + অ্যাডমিনকে রিকোয়েস্ট
-    tg_cfg = await db.settings.find_one({"id": "tg_link"})
-    tg_link = tg_cfg.get("url", "https://t.me/addlist/MwbWNafSFK4yZjhl") if tg_cfg else "https://t.me/addlist/MwbWNafSFK4yZjhl"
-    # 🎁 না-পাওয়া-গাইডেও সিমিলার-মুভির লিস্ট (গ্রুপ-মিস-ফরম্যাটের মতোই — বট ও গ্রুপ একই সিস্টেম)
-    sim_kb2 = await _similar_buttons([w for w in re.split(r"\s+", q.lower()) if w])
-    nf_kb = list(sim_kb2)
-    if APP_URL:
-        nf_kb.append([types.InlineKeyboardButton(text="🎬 Watch Now", web_app=types.WebAppInfo(url=APP_URL))])
-    nf_kb.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=tg_link)])
-    nf_text = (
-        f"😔 <b>দুঃখিত {name}!</b>\n\n"
-        f"আপনি যে মুভিটি খুঁজছেন — <b>«{q[:60]}»</b> — এটি এখনো আমাদের লাইব্রেরিতে যোগ হয়নি।\n\n"
-        + ("🎁 তবে আপনি চাইলে নিচের <b>সিমিলার মুভিগুলো</b> দেখতে পারেন 👇\n\n" if sim_kb2 else "")
-        + f"💡 <b>সম্ভবত নামটি সঠিক নয়!</b> গুগলে সার্চ করে মুভিটির <b>সঠিক নাম</b> নিয়ে এখানে আবার লিখুন — সাথে সাথেই খুঁজে পেয়ে যাবেন।\n\n"
-        f"✍️ আপনার রিকোয়েস্টটি অ্যাডমিন টিমের কাছে পাঠিয়ে দেওয়া হয়েছে — খুব দ্রুত মুভিটি যোগ করা হবে ইনশাআল্লাহ!\n\n"
-        f"👇 ততক্ষণ হাজারো মুভি ঘুরে দেখুন:"
-    )
-    try:
-        await m.answer(nf_text, parse_mode="HTML", reply_markup=types.InlineKeyboardMarkup(inline_keyboard=nf_kb), disable_web_page_preview=True)
-    except Exception: pass
+    # ❌ পাওয়া যায়নি → ছোট নোটিশ (১০ সেকেন্ডে অটো-ডিলিট — মালিকের নির্দেশ: "না থাকলে সবগুলো ডিলিট",
+    # চ্যাট ক্লিন থাকবে) + অ্যাডমিনকে সাইলেন্ট রিকোয়েস্ট (আগের সিস্টেম অপরিবর্তিত)
+    await _bot_notice(uid, f"😔 <b>দুঃখিত {name}!</b> «{q[:60]}» নামের মুভিটা এখনো আমাদের লাইব্রেরিতে যোগ হয়নি।\n\n💡 মুভিটির <b>সঠিক নাম</b> লিখে আবার পাঠান — সাথে সাথেই খুঁজে দেখাবো। আপনার রিকোয়েস্টটি অ্যাডমিন টিমের কাছেও চলে গেছে ✅")
     # 📩 অ্যাডমিনের কাছে রিকোয়েস্ট — ✍️ রিপ্লাই বাটনে চাপলে সরাসরি ইউজারকে উত্তর পাঠানো যাবে
     try:
         builder = InlineKeyboardBuilder()
@@ -2358,7 +2426,10 @@ async def send_log_post(data, selected_cats, movie_id):
         return False, "লগ চ্যানেল সেট নেই — লগ চ্যানেল থেকে একটা টেক্সট মেসেজ ফরোয়ার্ড করে /setlogchannel দিন"
     try:
         if movie_id:
-            watch_btn = [types.InlineKeyboardButton(text="🎬 Watch Now", url=f"https://t.me/{BOT_USERNAME}?startapp={movie_id}")]
+            # 🎬 লগ-চ্যানেলের Watch Now (মালিকের ৫ম রাউন্ড — রেফারেন্স বটের ফ্লো): চাপলে ইউজার বটে স্টার্ট হয়ে
+            # মুভির সব ফাইল সরাসরি পাবে (?start=m_<movie_id> → _start_flow-এর m_ ব্লক), ফাইলের Watch Now বাটনে
+            # আবার মুভির পোস্টার/ডাউনলোড পেজ খুলবে। ব্রডকাস্ট-পোস্ট আগের মতোই startapp (সরাসরি মিনি-অ্যাপ)।
+            watch_btn = [types.InlineKeyboardButton(text="🎬 Watch Now", url=f"https://t.me/{BOT_USERNAME}?start=m_{movie_id}")]
         elif APP_URL:
             watch_btn = [types.InlineKeyboardButton(text="🎬 Watch Now", url=APP_URL)]
         else:
@@ -2383,7 +2454,7 @@ async def send_log_post(data, selected_cats, movie_id):
     except Exception as e:
         # 🛟 প্রাইমারি পোস্ট কোনো কারণে ব্যর্থ হলে বাটন ছাড়া প্লেইন টেক্সট পোস্ট অন্তত যেন যায়
         try:
-            link_line = f"\n🔗 দেখুন: https://t.me/{BOT_USERNAME}?startapp={movie_id}\n" if movie_id else ""
+            link_line = f"\n🔗 দেখুন: https://t.me/{BOT_USERNAME}?start=m_{movie_id}\n" if movie_id else ""
             plain = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 {q_label}: <b>{q_text}</b>\n📂 Categories: {', '.join(selected_cats)}\n{link_line}\n👤 Uploaded by Admin"
             await bot.send_message(LOG_CHANNEL_ID, plain, parse_mode="HTML")
             return True, f"পোস্ট বাটন ছাড়া গেছে (কারণ: {e})"
@@ -7433,7 +7504,7 @@ class SendRequestModel(BaseModel):
 
 # 📦 কমন ডেলিভারি হেল্পার: ওয়েব অ্যাপের /api/send এবং /start এর পেন্ডিং ডেলিভারি — দুই জায়গায় একই ক্যাপশন/লজিক
 # রিটার্ন: (সফল হলো কিনা, ফেলের কারণ) — 'forbidden' মানে ইউজার বটকে এখনো START করেনি
-async def deliver_movie_file(uid: int, m: dict):
+async def deliver_movie_file(uid: int, m: dict, watch_url: str = None):
     now = datetime.datetime.utcnow()
     user_data = await db.users.find_one({"user_id": uid})
     is_vip = user_data and user_data.get("vip_until", now) > now
@@ -7464,6 +7535,12 @@ async def deliver_movie_file(uid: int, m: dict):
         share_kb = types.InlineKeyboardMarkup(inline_keyboard=[[
             types.InlineKeyboardButton(text="📤 বন্ধুদের সাথে শেয়ার করুন",
                 url="https://t.me/share/url?url=" + urllib.parse.quote_plus(_share_url) + "&text=" + urllib.parse.quote_plus(_share_txt))]])
+        # 🎬 লগ-চ্যানেল ডেলিভারি (?start=m_<movie_id>): ফাইলের সাথেই 🎬 Watch Now বাটন —
+        # ট্যাপ করলে সেইম মুভির পোস্টার/ডাউনলোড পেজ খুলবে (মালিকের নির্দেশ: "আবার Watch Now চাপলে মুভি পেজটা খুলে যাবে")
+        if watch_url:
+            try:
+                share_kb.inline_keyboard.insert(0, [types.InlineKeyboardButton(text="🎬 Watch Now", web_app=types.WebAppInfo(url=watch_url))])
+            except Exception: pass
     except Exception as _se:
         print(f"share-build warning (ফাইল তবুও যাবে): {_se}")
 
@@ -8087,7 +8164,27 @@ async def notify_alert_users(title, movie_id=None):
             try:
                 deep = f"https://t.me/{BOT_USERNAME}?startapp={movie_id}" if movie_id else (APP_URL or f"https://t.me/{BOT_USERNAME}")
                 kb = types.InlineKeyboardMarkup(inline_keyboard=[[types.InlineKeyboardButton(text="🎬 এখনই দেখুন", url=deep)]])
-                await bot.send_message(a["uid"], f"🔔 <b>মুভি অ্যালার্ট!</b>\n\nআপনি যে মুভিটার জন্য অপেক্ষা করছিলেন সেটা এসে গেছে!\n\n🎬 <b>{title}</b>\n\nনিচের বাটনে ট্যাপ করে এখনই দেখুন 👇", parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+                alert_text = f"🔔 <b>রিলিজ অ্যালার্ট!</b>\n\n🎉 আপনি যে মুভিটার জন্য অপেক্ষা করছিলেন সেটা এসে গেছে!\n\n🎬 <b>{title}</b>\n\nনিচের বাটনে ট্যাপ করে এখনই দেখুন 👇"
+                # 🖼 পোস্টারসহ অ্যালার্ট (মালিকের ৫ম রাউন্ডের নির্দেশ — রেফারেন্স বটেরটায় পোস্টার নেই, আমাদেরটায় থাকবে):
+                # আপলোড হওয়া মুভির photo_id নিয়ে ছবিসহ পাঠানো হয়; ব্যর্থ হলে/না থাকলে আগের মতো টেক্সট যায়।
+                # Watch Now (startapp ডিপ-লিংক) → মিনি-অ্যাপে সরাসরি ওই মুভির পোস্টার/ডাউনলোড পেজ।
+                photo_id = None
+                try:
+                    if movie_id and ObjectId.is_valid(str(movie_id)):
+                        _mdoc = await db.movies.find_one({"_id": ObjectId(movie_id)}, {"photo_id": 1})
+                        photo_id = (_mdoc or {}).get("photo_id") or None
+                    if not photo_id:
+                        _mdoc = await db.movies.find_one({"title": title, "photo_id": {"$nin": [None, ""]}}, {"photo_id": 1})
+                        photo_id = (_mdoc or {}).get("photo_id") or None
+                except Exception: photo_id = None
+                psent = False
+                if photo_id:
+                    try:
+                        await bot.send_photo(a["uid"], photo=photo_id, caption=alert_text, parse_mode="HTML", reply_markup=kb)
+                        psent = True
+                    except Exception: psent = False
+                if not psent:
+                    await bot.send_message(a["uid"], alert_text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
                 sent += 1
             except Exception: pass
             try: await db.movie_alerts.delete_one({"_id": a["_id"]})
