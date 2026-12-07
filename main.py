@@ -2845,14 +2845,20 @@ async def web_ui(request: Request):
             .ws-bn { font-size: 18px; color: #94a3b8; margin-top: 10px; opacity: 0; animation: fadeUp 1s 0.5s forwards; }
             @keyframes pulse { 0% { transform: scale(1); } 50% { transform: scale(1.05); } 100% { transform: scale(1); } }
             @keyframes fadeUp { to { opacity: 1; transform: translateY(-10px); } }
-            header { display: flex; justify-content: center; align-items: center; padding: 15px; border-bottom: 1px solid #1e293b; position: sticky; top: 0; background: rgba(15, 23, 42, 0.95); backdrop-filter: blur(10px); z-index: 1000; cursor: pointer; }
+            header { display: flex; justify-content: flex-start; align-items: center; padding: 12px 15px; border-bottom: 1px solid #1e293b; position: sticky; top: 0; background: rgba(15, 23, 42, 0.95); backdrop-filter: blur(10px); z-index: 1000; cursor: pointer; }
             body.oled-mode header { background: rgba(0, 0, 0, 0.95); border-color: #1a1a1a; }
             .logo { display: flex; align-items: center; font-size: 24px; font-weight: 900; background: linear-gradient(45deg, #ff416c, #ff4b2b); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
             .page-section { display: none; padding-bottom: 80px; }
             .page-section.active { display: block; }
             .cat-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 15px; }
-            .cat-chip { background: #1e293b; padding: 8px 16px; border-radius: 20px; white-space: nowrap; cursor: pointer; border: 1px solid #ef4444; font-weight: 600; font-size: 12px; transition: 0.3s; color: #cbd5e1; }
+            .cat-chip { background: #1e293b; padding: 6px 12px; border-radius: 18px; white-space: nowrap; cursor: pointer; border: 1px solid #ef4444; font-weight: 700; font-size: 11px; transition: 0.3s; color: #cbd5e1; }
             .cat-chip.active { background: linear-gradient(45deg, #ef4444, #dc2626); border-color: #ef4444; color: white; box-shadow: 0 0 12px rgba(239, 68, 68, 0.4); }
+            /* 📢 কুইক-লিংক (টেলিগ্রাম জয়েন + 18+) — ছোট, নজরকাড়া বাটন-জোড়া */
+            .quick-links { display: flex; gap: 8px; padding: 10px 15px 0; }
+            .ql-btn { flex: 1; border: none; color: #fff; font-weight: 800; font-size: 11.5px; padding: 10px 6px; border-radius: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; font-family: 'Inter', sans-serif; letter-spacing: 0.2px; }
+            .ql-btn:active { transform: scale(0.96); }
+            .ql-tg { background: linear-gradient(135deg, #3B82F6, #8B5CF6); box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35); }
+            .ql-18 { background: linear-gradient(135deg, #EF4444, #B91C1C); box-shadow: 0 4px 12px rgba(239, 68, 68, 0.3); }
             .movie-list { padding: 0 15px; display: flex; flex-direction: column; gap: 15px; }
             
             /* ✅ STATIC RAINBOW BORDER STYLE (No Animation) */
@@ -3163,12 +3169,15 @@ async def web_ui(request: Request):
           font-size: 11px;
           font-weight: 700;
          }
+         /* 🎨 টাইটেলের নিচের ক্যাটাগরি-ট্যাগ — মুভি বক্সের সায়ান-অ্যাকসেন্ট কালার (সাদা/ধূসর নয়) */
          .cat-small-tag {
-         background: rgba(255, 255, 255, 0.1);
-         color: #cbd5e1;
+         background: rgba(34, 211, 238, 0.14);
+         color: #67E8F9;
+         border: 1px solid rgba(34, 211, 238, 0.3);
          padding: 2px 6px;
          border-radius: 4px;
          font-size: 10px;
+         font-weight: 800;
          margin-left: 4px;
          display: inline-block;
          }
@@ -3185,9 +3194,9 @@ async def web_ui(request: Request):
          }
          body.oled-mode .trending-section-wrapper { background: #0a0a0a; border-color: #1a1a1a; }
 
-         .section-header { 
-            padding-bottom: 10px; 
-            font-size: 18px; 
+            .section-header {
+            padding-bottom: 10px;
+            font-size: 15px;
             font-weight: 800; 
             color: #fff; 
             display: flex; 
@@ -3320,7 +3329,8 @@ async def web_ui(request: Request):
                ═══════════════════════════════════════════════════════════ */
             body { background: #060B16 !important; }
             #welcomeScreen { background: radial-gradient(circle at 50% 25%, #0F1E3C 0%, #081222 55%, #04070F 100%) !important; }
-            .ws-brand { background: linear-gradient(45deg, #38BDF8, #22D3EE, #818CF8) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
+            .ws-brand { background: linear-gradient(90deg, #22D3EE, #818CF8, #EF4444, #F59E0B, #22D3EE) !important; background-size: 400% 100% !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; animation: wsColorShift 3.2s linear infinite, pulse 1.5s infinite !important; }
+            @keyframes wsColorShift { 0% { background-position: 0% 50%; } 100% { background-position: 400% 50%; } }
             header { background: rgba(6, 11, 22, 0.96) !important; border-bottom: 1px solid #14203A !important; }
             body.oled-mode header { background: rgba(3, 5, 9, 0.96) !important; border-color: #101620 !important; }
             .logo { background: linear-gradient(45deg, #22D3EE, #818CF8) !important; -webkit-background-clip: text !important; -webkit-text-fill-color: transparent !important; }
@@ -3381,7 +3391,7 @@ async def web_ui(request: Request):
             .spot-card:active .spot-watch { transform: scale(0.96); }
 
             /* 🆕 মিনি ল্যান্ডস্কেপ কার্ড (২৪ ঘণ্টা টপ / আজকের আপলোড — Recently Added-র মতো ১৬:৯ থাম্বনেইল) */
-            .mini-card { min-width: 232px; max-width: 232px; border-radius: 14px; overflow: hidden; background: #0A1220; border: 1px solid #1D2C4A; flex-shrink: 0; position: relative; cursor: pointer; scroll-snap-align: start; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5); transition: transform 0.15s, border-color 0.15s; }
+            .mini-card { min-width: 204px; max-width: 204px; border-radius: 14px; overflow: hidden; background: #0A1220; border: 1px solid #1D2C4A; flex-shrink: 0; position: relative; cursor: pointer; scroll-snap-align: start; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5); transition: transform 0.15s, border-color 0.15s; }
             body.oled-mode .mini-card { background: #030509; border-color: #101620; }
             .mini-card:active { transform: scale(0.96); border-color: #22D3EE; }
             .mini-card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; background: #0A1220; }
@@ -3460,8 +3470,9 @@ async def web_ui(request: Request):
             .sending-open-btn { background: linear-gradient(45deg, #8B5CF6, #D946EF) !important; }
 
             /* 2) ক্যাটাগরি চিপস — এক লাইনে হরাইজন্টাল স্ক্রল + প্রতিটার নিজস্ব রং (--c1/--c2 inline দেওয়া) */
-            .cat-row { flex-wrap: nowrap !important; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding: 13px 15px 9px 15px; scroll-snap-type: x proximity; }
-            .cat-row::-webkit-scrollbar { display: none; }
+            /* 🧩 ক্যাটাগরি চিপ — ফ্রেন্ড-স্টাইল মাল্টি-রো র‍্যাপ (এক লাইন স্ক্রল আর নয়);
+               বাটনগুলো ছোট সাইজে বসে — সবগুলো একসাথে চোখে পড়ে */
+            .cat-row { flex-wrap: wrap !important; overflow: visible !important; padding: 12px 15px 6px 15px; }
             .cat-chip { flex-shrink: 0; scroll-snap-align: start; padding: 8px 15px; font-weight: 700; background: rgba(148, 163, 184, 0.07) !important; border: 1px solid var(--c1, #24355C) !important; color: var(--c1, #A9B7D6) !important; }
             .cat-chip.active { background: linear-gradient(135deg, var(--c1, #22D3EE), var(--c2, #6366F1)) !important; border-color: transparent !important; color: #fff !important; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45) !important; }
 
@@ -3485,7 +3496,7 @@ async def web_ui(request: Request):
             .spotlight-wrap { margin: 4px 12px 14px; background: transparent !important; border: none !important; padding: 0 !important; }
             body.oled-mode .spotlight-wrap { background: transparent !important; }
             .spot-card { position: relative; flex: 0 0 100%; min-width: 100%; height: auto !important; background: transparent !important; box-shadow: none !important; overflow: visible !important; border-radius: 0; scroll-snap-align: start; cursor: pointer; }
-            .spot-imgwrap { position: relative; border-radius: 14px; overflow: hidden; aspect-ratio: 16/9; background: #0A1220; }
+            .spot-imgwrap { position: relative; border-radius: 14px; overflow: hidden; aspect-ratio: 2/1; background: #0A1220; }
             body.oled-mode .spot-imgwrap { background: #030509; }
             .spot-imgwrap img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
             .spot-below { padding: 9px 4px 0; }
@@ -3513,7 +3524,7 @@ async def web_ui(request: Request):
             .mini-card img { border-radius: 12px; }
             .mini-title { padding: 7px 3px 1px !important; font-size: 12px !important; color: #F8FAFC; }
             .mini-meta { padding: 1px 3px 2px !important; font-size: 10px; color: #E9C463 !important; }
-            .mini-new { background: linear-gradient(135deg, #F59E0B, #F97316) !important; color: #fff !important; }
+            .mini-new { background: linear-gradient(135deg, #3B82F6, #8B5CF6) !important; color: #fff !important; box-shadow: 0 3px 10px rgba(99, 102, 241, 0.45) !important; }
             .mini-rank { background: rgba(3, 10, 22, 0.9) !important; border: 1px solid rgba(251, 191, 36, 0.5) !important; color: #FBBF24 !important; }
 
             /* 6) সেকশন হেডার / নেভ / পেজিনেশন — ভায়োলেট অ্যাকসেন্ট */
@@ -3559,6 +3570,12 @@ async def web_ui(request: Request):
     <body>
         <div id="welcomeScreen"><div class="ws-brand">Movie Box</div><div class="ws-bn">মুভি বক্স জগতে স্বাগতম</div></div>
         <header onclick="switchTab('home')"><div class="logo">Movie Box</div><button class="hdr-request-btn" onclick="event.stopPropagation(); openRequestModal()"><i class="fa-solid fa-envelope"></i> Request</button></header>
+
+        <!-- 📢 টেলিগ্রাম জয়েন + 18+ চ্যানেল — হেডারের ঠিক নিচে, সবার নজরে পড়া জায়গায় (মালিকের নির্দেশ) -->
+        <div class="quick-links">
+            <button class="ql-btn ql-tg" onclick="openTgLink('https://t.me/addlist/MwbWNafSFK4yZjhl')"><i class="fa-brands fa-telegram"></i> Telegram জয়েন করুন</button>
+            <button class="ql-btn ql-18" onclick="openTgLink('https://t.me/+W5V9-mn08jMyYTE1')"><i class="fa-solid fa-triangle-exclamation"></i> 18+ চ্যানেল</button>
+        </div>
 
         <!-- 💰 স্টিকি টপ ব্যানার (ছোট 320x50): হোমে স্ক্রল করলেও সবসময় উপরে থাকবে — নরমাল ক্যাটাগরিতে নরমাল অ্যাড, অ্যাডাল্ট ক্যাটাগরিতে অ্যাডাল্ট অ্যাড -->
         <div id="topAdBar">
@@ -3612,7 +3629,7 @@ async def web_ui(request: Request):
             <!-- ✅ TRENDING NOW SLIDER — ২৪ ঘণ্টার টপ ট্রেন্ডিং + "সব দেখুন" -->
             <div class="trending-section-wrapper">
                 <div class="sec-head-flex">
-                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-fire"></i> 🔥 ২৪ ঘণ্টার টপ ট্রেন্ডিং</div>
+                    <div class="section-header" style="margin: 0;"><i class="fa-solid fa-fire"></i> 🔥 ট্রেন্ডিং</div>
                     <button class="see-all-btn" onclick="showTrendAll()">সব দেখুন →</button>
                 </div>
                 <div class="trending-slider-container" id="trendingSlider">
@@ -3636,10 +3653,11 @@ async def web_ui(request: Request):
               <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; padding: 0 4px;">
                 <div style="display: flex; align-items: center; gap: 6px;">
                   <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 10px #22c55e;"></span>
-                  <span style="font-size: 13px; font-weight: 800; background: linear-gradient(90deg, #22D3EE, #818CF8); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">🔥 আপকামিং মুভি রিলিজ</span>
+                  <span style="font-size: 13px; font-weight: 800; background: linear-gradient(90deg, #22D3EE, #818CF8); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">🔥 আপকামিং মুভি</span>
                 </div>
                 <button onclick="event.stopPropagation(); openUpcModal()" style="font-size: 10px; font-weight: 800; color: #67E8F9; background: rgba(34, 211, 238, 0.12); padding: 4px 10px; border-radius: 99px; border: 1px solid rgba(34, 211, 238, 0.4); cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif;">ক্লিক করে বিস্তারিত দেখুন →</button>
               </div>
+              <div id="tmdbChips" style="display: flex; flex-wrap: wrap; gap: 6px; padding: 0 4px 8px 4px;"></div>
               <div id="tmdb-carousel" style="display: flex; gap: 9px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x mandatory; padding: 2px 2px 8px 2px;">
                 <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(29, 44, 74, 0.6); animation: pulse 1.5s infinite;"></div>
                 <div style="min-width: 104px; height: 156px; border-radius: 12px; background: rgba(29, 44, 74, 0.6); animation: pulse 1.5s infinite;"></div>
@@ -3691,6 +3709,9 @@ async def web_ui(request: Request):
                 transition: transform 0.15s ease, border-color 0.15s ease;
               }
               .tmdb-card:active { transform: scale(0.96); border-color: #22D3EE; }
+              /* 🎛 আপকামিং ক্যাটাগরি চিপ — বাংলা/হিন্দি/সাউথ/তামিল/মালায়ালম/ইংরেজি/কোরিয়ান/Netflix */
+              .tmdb-chip { background: #0C1526; border: 1px solid #1D2C4A; color: #A9B7D6; font-size: 10.5px; font-weight: 800; padding: 5px 11px; border-radius: 999px; cursor: pointer; white-space: nowrap; flex-shrink: 0; font-family: 'Inter', sans-serif; }
+              .tmdb-chip.active { background: linear-gradient(135deg, #22D3EE, #6366F1); color: #fff; border-color: transparent; box-shadow: 0 3px 10px rgba(34, 211, 238, 0.3); }
             </style>
 
             <script>
@@ -3776,45 +3797,114 @@ async def web_ui(request: Request):
                 document.getElementById("tmdb-modal").style.display = "none";
               };
 
-              async function fetchUpcoming() {
+              // 🌐 আপকামিং ক্যাটাগরি — সব ডেটাই TMDB API থেকে (Netflix-ও TMDB-র watch-provider ফিল্টার দিয়ে);
+              // 🛠 ফিক্স: আগে বাংলা কোয়েরিতে ডেট-ফিল্টার ছিল না → পুরনো মুভি ফিল্টারে পড়ে বাংলা 0 দেখাত
+              const TMDB_CATS = [
+                { key: "all", label: "সব" },
+                { key: "bn", label: "বাংলা" },
+                { key: "hi", label: "হিন্দি" },
+                { key: "south", label: "সাউথ" },
+                { key: "ta", label: "তামিল" },
+                { key: "ml", label: "মালায়ালম" },
+                { key: "en", label: "ইংরেজি" },
+                { key: "ko", label: "কোরিয়ান" },
+                { key: "nflx", label: "Netflix" }
+              ];
+              window.__tmdbCat = "all";
+
+              function tmdbLangLabel(m) {
+                const l = m.original_language;
+                if (l === "bn") return "🇧🇩 বাংলা";
+                if (l === "hi") return "🇮🇳 হিন্দি";
+                if (l === "te") return "🇮🇳 সাউথ";
+                if (l === "ta") return "🇮🇳 তামিল";
+                if (l === "ml") return "🇮🇳 মালায়ালম";
+                if (l === "kn") return "🇮🇳 কন্নড়";
+                if (l === "ko") return "🇰🇷 কোরিয়ান";
+                return "🌍 " + (l || "").toUpperCase();
+              }
+
+              function renderTmdbChips() {
+                const row = document.getElementById("tmdbChips");
+                if (!row) return;
+                row.innerHTML = TMDB_CATS.map(function(c) {
+                  return '<button class="tmdb-chip' + (window.__tmdbCat === c.key ? ' active' : '') + '" onclick="window.tmdbFilter(\\'' + c.key + '\\')">' + c.label + '</button>';
+                }).join("");
+              }
+
+              window.tmdbFilter = function(cat) {
+                window.__tmdbCat = cat;
+                renderTmdbChips();
+                renderTmdbList();
                 const box = document.getElementById("tmdb-carousel");
+                if (box) box.scrollTo({ left: 0, behavior: "smooth" });
+              };
+
+              function renderTmdbList() {
+                const box = document.getElementById("tmdb-carousel");
+                if (!box) return;
+                const cat = window.__tmdbCat;
+                const all = window.__tmdbAll || [];
+                const displayList = cat === "all" ? all.slice(0, 16) : all.filter(function(m) { return m.cat === cat; }).slice(0, 16);
+                if (!displayList.length) {
+                  box.innerHTML = '<div style="min-width: 100%; text-align: center; color: #64748b; padding: 16px; font-size: 11px;">এই ক্যাটাগরিতে এখনো কোনো আসন্ন মুভি পাওয়া যায়নি 🎬</div>';
+                  return;
+                }
+                box.innerHTML = displayList.map(m => {
+                  const poster = "https://image.tmdb.org/t/p/w342" + m.poster_path;
+                  const lang = tmdbLangLabel(m);
+                  const countdown = getBadgeText(m.diffDays);
+                  const relDate = formatDisplayDate(m.release_date);
+
+                  return '<div class="tmdb-card" onclick="window.openUpcomingDetails(' + m.id + ')">' +
+                    '<div style="position: relative; width: 100%; height: 112px; overflow: hidden; background: #0A1220;">' +
+                    '<img src="' + poster + '" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />' +
+                    '<span style="position: absolute; top: 4px; left: 4px; font-size: 7.5px; font-weight: 800; background: rgba(4,9,18,0.85); color: #7DD3FC; padding: 1.5px 4px; border-radius: 4px; border: 1px solid rgba(56,189,248,0.45); backdrop-filter: blur(4px);">' + lang + '</span>' +
+                    '<span style="position: absolute; bottom: 4px; inset-x: 4px; font-size: 7.5px; font-weight: 800; background: linear-gradient(90deg, rgba(245,158,11,0.95), rgba(239,68,68,0.95)); color: #fff; text-align: center; padding: 1.5px 3.5px; border-radius: 4px; box-shadow: 0 2px 6px rgba(0,0,0,0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + countdown + '</span>' +
+                    '</div>' +
+                    '<div style="padding: 6px 5px 7px 5px;">' +
+                    '<div style="font-size: 10px; font-weight: 700; line-height: 1.25; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + m.title + '</div>' +
+                    '<div style="font-size: 9px; color: #8a8a94; margin-top: 2px;">📅 ' + relDate + '</div>' +
+                    '</div>' +
+                    '</div>';
+                }).join("");
+              }
+
+              async function fetchUpcoming() {
                 const now = new Date();
                 const todayStr = now.toISOString().split("T")[0];
-                const futureLimit = new Date(now.getTime() + 18 * 86400000);
-                const futureStr = futureLimit.toISOString().split("T")[0];
+                const limit18 = new Date(now.getTime() + 18 * 86400000).toISOString().split("T")[0];
+                const limit90 = new Date(now.getTime() + 90 * 86400000).toISOString().split("T")[0];
+
+                const dq = "&primary_release_date.gte=" + todayStr + "&primary_release_date.lte=";
+                const q = (params) => "https://api.themoviedb.org/3/discover/movie?api_key=" + TMDB_KEY + params;
+                const urls = [
+                  { cat: "bn", url: q("&with_original_language=bn" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
+                  { cat: "bn", url: "https://api.themoviedb.org/3/movie/upcoming?api_key=" + TMDB_KEY + "&region=BD&page=1" },
+                  { cat: "hi", url: q("&with_original_language=hi" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
+                  { cat: "south", url: q("&with_original_language=te|kn" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
+                  { cat: "ta", url: q("&with_original_language=ta" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
+                  { cat: "ml", url: q("&with_original_language=ml" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
+                  { cat: "ko", url: q("&with_original_language=ko" + dq + limit90 + "&sort_by=popularity.desc&page=1") },
+                  { cat: "en", url: q("&with_original_language=en" + dq + limit18 + "&sort_by=popularity.desc&page=1") },
+                  { cat: "nflx", url: q("&with_watch_providers=8&watch_region=IN" + dq + limit90 + "&sort_by=popularity.desc&page=1") }
+                ];
 
                 try {
-                  const urlIndiaRegion = "https://api.themoviedb.org/3/discover/movie?api_key=" + TMDB_KEY + "&region=IN&primary_release_date.gte=" + todayStr + "&primary_release_date.lte=" + futureStr + "&sort_by=popularity.desc&page=1";
-                  const urlHindi = "https://api.themoviedb.org/3/discover/movie?api_key=" + TMDB_KEY + "&with_original_language=hi&primary_release_date.gte=" + todayStr + "&primary_release_date.lte=" + futureStr + "&sort_by=popularity.desc&page=1";
-                  const urlSouth = "https://api.themoviedb.org/3/discover/movie?api_key=" + TMDB_KEY + "&with_original_language=te|ta|ml|kn&primary_release_date.gte=" + todayStr + "&primary_release_date.lte=" + futureStr + "&sort_by=popularity.desc&page=1";
-                  const urlBangla = "https://api.themoviedb.org/3/discover/movie?api_key=" + TMDB_KEY + "&with_original_language=bn&sort_by=popularity.desc&page=1";
-                  const urlGlobal = "https://api.themoviedb.org/3/movie/upcoming?api_key=" + TMDB_KEY + "&page=1";
+                  const responses = await Promise.all(urls.map(function(u) { return fetch(u.url).then(r => r.json()).catch(() => ({ results: [] })); }));
+                  const combinedPool = [];
+                  responses.forEach(function(r, i) {
+                    (r.results || []).slice(0, 12).forEach(function(m) { combinedPool.push({ movie: m, cat: urls[i].cat }); });
+                  });
 
-                  const [rIn, rHi, rSouth, rBn, rGlob] = await Promise.all([
-                    fetch(urlIndiaRegion).then(r => r.json()).catch(() => ({ results: [] })),
-                    fetch(urlHindi).then(r => r.json()).catch(() => ({ results: [] })),
-                    fetch(urlSouth).then(r => r.json()).catch(() => ({ results: [] })),
-                    fetch(urlBangla).then(r => r.json()).catch(() => ({ results: [] })),
-                    fetch(urlGlobal).then(r => r.json()).catch(() => ({ results: [] }))
-                  ]);
-
-                  const regionalList = [
-                    ...(rBn.results || []),
-                    ...(rHi.results || []),
-                    ...(rSouth.results || []),
-                    ...(rIn.results || [])
-                  ];
-
-                  const globalList = rGlob.results || [];
-
-                  const combinedPool = [...regionalList, ...globalList];
                   const seen = new Set();
                   const unique = [];
-
-                  for (const m of combinedPool) {
+                  for (const item of combinedPool) {
+                    const m = item.movie;
                     if (!seen.has(m.id) && m.poster_path && m.release_date && m.release_date >= todayStr) {
                       seen.add(m.id);
                       m.diffDays = getDiffDays(m.release_date);
+                      m.cat = item.cat;
                       ALL_LOADED_MOVIES[m.id] = m;
                       unique.push(m);
                     }
@@ -3830,33 +3920,15 @@ async def web_ui(request: Request):
                     return a.diffDays - b.diffDays;
                   });
 
-                  window.__tmdbAll = unique.slice(0, 60); /* 🆕 ইউনিফাইড ক্যাটালগ মোডালের জন্য পুরো TMDB লিস্ট জমা */
-                  const displayList = unique.slice(0, 16);
-
-                  if (!displayList.length) {
+                  window.__tmdbAll = unique.slice(0, 90); /* 🆕 ইউনিফাইড ক্যাটালগ মোডালের জন্যও পুরো লিস্ট জমা */
+                  renderTmdbChips();
+                  if (!unique.length) {
                     document.getElementById("tmdb-upcoming-root").style.display = "none";
                     return;
                   }
+                  renderTmdbList();
 
-                  box.innerHTML = displayList.map(m => {
-                    const poster = "https://image.tmdb.org/t/p/w342" + m.poster_path;
-                    const lang = LANG_MAP[m.original_language] || m.original_language.toUpperCase();
-                    const countdown = getBadgeText(m.diffDays);
-                    const relDate = formatDisplayDate(m.release_date);
-
-                    return '<div class="tmdb-card" onclick="window.openUpcomingDetails(' + m.id + ')">' +
-                      '<div style="position: relative; width: 100%; height: 132px; overflow: hidden; background: #0A1220;">' +
-                      '<img src="' + poster + '" loading="lazy" style="width: 100%; height: 100%; object-fit: cover; display: block;" />' +
-                      '<span style="position: absolute; top: 4px; left: 4px; font-size: 7.5px; font-weight: 800; background: rgba(4,9,18,0.85); color: #7DD3FC; padding: 1.5px 4px; border-radius: 4px; border: 1px solid rgba(56,189,248,0.45); backdrop-filter: blur(4px);">' + lang + '</span>' +
-                      '<span style="position: absolute; bottom: 4px; inset-x: 4px; font-size: 7.5px; font-weight: 800; background: linear-gradient(90deg, rgba(245,158,11,0.95), rgba(239,68,68,0.95)); color: #fff; text-align: center; padding: 1.5px 3.5px; border-radius: 4px; box-shadow: 0 2px 6px rgba(0,0,0,0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + countdown + '</span>' +
-                      '</div>' +
-                      '<div style="padding: 6px 5px 7px 5px;">' +
-                      '<div style="font-size: 10px; font-weight: 700; line-height: 1.25; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">' + m.title + '</div>' +
-                      '<div style="font-size: 9px; color: #8a8a94; margin-top: 2px;">📅 ' + relDate + '</div>' +
-                      '</div>' +
-                      '</div>';
-                  }).join("");
-
+                  const box = document.getElementById("tmdb-carousel");
                   let isTouching = false;
                   box.addEventListener("touchstart", () => isTouching = true, { passive: true });
                   box.addEventListener("touchend", () => setTimeout(() => isTouching = false, 2500), { passive: true });
@@ -3867,7 +3939,7 @@ async def web_ui(request: Request):
                     if (box.scrollLeft + box.clientWidth >= box.scrollWidth - 10) {
                       box.scrollTo({ left: 0, behavior: "smooth" });
                     } else {
-                      box.scrollBy({ left: 143, behavior: "smooth" });
+                      box.scrollBy({ left: 113, behavior: "smooth" });
                     }
                   }, 3500);
 
@@ -4474,10 +4546,8 @@ async def web_ui(request: Request):
                 // সব সরানো হয়েছে। কার্ডে এখন শুধু: ভাষা ব্যাজ + কোয়ালিটি পিল + হার্ট; নিচে "টাইম • আপলোড-তারিখ"।
                 let filesArr = m.files || [];
 
-                // 🏷️ ভাষা/ক্যাটাগরি ব্যাজ (বাম-উপরে) — "Hindi Dubbed"/"Bangla"/"Web Series" ইত্যাদি
-                let catList = (m.categories || []).filter(function(c) { return c !== 'Adult Content'; });
-                let langBadge = catList.length ? `<div class="lang-badge"><i class="fa-solid fa-clapperboard"></i> ${catList[0]}</div>` : '';
-                // 📺 কোয়ালিটি পিল (ডান-নিচে) — ফাইলগুলোর কোয়ালিটি থেকে "480p • 720p • 1080p" ধরনের
+                // 🧹 ভাষা-ব্যাজ (বাম-উপরের "বাংলা"/"Hindi Dubbed" পোস্টার-ট্যাগ) সরানো হয়েছে (মালিকের নির্দেশ) —
+                // টাইটেলের নিচে ডান পাশে cat-small-tag-এই ক্যাটাগরি দেখা যায়
                 let pills = qualityPillsFrom(filesArr.map(function(f) { return f.quality; }), m.quality);
                 // ⏱ মেটা-লাইন: আগে "👁 ভিউ", এরপর "X মিনিট আগে", শেষে "৬ ডিসেম্বর, ২০২৬"
                 // (ভিউ = পোস্টার/পোস্ট খুললেই কাউন্ট হয় — openDetail-এ countView আগে থেকেই আছে)
@@ -4492,8 +4562,7 @@ async def web_ui(request: Request):
                 <div style="position: relative; flex-shrink: 0;">
                     <img src="${imgSrc}"${imgCls} style="width: 100%; aspect-ratio: 16/9; object-fit: cover;" loading="lazy">
                     ${lockOverlay}
-                    ${langBadge}
-                    ${isNewUpload(m) ? '<div class="mini-new" style="top: 40px;">NEW</div>' : ''}
+                    ${isNewUpload(m) ? '<div class="mini-new">NEW</div>' : ''}
                     ${pills ? `<div class="quality-pills"><i class="fa-solid fa-film"></i> ${pills}</div>` : ''}
                 </div>
                 <div class="movie-info">
@@ -5486,22 +5555,24 @@ async def web_ui(request: Request):
                 if (/(hindi|south|হিন্দি|সাউথ|dubbed)/.test(t)) return 'hi';
                 return '';
             }
-            /* 🗂️ ফ্রেন্ড-স্টাইল গ্রুপিং: বাংলা / হিন্দি / হিন্দি-সাউথ / ইংলিশ / অন্যান্য — চিপে মুট সংখ্যাসহ দেখানো হয় */
+            /* 🗂️ ফ্রেন্ড-স্টাইল গ্রুপিং: বাংলা / হিন্দি / হিন্দি-সাউথ / ইংলিশ / কোরিয়ান / অন্যান্য — চিপে মুট সংখ্যাসহ দেখানো হয় */
             function upcGroupOf(r) {
                 const L = r.lang || '';
                 if (L === 'bn') return 'bangla';
                 if (L === 'hi') return 'hindi';
+                if (L === 'ko') return 'korean';
                 if (['ta','te','ml','kn','pa','mr','gu','ur'].indexOf(L) !== -1) return 'south';
                 if (L === 'en') return 'english';
                 return 'other';
             }
-            const UPC_GROUP_ORDER = ['all', 'bangla', 'hindi', 'south', 'english', 'other'];
+            const UPC_GROUP_ORDER = ['all', 'bangla', 'hindi', 'south', 'english', 'korean', 'other'];
             const UPC_GROUP_META = {
                 all:     { label: '✨ সব' },
                 bangla:  { label: '🇧🇩 বাংলা' },
                 hindi:   { label: '🇮🇳 হিন্দি' },
                 south:   { label: '🇮🇳 হিন্দি/সাউথ' },
                 english: { label: '🌐 ইংলিশ' },
+                korean:  { label: '🇰🇷 কোরিয়ান' },
                 other:   { label: '🎬 অন্যান্য' }
             };
             const UPC_LANG_LABEL = { bn: '🇧🇩 বাংলা', hi: '🇮🇳 হিন্দি', ta: '🇮🇳 তামিল', te: '🇮🇳 তেলেগু', ml: '🇮🇳 মালয়ালম', kn: '🇮🇳 কন্নড', pa: '🇮🇳 পাঞ্জাবি', en: '🌐 ইংরেজি', ko: '🇰🇷 কোরিয়ান' };
@@ -5642,6 +5713,8 @@ async def web_ui(request: Request):
 
             // 📩 মুভি রিকোয়েস্ট — সরাসরি অ্যাডমিন প্যানেলে জমা হবে + বটে মেসেজ যাবে
             function openRequestModal() { document.getElementById('reqTitle').value = ''; document.getElementById('reqModal').style.display = 'flex'; }
+            // 📢 টেলিগ্রাম-লিংক খোলা — মিনি-অ্যাপের ভিতরে tg.openTelegramLink, না হলে নিউ-ট্যাব
+            function openTgLink(u) { try { if (tg && tg.openTelegramLink) { tg.openTelegramLink(u); return; } } catch(e) {} try { window.open(u, '_blank'); } catch(e) {} }
 
             /* 📋 পাবলিক রিকোয়েস্ট লিস্ট (ফ্রেন্ড-স্টাইল): কে কী চেয়েছে, একই মুভি কতবার চাওয়া হয়েছে,
                কবে চাওয়া হয়েছে — সবাই দেখতে পারে; নিচের বাটন থেকে নতুন রিকোয়েস্ট করা যায় */
@@ -6797,7 +6870,11 @@ async def web_get_saved(uid: int):
 async def get_today_movies():
     # 🆕 আজ (UTC দিনের শুরু থেকে) আপলোড হওয়া মুভি — টাইটেল-গ্রুপ করা, 🔞 অ্যাডাল্ট বাদ
     try:
-        today_start = datetime.datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        # 🆕 আজকের আপলোড = বাংলাদেশ (UTC+6) ক্যালেন্ডার-ডে — ৭ তারিখে আপলোড হলে ৭ তারিখ শেষ না হওয়া পর্যন্ত
+        # "আজকের আপলোড"-এই থাকবে, ৮ তারিখ (BD সময়) হলেই অটো সরে যাবে। আগের ২৪-ঘণ্টা-রোলিং লজিক বদলানো হয়েছে
+        # (মালিকের নির্দেশ: "১৩ ঘণ্টা হলেও আজকের তারিখে আপলোড হলে থাকবে")
+        bd_now = datetime.datetime.utcnow() + datetime.timedelta(hours=6)
+        today_start = bd_now.replace(hour=0, minute=0, second=0, microsecond=0) - datetime.timedelta(hours=6)
         pipeline = [
             {"$match": {"created_at": {"$gte": today_start}, "$nor": ADULT_MATCH_OR}},
             {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
