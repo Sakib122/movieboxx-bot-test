@@ -1,6 +1,7 @@
 import os
 import asyncio
 import datetime
+import random
 import uvicorn
 import time
 import aiohttp
@@ -646,21 +647,22 @@ async def _start_flow(message: types.Message, state: FSMContext):
 
     user = await db.users.find_one({"user_id": uid})
 
+    _ref_join_bonus = 0  # 💰 রেফার-লিঙ্কে জয়েন করলে নতুন ইউজারের ওয়েলকাম-কয়েন (নিচে সেট হয়)
     if not user:
         if len(args) > 1 and args[1].startswith("ref_"):
             try:
                 referrer_id = int(args[1].split("_")[1])
                 if referrer_id != uid:
-                    await db.users.update_one({"user_id": referrer_id}, {"$inc": {"refer_count": 1}})
-                    ref_user = await db.users.find_one({"user_id": referrer_id})
-                    if ref_user and ref_user.get("refer_count", 0) % 5 == 0:
-                        current_vip = ref_user.get("vip_until", now)
-                        if current_vip < now: current_vip = now
-                        await db.users.update_one({"user_id": referrer_id}, {"$set": {"vip_until": current_vip + datetime.timedelta(days=1)}})
-                        try: await bot.send_message(referrer_id, "🎉 ৫ জন রেফারের জন্য ২৪ ঘণ্টা VIP!", parse_mode="HTML")
-                        except: pass
+                    # 💰 মালিকের ৭ম রাউন্ড: পুরনো "৫ রেফার → ২৪ ঘণ্টা VIP" নিয়মের বদলে — প্রতি রেফারেই
+                    # রেফারার +২৫ কয়েন, নতুন ইউজার +১৫ কয়েন ওয়েলকাম-বোনাস (উভয়ে লাভ — ওদের মতো, আমাদের স্টাইলে)
+                    await db.users.update_one({"user_id": referrer_id}, {"$inc": {"refer_count": 1, "coins": REFER_REWARD_COINS}})
+                    _ref_name = message.from_user.first_name or "একজন বন্ধু"
+                    try:
+                        await bot.send_message(referrer_id, f"👥 <b>{_ref_name}</b> আপনার রেফার-লিঙ্ক দিয়ে জয়েন করেছে!\n🪙 <b>+{REFER_REWARD_COINS} কয়েন</b> আপনার ব্যালেন্সে যোগ হয়েছে!\n🎁 মিনি-অ্যাপ খুলে হেডারের কয়েন-বাটনে ব্যালেন্স দেখুন।", parse_mode="HTML")
+                    except: pass
+                    _ref_join_bonus = REFER_JOIN_BONUS
             except: pass
-        await db.users.insert_one({"user_id": uid, "first_name": message.from_user.first_name, "joined_at": now, "refer_count": 0, "coins": 0, "last_checkin": now - datetime.timedelta(days=2), "vip_until": now - datetime.timedelta(days=1)})
+        await db.users.insert_one({"user_id": uid, "first_name": message.from_user.first_name, "joined_at": now, "refer_count": 0, "coins": _ref_join_bonus, "last_checkin": now - datetime.timedelta(days=2), "vip_until": now - datetime.timedelta(days=1)})
     else:
         await db.users.update_one({"user_id": uid}, {"$set": {"first_name": message.from_user.first_name}})
         # 🛑 মালিকের নতুন রিপোর্ট ফিক্স: "/start কমান্ড কাজ করতেছে না" — আগের নিয়মে পুরাতন ইউজার
@@ -993,6 +995,32 @@ PRIVATE_SEARCH_TTL_SEC = 15        # প্রাইভেট-বটে সা�
 BOT_NOTICE_TTL_SEC = 15            # সতর্কবার্তা ১৫ সেকেন্ডে অটো-ডিলিট (মালিকের নির্দেশ)
 _LINKY_RE = re.compile(r"(https?://|t\.me/|telegram\.me/|telegram\.dog/|joinchat)", re.I)  # লিঙ্ক/প্রমোশন-মেসেজ চেনার প্যাটার্ন
 MAIN_CHANNEL_URL = os.getenv("MAIN_CHANNEL_URL", "https://t.me/addlist/MwbWNafSFK4yZjhl")  # 📢 মেইন চ্যানেল — সব মুভি-কার্ড/অ্যালার্টের Join বাটনে
+
+# ==========================================
+# 💰 কয়েন-সিস্টেম (মালিকের ৭ম রাউন্ড — রেফারেন্স "Movies Link BD"-র আইডিয়া নিয়ে আমাদের স্টাইলে)
+# ==========================================
+DAILY_BONUS_COINS = 60    # 🎁 ডেইলি বোনাস (ওদের ৫০ — আমরা ৬০ দিচ্ছি; মালিকের নির্দেশ: "৫০ বা ৬০, তোমার ইচ্ছে")
+DAILY_BONUS_CD_H = 24     # ডেইলি বোনাস ২৪ ঘণ্টা পর পর
+REFER_REWARD_COINS = 25   # 👥 প্রতি রেফারে রেফারার পাবে (ওদের ২০ — আমরা ২৫)
+REFER_JOIN_BONUS = 15     # রেফার-লিঙ্ক দিয়ে জয়েন করা নতুন ইউজারের ওয়েলকাম-বোনাস (উভয়ে লাভ — ওদের মতো)
+GIFT_CD_H = 72            # 🎁 মিষ্টি-গিফট-বক্স ৩ দিন পর পর (মালিকের নির্দেশ: "১ম ৩ দিন যাবে না, ৪ দিনের মাথায় আবার আসবে")
+GIFT_FEED_MAX = 30        # লাইভ-ফিডে সর্বশেষ ৩০টা ওপেন-ইভেন্ট রাখা হয়
+# 👑 VIP প্যাকেজ (দিন, কয়েন) — ওদের ৫০/১৩০/২৮০/১০০০; মালিকের নির্দেশ: "১ দিনে ৫০-ই রাখবো, ৩ দিনের জন্য একটু বেশি"
+VIP_PLANS = {"1": (1, 50), "3": (3, 140), "7": (7, 310), "30": (30, 1100)}
+# 🎁 মিষ্টি-বক্সের প্রাইজ-টেবিল (কয়েন, ওয়েট%): ৯২% সময় ৫–২০ কয়েন; ২৫ কয়েন ৬%, জ্যাকপট ৫০ মাত্র ২% —
+# মালিকের নির্দেশ: "২৫ কয়েনটা বেশিরভাগ দেওয়া যাবে না"
+_GIFT_PRIZES = [(5, 18), (8, 16), (10, 15), (12, 13), (15, 12), (18, 10), (20, 8), (25, 6), (50, 2)]
+
+def _gift_roll():
+    """🎁 ওয়েটেড-র‍্যান্ডম প্রাইজ — বেশিরভাগ সময় ৫–২০, কদাচিৎ বড় প্রাইজ"""
+    total = sum(w for _, w in _GIFT_PRIZES)
+    r = random.uniform(0, total)
+    upto = 0.0
+    for coins, w in _GIFT_PRIZES:
+        upto += w
+        if r <= upto:
+            return coins
+    return 5
 
 def _spam_warn_text():
     """বটে র‍্যান্ডম মেসেজ/লিঙ্ক/না-পাওয়া-সার্চের সতর্কবার্তা — শর্টকাটে (মালিকের নির্দেশ: "আরেকটু শর্টকাটে দিবা,
@@ -2600,8 +2628,9 @@ async def run_movie_broadcast(data, selected_cats, admin_id, movie_id=None):
     
     now = datetime.datetime.utcnow()
     # 📢 ব্রডকাস্ট মেসেজ অটো-ডিলিট (অ্যাডমিন /setbcastdel দিয়ে কন্ট্রোল করতে পারবে, 0 = অফ)
+    # ⏳ মালিকের ৭ম রাউন্ড: ডিফল্ট এখন ২৪ ঘণ্টা — "২৪ ঘণ্টা পার হইলেই এগুলো অটো-ডিলিট, ইউজারের বট ক্লিন থাকবে"
     bd_cfg = await db.settings.find_one({"id": "bcast_del"})
-    bcast_hours = bd_cfg.get("value", 72) if bd_cfg else 72
+    bcast_hours = bd_cfg.get("value", 24) if bd_cfg else 24
     delete_at = now + datetime.timedelta(hours=bcast_hours) if bcast_hours > 0 else None
     
     # 🆗 পোস্টার ছাড়া আপলোড হলে ব্রডকাস্ট ছবির বদলে টেক্সট মেসেজ হিসেবে যাবে
@@ -2661,15 +2690,26 @@ async def run_manual_broadcast(m, prog_msg, admin_id):
     total_users = await db.users.count_documents({})
     success = 0
     blocked = 0
+    # ⏳ মালিকের ৭ম রাউন্ড: ম্যানুয়াল ব্রডকাস্টও ব্যবহারকারীর চ্যাটে চিরতরে থাকবে না —
+    # প্রতিটা কপি-মেসেজ auto_delete-এ রেকর্ড হবে (ডিফল্ট ২৪ ঘণ্টা, /setbcastdel দিয়ে কন্ট্রোলযোগ্য) —
+    # auto_delete_worker সময় হলেই মুছে দেবে, ইউজারের বট-চ্যাট সবসময় ক্লিন থাকবে।
+    bd_cfg = await db.settings.find_one({"id": "bcast_del"})
+    bcast_hours = bd_cfg.get("value", 24) if bd_cfg else 24
+    _del_at = datetime.datetime.utcnow() + datetime.timedelta(hours=bcast_hours) if bcast_hours > 0 else None
     async for u in db.users.find():
-        try: 
-            await m.copy_to(chat_id=u['user_id'])
+        try:
+            _copied = await m.copy_to(chat_id=u['user_id'])
+            # 📝 copy_to MessageId ফেরত দেয় — ওই message_id-টাই ২৪ ঘণ্টা পরে ডিলিট হবে
+            if _del_at and getattr(_copied, "message_id", None):
+                await db.auto_delete.insert_one({"chat_id": u['user_id'], "message_id": _copied.message_id, "delete_at": _del_at})
             success += 1
             await asyncio.sleep(0.05)
-        except: 
+        except:
             blocked += 1
-            
+
     stats_text = f"✅ <b>Broadcast Complete!</b>\n\n👥 Total Users: <b>{total_users}</b>\n✅ Successful: <b>{success}</b>\n🚫 Blocked Users: <b>{blocked}</b>"
+    if bcast_hours > 0:
+        stats_text += f"\n⏳ মেসেজগুলো <b>{bcast_hours} ঘণ্টা</b> পর অটো-ডিলিট হবে।"
     try:
         await prog_msg.edit_text(stats_text, parse_mode="HTML")
     except:
@@ -4133,7 +4173,45 @@ async def web_ui(request: Request):
             body.oled-mode #topAdBar { background: rgba(3, 5, 9, 0.97) !important; border-color: #101620 !important; }
             .hdr-request-btn { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); background: linear-gradient(135deg, #3B82F6, #8B5CF6); color: #fff; border: none; padding: 8px 15px; border-radius: 999px; font-weight: 800; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 4px 14px rgba(99, 102, 241, 0.4); font-family: 'Inter', sans-serif; }
             /* 🎧 অ্যাডমিন-কন্টাক্ট বাটন (Request-এর পাশে) — ৪-অপশন সাপোর্ট-মেনু খোলে */
-            .hdr-contact-btn { position: absolute; right: 118px; top: 50%; transform: translateY(-50%); background: rgba(139, 92, 246, 0.16); border: 1px solid rgba(168, 85, 247, 0.55); color: #C4B5FD; width: 33px; height: 33px; border-radius: 999px; font-size: 14px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+            .hdr-contact-btn { position: absolute; right: 182px; top: 50%; transform: translateY(-50%); background: rgba(139, 92, 246, 0.16); border: 1px solid rgba(168, 85, 247, 0.55); color: #C4B5FD; width: 33px; height: 33px; border-radius: 999px; font-size: 14px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+            /* 💰 হেডারের কয়েন-ব্যাজ (মালিকের ৭ম রাউন্ড — Request-এর পাশে; ক্লিক করলে কয়েন-প্যানেল খুলবে) */
+            .hdr-request-btn { position: absolute; right: 84px !important; }
+            .hdr-coin-btn { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); background: linear-gradient(135deg, #F59E0B, #D97706); border: 1px solid rgba(251, 191, 36, 0.65); color: #FFF8E1; padding: 8px 12px; border-radius: 999px; font-weight: 900; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 5px; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.4); font-family: 'Inter', sans-serif; }
+            .hdr-coin-btn:active { transform: translateY(-50%) scale(0.94); }
+            .hdr-coin-btn .coin-icn { font-size: 13px; }
+            @media (max-width: 360px) { .hdr-contact-btn { right: 170px; } .hdr-request-btn { right: 80px !important; padding: 8px 10px !important; font-size: 11px !important; } .hdr-coin-btn { padding: 7px 9px; font-size: 11px; } }
+            /* 💰 কয়েন-প্যানেল */
+            .coin-bal-card { background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(217, 119, 6, 0.07)); border: 1px solid rgba(251, 191, 36, 0.45); border-radius: 14px; padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
+            .coin-bal-num { font-size: 24px; font-weight: 900; color: #FBBF24; }
+            .coin-vip-chip { background: rgba(139, 92, 246, 0.18); border: 1px solid rgba(168, 85, 247, 0.5); color: #DDD6FE; font-size: 10.5px; font-weight: 800; padding: 4px 10px; border-radius: 999px; }
+            .coin-row { background: rgba(15, 23, 42, 0.75); border: 1px solid #1D2C4A; border-radius: 14px; padding: 12px 14px; margin-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+            .coin-row-title { font-size: 13px; font-weight: 900; color: #E2E8F0; }
+            .coin-row-sub { font-size: 10.5px; color: #94A3B8; margin-top: 3px; line-height: 1.5; }
+            .coin-bonus-btn { background: linear-gradient(135deg, #10B981, #059669); color: #fff; border: none; padding: 10px 16px; border-radius: 12px; font-weight: 900; font-size: 12px; cursor: pointer; white-space: nowrap; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.35); font-family: 'Inter', sans-serif; }
+            .coin-bonus-btn:disabled { background: #334155; color: #64748b; box-shadow: none; cursor: not-allowed; }
+            .coin-cd-chip { background: rgba(139, 92, 246, 0.18); border: 1px solid rgba(168, 85, 247, 0.5); color: #C4B5FD; font-weight: 800; font-size: 12px; padding: 9px 14px; border-radius: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+            .ref-link-row { display: flex; gap: 7px; margin-top: 9px; }
+            .ref-link-inp { flex: 1; background: #0C1526; border: 1px solid rgba(139, 92, 246, 0.45); border-radius: 10px; color: #C4B5FD; font-size: 10.5px; padding: 9px 10px; font-family: 'Inter', sans-serif; overflow: hidden; text-overflow: ellipsis; }
+            .ref-copy-btn { background: linear-gradient(135deg, #06B6D4, #0891B2); color: #fff; border: none; padding: 9px 14px; border-radius: 10px; font-weight: 900; font-size: 11px; cursor: pointer; font-family: 'Inter', sans-serif; }
+            .vip-row { background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 12px; padding: 10px 13px; margin-top: 8px; display: flex; align-items: center; justify-content: space-between; }
+            .vip-plan-name { font-size: 12.5px; font-weight: 900; color: #FBBF24; }
+            .vip-plan-sub { font-size: 10px; color: #94A3B8; margin-top: 2px; }
+            .vip-buy-btn { background: linear-gradient(135deg, #F59E0B, #D97706); color: #FFF8E1; border: none; padding: 9px 15px; border-radius: 10px; font-weight: 900; font-size: 12px; cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif; }
+            /* 🎁 মিষ্টি-গিফট-বক্স: হোম-ব্যানার + মোডাল + লাইভ-টিকার (আমাদের স্টাইল — ইন্ডিগো-ভায়োলেট) */
+            #giftBanner { display: none; margin: 0 0 10px 0; border-radius: 14px; padding: 12px 14px; background: linear-gradient(135deg, rgba(139, 92, 246, 0.22), rgba(59, 130, 246, 0.10)); border: 1px solid rgba(168, 85, 247, 0.55); align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; }
+            #giftBanner .gb-title { font-size: 13px; font-weight: 900; color: #E9D5FF; }
+            #giftBanner .gb-sub { font-size: 10.5px; color: #A5B4FC; margin-top: 3px; }
+            .gb-open-btn { background: linear-gradient(135deg, #8B5CF6, #D946EF); color: #fff; border: none; padding: 10px 16px; border-radius: 12px; font-weight: 900; font-size: 12px; cursor: pointer; white-space: nowrap; box-shadow: 0 4px 14px rgba(168, 85, 247, 0.4); font-family: 'Inter', sans-serif; }
+            .gift-boxes { display: flex; gap: 10px; margin-top: 14px; }
+            .gift-box { flex: 1; background: rgba(15, 23, 42, 0.8); border: 1.5px solid #1D2C4A; border-radius: 14px; padding: 18px 6px 14px; text-align: center; cursor: pointer; transition: transform 0.15s, border-color 0.2s; }
+            .gift-box:active { transform: scale(0.95); }
+            .gift-box .gbx-icn { font-size: 30px; }
+            .gift-box .gbx-label { font-size: 11px; font-weight: 800; color: #94A3B8; margin-top: 8px; }
+            .gift-box.opened { cursor: default; background: rgba(30, 41, 59, 0.6); }
+            .gift-box .gbx-val { font-size: 15px; font-weight: 900; color: #FBBF24; margin-top: 8px; }
+            .gift-box.picked { border-color: #FBBF24 !important; background: rgba(245, 158, 11, 0.12) !important; box-shadow: 0 0 16px rgba(245, 158, 11, 0.3); }
+            .gift-box.picked .gbx-mine { color: #FBBF24; font-size: 9.5px; font-weight: 900; margin-top: 3px; }
+            #giftTicker { position: fixed; bottom: 68px; left: 10px; max-width: calc(100% - 20px); z-index: 900; background: rgba(12, 21, 38, 0.94); border: 1px solid rgba(245, 158, 11, 0.55); color: #FDE68A; font-size: 11px; font-weight: 800; padding: 8px 13px; border-radius: 999px; display: none; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); cursor: pointer; }
             .hdr-contact-btn:active { transform: translateY(-50%) scale(0.9); }
             .contact-opt { display: flex; align-items: center; gap: 10px; width: 100%; background: rgba(139, 92, 246, 0.12); border: 1px solid rgba(168, 85, 247, 0.45); color: #E9D5FF; font-weight: 800; font-size: 13px; padding: 12px 14px; border-radius: 12px; cursor: pointer; margin-top: 8px; font-family: 'Inter', sans-serif; text-align: left; }
             .contact-opt:active { transform: scale(0.97); }
@@ -4390,7 +4468,7 @@ async def web_ui(request: Request):
     </head>
     <body>
         <div id="welcomeScreen"><div class="ws-brand">Movie Box</div><div class="ws-bn">মুভি বক্স জগতে স্বাগতম</div><div class="ws-spinner"></div></div>
-        <header onclick="switchTab('home')"><div class="logo">Movie Box</div><button class="hdr-contact-btn" onclick="event.stopPropagation(); openContactMenu()" title="অ্যাডমিনের সাথে যোগাযোগ"><i class="fa-solid fa-headset"></i></button><button class="hdr-request-btn" onclick="event.stopPropagation(); openRequestModal()"><i class="fa-solid fa-envelope"></i> Request</button></header>
+        <header onclick="switchTab('home')"><div class="logo">Movie Box</div><button class="hdr-contact-btn" onclick="event.stopPropagation(); openContactMenu()" title="অ্যাডমিনের সাথে যোগাযোগ"><i class="fa-solid fa-headset"></i></button><button class="hdr-request-btn" onclick="event.stopPropagation(); openRequestModal()"><i class="fa-solid fa-envelope"></i> Request</button><button class="hdr-coin-btn" onclick="event.stopPropagation(); openCoinModal()" title="আপনার কয়েন"><span class="coin-icn">🪙</span><span id="hdrCoinBal">0</span></button></header>
 
         <!-- 📢 টেলিগ্রাম জয়েন + 18+ চ্যানেল — হেডারের ঠিক নিচে, সবার নজরে পড়া জায়গায় (মালিকের নির্দেশ) -->
         <div class="quick-links">
@@ -4407,6 +4485,18 @@ async def web_ui(request: Request):
         </div>
 
         <div id="tabHome" class="page-section active">
+            <!-- 🎁 মিষ্টি-গিফট-বক্স ব্যানার (মালিকের ৭ম রাউন্ড): বক্স রেডি থাকলে হোমের একদম উপরে দেখা যাবে,
+                 ৩ দিনের কুলডাউনে "পরবর্তী বক্স" কাউন্টডাউন দেখাবে — JS দিয়ে ভরা হয় (loadCoinPanel) -->
+            <div id="giftBanner" onclick="openGiftModal()">
+                <div>
+                    <div class="gb-title">🎁 মিষ্টি গিফট বক্স!</div>
+                    <div class="gb-sub" id="giftBannerSub">৩ বক্স থেকে যেকোনো একটা খুলুন — ৫ থেকে ২০ কয়েন জিতে নিন!</div>
+                </div>
+                <button class="gb-open-btn" id="giftBannerBtn" onclick="event.stopPropagation(); openGiftModal()">খুলুন 🎉</button>
+            </div>
+            <!-- 🔥 লাইভ-টিকার: কে মিষ্টি-বক্স খুলে কত কয়েন জিতেছে (সর্বশেষ ওপেন-ইভেন্ট ঘুরে ঘুরে দেখায়) —
+                 tabHome-এর ভিতরে থাকায় অন্য ট্যাবে গেলে নিজে থেকেই লুকিয়ে যায় -->
+            <div id="giftTicker" onclick="openGiftModal()"></div>
             <div class="search-box"><input type="text" id="searchInput" class="search-input" placeholder="🔎 ১-২ অক্ষর লিখে মুভি খুঁজুন..." oninput="debounceSuggest(this.value, 'suggestBoxHome')" onkeydown="if(event.key==='Enter'){ goSearchFromHome(); }"></div>
             <div id="suggestBoxHome" class="suggest-box"></div>
             <div class="cat-row">
@@ -4875,6 +4965,55 @@ async def web_ui(request: Request):
         </div>
 
         <!-- 📩 মুভি রিকোয়েস্ট মোডাল: ইউজারের চাওয়া মুভি সরাসরি অ্যাডমিনের প্যানেলে + নিচে পাবলিক রিকোয়েস্ট লিস্ট লিংক -->
+        <!-- 💰 কয়েন-প্যানেল (হেডারের 🪙 ব্যাজে ক্লিক করলে খোলে): ব্যালেন্স + ডেইলি-বোনাস + রেফার + VIP কিনুন —
+             মালিকের ৭ম রাউন্ড; টাকা-তোলা/স্ট্রিক/স্পিন ইচ্ছাকৃতভাবে নেই (মালিকের নির্দেশ: "মার্ক করা গুলোই শুধু") -->
+        <div id="coinModal" class="modal">
+            <div class="modal-content">
+                <button class="close-icon" onclick="closeModal('coinModal')"><i class="fa-solid fa-xmark"></i></button>
+                <h2 style="color:#FBBF24; font-size: 18px;">🪙 আপনার কয়েন সেন্টার</h2>
+                <div class="coin-bal-card">
+                    <div>
+                        <div style="font-size: 11px; color: #94A3B8; font-weight: 700;">ব্যালেন্স</div>
+                        <div class="coin-bal-num">🪙 <span id="coinBalNum">0</span></div>
+                    </div>
+                    <div class="coin-vip-chip" id="coinVipChip">Free Member</div>
+                </div>
+                <div class="coin-row">
+                    <div>
+                        <div class="coin-row-title">🎁 ডেইলি বোনাস</div>
+                        <div class="coin-row-sub">প্রতিদিন ১ বার ক্লেইম করুন — <b style="color:#FBBF24;">+৬০ কয়েন</b> ফ্রি!</div>
+                    </div>
+                    <span id="bonusSlot"></span>
+                </div>
+                <div class="coin-row" style="display: block;">
+                    <div class="coin-row-title">👥 রেফার করুন — উভয়েই কয়েন পাবেন!</div>
+                    <div class="coin-row-sub">আপনার লিঙ্ক দিয়ে বন্ধু জয়েন করলে <b style="color:#FBBF24;">আপনি +২৫, বন্ধু +১৫ কয়েন</b> পাবেন। লিঙ্কটা কপি করে বন্ধুদের পাঠান! (রেফার করেছেন: <span id="referCountTxt">0</span> জন)</div>
+                    <div class="ref-link-row">
+                        <input type="text" class="ref-link-inp" id="refLinkInp" readonly onclick="copyRefLink()">
+                        <button class="ref-copy-btn" onclick="copyRefLink()">Copy</button>
+                    </div>
+                </div>
+                <div style="margin-top: 14px; font-size: 13px; font-weight: 900; color: #FBBF24;">👑 VIP কিনুন <span style="font-size: 10px; font-weight: 700; color: #94A3B8;">— ১০০% অ্যাড-ফ্রি, সব মুভি এক ট্যাপে</span></div>
+                <div id="vipPlans"></div>
+            </div>
+        </div>
+
+        <!-- 🎁 মিষ্টি-গিফট-বক্স মোডাল: ৩ বক্স → ১টা বাছাই → সব রিভিল → "দারুণ! ফিরে যান" (মালিকের নির্দেশমতো) -->
+        <div id="giftModal" class="modal">
+            <div class="modal-content">
+                <button class="close-icon" onclick="closeModal('giftModal')"><i class="fa-solid fa-xmark"></i></button>
+                <h2 style="color:#E9D5FF; font-size: 18px;">🎁 মিষ্টি গিফট বক্স!</h2>
+                <div style="font-size: 12px; color: #C4B5FD; line-height: 1.7; margin-top: 8px;">নিচের ৩টা বক্সের যেকোনো <b>একটা</b> বেছে নিন — <b style="color:#FBBF24;">৫ থেকে ২০ কয়েন</b> জিতে নিন! জ্যাকপট আরো বড় 🍀</div>
+                <div class="gift-boxes" id="giftBoxes">
+                    <div class="gift-box" onclick="pickGiftBox(0)"><div class="gbx-icn">🎁</div><div class="gbx-label">বক্স ১</div></div>
+                    <div class="gift-box" onclick="pickGiftBox(1)"><div class="gbx-icn">🎁</div><div class="gbx-label">বক্স ২</div></div>
+                    <div class="gift-box" onclick="pickGiftBox(2)"><div class="gbx-icn">🎁</div><div class="gbx-label">বক্স ৩</div></div>
+                </div>
+                <div id="giftResult" style="display: none; margin-top: 12px;"></div>
+                <button id="giftBackBtn" onclick="closeGiftBack()" style="display: none; width: 100%; margin-top: 12px; background: linear-gradient(135deg, #F59E0B, #D97706); color: #FFF8E1; border: none; padding: 13px; border-radius: 14px; font-weight: 900; font-size: 14px; cursor: pointer; font-family: 'Inter', sans-serif;">🎉 দারুণ! ফিরে যান</button>
+            </div>
+        </div>
+
         <div id="reqModal" class="modal">
             <div class="modal-content">
                 <button class="close-icon" onclick="closeModal('reqModal')"><i class="fa-solid fa-xmark"></i></button>
@@ -6664,6 +6803,120 @@ async def web_ui(request: Request):
 
             // 📩 মুভি রিকোয়েস্ট — সরাসরি অ্যাডমিন প্যানেলে জমা হবে + বটে মেসেজ যাবে
             function openRequestModal() { document.getElementById('reqTitle').value = ''; document.getElementById('reqYear').value = ''; document.getElementById('reqModal').style.display = 'flex'; }
+
+            // ==========================================
+            // 💰 কয়েন-সিস্টেম + 🎁 মিষ্টি-গিফট-বক্স (মালিকের ৭ম রাউন্ড) — রেফারেন্স বটের আইডিয়া, আমাদের স্টাইল
+            // ==========================================
+            let coinState = null; let _tickerIdx = 0;
+            function coinToast(msg, ok) { const t = document.createElement('div'); t.style.cssText = 'position:fixed;top:64px;left:50%;transform:translateX(-50%);z-index:5000;background:' + (ok ? 'rgba(16,185,129,0.95)' : 'rgba(220,38,38,0.95)') + ';color:#fff;font-weight:800;font-size:12px;padding:10px 16px;border-radius:999px;box-shadow:0 8px 22px rgba(0,0,0,.4);max-width:88%;text-align:center;'; t.innerText = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); }
+            function _fmtCd(sec) { sec = Math.max(0, sec | 0); const h = (sec / 3600) | 0, m = ((sec % 3600) / 60) | 0, s = sec % 60; return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0'); }
+            function _fmtCdLong(sec) { sec = Math.max(0, sec | 0); const d = (sec / 86400) | 0, h = ((sec % 86400) / 3600) | 0; return (d > 0 ? d + ' দিন ' : '') + h + ' ঘণ্টা পর'; }
+            const VIP_PLANS_JS = [['1', '১ দিন (Starter)', 50], ['3', '৩ দিন (Popular 🔥)', 140], ['7', '৭ দিন (Weekly ⭐)', 310], ['30', '৩০ দিন (Monthly 👑)', 1100]];
+            async function loadCoinPanel() {
+                try {
+                    const res = await fetch('/api/coins?uid=' + uid + '&initData=' + encodeURIComponent(INIT_DATA || ''));
+                    coinState = await res.json();
+                    if (!coinState || !coinState.ok) return;
+                    const hb = document.getElementById('hdrCoinBal'); if (hb) hb.innerText = coinState.coins || 0;
+                    // 🎁 হোম-ব্যানার: বক্স রেডি থাকলে "খুলুন", কুলডাউনে "পরবর্তী বক্স" কাউন্টডাউন
+                    const gb = document.getElementById('giftBanner'), gs = document.getElementById('giftBannerSub'), gbtn = document.getElementById('giftBannerBtn');
+                    if (gb && gs) {
+                        gb.style.display = 'flex';
+                        if (coinState.gift_ready) { gs.innerText = '৩ বক্স থেকে যেকোনো একটা খুলুন — ৫ থেকে ২০ কয়েন জিতে নিন!'; if (gbtn) { gbtn.style.display = ''; gbtn.disabled = false; } }
+                        else { gs.innerText = '⏳ পরবর্তী মিষ্টি বক্স: ' + _fmtCdLong(coinState.gift_cd) + ' — আসবেই আবার!'; if (gbtn) gbtn.style.display = 'none'; }
+                    }
+                    renderGiftTicker();
+                    if (document.getElementById('coinModal').style.display === 'flex') renderCoinModal();
+                } catch (e) {}
+            }
+            function renderGiftTicker() {
+                const tk = document.getElementById('giftTicker'); if (!tk) return;
+                const feed = (coinState && coinState.feed) || [];
+                if (!feed.length) { tk.style.display = 'none'; return; }
+                const ev = feed[_tickerIdx % feed.length];
+                tk.innerText = '🔥 ' + ev.name + ' মিষ্টি বক্স খুলে +' + ev.coins + ' কয়েন জিতেছে!';
+                tk.style.display = 'block';
+            }
+            setInterval(function () { _tickerIdx++; if (coinState && (coinState.feed || []).length) renderGiftTicker(); }, 4500);
+            // ⏱ কুলডাউন ঘড়ি: প্রতি সেকেন্ডে লোকালি কমে — চিপ/ব্যানার ভাসমান থাকে, শেষ হলে রিফ্রেশ
+            setInterval(function () {
+                if (!coinState || !coinState.ok) return;
+                let changed = false;
+                if (!coinState.bonus_ready && coinState.bonus_cd > 0) { coinState.bonus_cd--; if (coinState.bonus_cd <= 0) { coinState.bonus_ready = true; changed = true; } }
+                if (!coinState.gift_ready && coinState.gift_cd > 0) { coinState.gift_cd--; if (coinState.gift_cd <= 0) { coinState.gift_ready = true; changed = true; } }
+                const slot = document.getElementById('bonusSlot');
+                if (slot && document.getElementById('coinModal').style.display === 'flex') {
+                    slot.innerHTML = coinState.bonus_ready ? '<button class="coin-bonus-btn" onclick="claimDailyBonus()">Claim +60</button>' : '<span class="coin-cd-chip">⏳ ' + _fmtCd(coinState.bonus_cd) + '</span>';
+                }
+                const gs = document.getElementById('giftBannerSub');
+                if (gs && !coinState.gift_ready && document.getElementById('giftBanner').style.display === 'flex') gs.innerText = '⏳ পরবর্তী মিষ্টি বক্স: ' + _fmtCdLong(coinState.gift_cd) + ' — আসবেই আবার!';
+                if (changed) loadCoinPanel();
+            }, 1000);
+            function renderCoinModal() {
+                document.getElementById('coinBalNum').innerText = coinState.coins || 0;
+                document.getElementById('coinVipChip').innerText = coinState.vip ? '👑 VIP Member' : 'Free Member';
+                const slot = document.getElementById('bonusSlot');
+                slot.innerHTML = coinState.bonus_ready ? '<button class="coin-bonus-btn" onclick="claimDailyBonus()">Claim +60</button>' : '<span class="coin-cd-chip">⏳ ' + _fmtCd(coinState.bonus_cd) + '</span>';
+                document.getElementById('referCountTxt').innerText = coinState.refer_count || 0;
+                document.getElementById('refLinkInp').value = coinState.ref_link || '';
+                document.getElementById('vipPlans').innerHTML = VIP_PLANS_JS.map(p =>
+                    '<div class="vip-row"><div><div class="vip-plan-name">👑 ' + p[1] + '</div><div class="vip-plan-sub">সব অ্যাড-গেট স্কিপ — ১০০% অ্যাড-ফ্রি</div></div><button class="vip-buy-btn" data-plan="' + p[0] + '" onclick="buyVipPlanBtn(this)">🪙 ' + p[2] + '</button></div>').join('');
+            function buyVipPlanBtn(el) { buyVipPlan(el.getAttribute('data-plan')); }  // 🏷️ কোট-ইস্কেপ এড়াতে data-অ্যাট্রিবিউট থেকে প্ল্যান
+            }
+            function openCoinModal() { document.getElementById('coinModal').style.display = 'flex'; renderCoinModalIfReady(); loadCoinPanel(); }
+            function renderCoinModalIfReady() { if (coinState && coinState.ok) renderCoinModal(); }
+            async function claimDailyBonus() {
+                try {
+                    const res = await fetch('/api/coins/bonus', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: INIT_DATA || '' }) });
+                    const d = await res.json();
+                    if (d.ok) { coinToast('🎁 +' + d.won + ' কয়েন যোগ হয়েছে!', true); loadCoinPanel(); }
+                    else if (d.msg === 'cd') { coinToast('আজকের বোনাস নেওয়া হয়ে গেছে — ' + _fmtCd(d.cd) + ' পরে আবার!', false); }
+                    else coinToast('একটু পরে চেষ্টা করুন!', false);
+                } catch (e) { coinToast('নেটওয়ার্ক সমস্যা!', false); }
+            }
+            function openGiftModal() {
+                if (coinState && coinState.ok && !coinState.gift_ready) { coinToast('⏳ পরবর্তী মিষ্টি বক্স: ' + _fmtCdLong(coinState.gift_cd), false); return; }
+                document.getElementById('giftResult').style.display = 'none';
+                document.getElementById('giftBackBtn').style.display = 'none';
+                document.getElementById('giftBoxes').innerHTML = [0, 1, 2].map(i => '<div class="gift-box" onclick="pickGiftBox(' + i + ')"><div class="gbx-icn">🎁</div><div class="gbx-label">বক্স ' + (i + 1) + '</div></div>').join('');
+                document.getElementById('giftModal').style.display = 'flex';
+            }
+            async function pickGiftBox(idx) {
+                // 🎲 সার্ভারেই র‍্যান্ডম — ক্লায়েন্ট ঘুষি দিতে পারে না; রেস-প্রুফ ৭২-ঘণ্টা কুলডাউন
+                try {
+                    const res = await fetch('/api/giftbox/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: INIT_DATA || '' }) });
+                    const d = await res.json();
+                    if (!d.ok) {
+                        if (d.msg === 'cd') { coinToast('⏳ পরবর্তী মিষ্টি বক্স: ' + _fmtCdLong(d.cd), false); loadCoinPanel(); }
+                        else coinToast('একটু পরে চেষ্টা করুন!', false);
+                        return;
+                    }
+                    // রিভিল-ইফেক্ট: তিনটা বক্সেই ভ্যালু দেখা যায় — ইউজারের বাছাই (idx)-এ তার প্রাইজ, বাকি দুটো ডেকয়
+                    document.getElementById('giftBoxes').innerHTML = [0, 1, 2].map(i => {
+                        const val = (i === idx) ? d.won : d.decoys[i < idx ? i : i - 1];
+                        return '<div class="gift-box opened' + (i === idx ? ' picked' : '') + '"><div class="gbx-icn">🎁</div><div class="gbx-val">+' + val + '</div>' + (i === idx ? '<div class="gbx-mine">আপনার!</div>' : '') + '</div>';
+                    }).join('');
+                    document.getElementById('giftResult').style.display = 'block';
+                    document.getElementById('giftResult').innerHTML = '<div style="background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.5); border-radius: 12px; padding: 12px; font-size: 12.5px; font-weight: 800; color: #6EE7B7; text-align: center; line-height: 1.6;">🎉 অভিনন্দন! আপনি <b style="color:#FBBF24;">+' + d.won + ' কয়েন</b> পেয়েছেন!<br><span style="font-size: 10.5px; color: #94A3B8;">(পরবর্তী বক্স ৩ দিন পর)</span></div>';
+                    document.getElementById('giftBackBtn').style.display = 'block';
+                    loadCoinPanel();
+                } catch (e) { coinToast('নেটওয়ার্ক সমস্যা!', false); }
+            }
+            function closeGiftBack() { closeModal('giftModal'); switchTab('home'); }  // 🏠 "দারুণ! ফিরে যান" → হোম
+            async function buyVipPlan(plan) {
+                try {
+                    const res = await fetch('/api/vip/buy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ initData: INIT_DATA || '', plan: plan }) });
+                    const d = await res.json();
+                    if (d.ok) { coinToast('👑 ' + d.days + ' দিনের VIP চালু — এখন ১০০% অ্যাড-ফ্রি!', true); loadCoinPanel(); fetchUserInfo(); }
+                    else if (d.msg === 'coins') coinToast('কয়েন যথেষ্ট নেই — ডেইলি বোনাস + রেফার করে কয়েন জমান!', false);
+                    else coinToast('একটু পরে চেষ্টা করুন!', false);
+                } catch (e) { coinToast('নেটওয়ার্ক সমস্যা!', false); }
+            }
+            function copyRefLink() {
+                const inp = document.getElementById('refLinkInp'); if (!inp || !inp.value) return;
+                try { navigator.clipboard.writeText(inp.value).then(() => coinToast('✅ লিঙ্ক কপি হয়েছে — বন্ধুদের পাঠান!', true)).catch(() => { inp.select(); document.execCommand('copy'); coinToast('✅ লিঙ্ক কপি হয়েছে!', true); }); }
+                catch (e) { inp.select(); document.execCommand('copy'); coinToast('✅ লিঙ্ক কপি হয়েছে!', true); }
+            }
             /* 🎧 অ্যাডমিন কন্টাক্ট-মেনু: ৪টা অপশন — সব ক'টাই অ্যাডমিনের টেলিগ্রাম-ইউজারনেমে সরাসরি
                মেসেজ খোলে (openTgLink); ইউজারনেম সার্ভার-সেটিং (প্যানেল / বট /setcontact) থেকে আসে */
             let adminContactUser = '';
@@ -6884,7 +7137,7 @@ async def web_ui(request: Request):
             }
             
             // বুটস্ট্র্যাপ অর্ডার: আগে ডিপ-লিংক চেক (is_new ঠিক করার জন্য), তারপর ইউজার রেজিস্ট্রেশন ও লিস্ট লোড
-            (async function(){ updateTopAdBar(); applyCatMode(); await openFromDeepLink(); loadAdSettings(); recoverPendingGate(); fetchUserInfo(); loadHomeMovies(1); loadFavorites(); loadTrending(); loadPinned(); loadMyAlerts(); loadUpcomingBanner(); loadHistory(); loadToday(); setInterval(loadAdSettings, 5*60*1000); })();
+            (async function(){ updateTopAdBar(); applyCatMode(); await openFromDeepLink(); loadAdSettings(); recoverPendingGate(); fetchUserInfo(); loadCoinPanel(); loadHomeMovies(1); loadFavorites(); loadTrending(); loadPinned(); loadMyAlerts(); loadUpcomingBanner(); loadHistory(); loadToday(); setInterval(loadAdSettings, 5*60*1000); })();
         </script>
     </body></html>'''
     
@@ -6964,6 +7217,145 @@ async def get_user_info(uid: int):
         "vip": is_vip,
         "is_admin": is_admin
     }
+
+# ==========================================
+# 💰 কয়েন-সিস্টেম API (মালিকের ৭ম রাউন্ড) — সব কল initData-HMAC যাচাই করা হয়,
+# ভুয়া uid দিয়ে অন্যের কয়েন ক্লেইম/খরচ করা যাবে না; বোনাস/বক্স ক্লেইম অ্যাটমিক (রেস-প্রুফ)।
+# ==========================================
+class CoinsAuthModel(BaseModel):
+    initData: str = ""
+    plan: str = ""      # 👑 VIP-প্ল্যান (api/vip/buy): "1" / "3" / "7" / "30"
+
+def _user_is_vip(user) -> bool:
+    try:
+        return user.get("vip_until", datetime.datetime.min) > datetime.datetime.utcnow()
+    except Exception:
+        return False
+
+async def _gift_feed_items(limit: int = 8):
+    """🎁 লাইভ-ফিড: সর্বশেষ বক্স-ওপেন (নাম + কয়েন) — মিনি-অ্যাপের হোম-টিকার এটা দেখায়"""
+    rows = await db.gift_feed.find({}).sort("ts", -1).to_list(limit)
+    return [{"name": r.get("name", "একজন ইউজার"), "coins": r.get("coins", 0),
+             "ts": r.get("ts").isoformat() if r.get("ts") else ""} for r in rows]
+
+@app.get("/api/coins")
+async def api_coins(uid: int = 0, initData: str = ""):
+    """💰 ব্যালেন্স + ডেইলি-বোনাস/বক্স কুলডাউন + রেফার-লিঙ্ক + লাইভ-ফিড একসাথে"""
+    try:
+        real_uid = await _gate_uid_guard(initData)
+        if real_uid and real_uid != uid: uid = real_uid  # ভেরিফায়েড আইডিই চূড়ান্ত
+        if uid <= 0: return {"ok": False}
+        user = await db.users.find_one({"user_id": uid})
+        if not user: user = {"coins": 0, "vip_until": datetime.datetime.min, "refer_count": 0}
+        now = datetime.datetime.utcnow()
+        bonus_cd = 0
+        lb = user.get("last_bonus")
+        if lb:
+            bonus_cd = max(0, int((lb + datetime.timedelta(hours=DAILY_BONUS_CD_H) - now).total_seconds()))
+        gift_cd = 0
+        lg = user.get("last_gift")
+        if lg:
+            gift_cd = max(0, int((lg + datetime.timedelta(hours=GIFT_CD_H) - now).total_seconds()))
+        vip_until = user.get("vip_until")
+        return {"ok": True, "coins": user.get("coins", 0),
+                "vip": _user_is_vip(user),
+                "vip_until": vip_until.isoformat() if vip_until else "",
+                "bonus_ready": bonus_cd == 0, "bonus_cd": bonus_cd,
+                "gift_ready": gift_cd == 0, "gift_cd": gift_cd,
+                "refer_count": user.get("refer_count", 0),
+                "ref_link": f"https://t.me/{BOT_USERNAME}?start=ref_{uid}",
+                "feed": await _gift_feed_items()}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+
+@app.post("/api/coins/bonus")
+async def api_coins_bonus(d: CoinsAuthModel):
+    """🎁 ডেইলি বোনাস ক্লেইম: ২৪ ঘণ্টা পর পর +৬০ কয়েন — অ্যাটমিক আপডেট (ডাবল-ক্লেইম অসম্ভব)"""
+    try:
+        uid = await _gate_uid_guard(d.initData)
+        if uid == 0: return {"ok": False, "msg": "auth"}
+        now = datetime.datetime.utcnow()
+        cutoff = now - datetime.timedelta(hours=DAILY_BONUS_CD_H)
+        res = await db.users.update_one(
+            {"user_id": uid, "$or": [{"last_bonus": {"$exists": False}}, {"last_bonus": None}, {"last_bonus": {"$lte": cutoff}}]},
+            {"$inc": {"coins": DAILY_BONUS_COINS}, "$set": {"last_bonus": now}})
+        if res.modified_count == 1:
+            u = await db.users.find_one({"user_id": uid})
+            return {"ok": True, "won": DAILY_BONUS_COINS, "coins": u.get("coins", 0) if u else DAILY_BONUS_COINS}
+        # কুলডাউন চলছে — বাকি সময় জানিয়ে দিই
+        u = await db.users.find_one({"user_id": uid}) or {}
+        lb = u.get("last_bonus")
+        cd = max(0, int((lb + datetime.timedelta(hours=DAILY_BONUS_CD_H) - now).total_seconds())) if lb else DAILY_BONUS_CD_H * 3600
+        return {"ok": False, "msg": "cd", "cd": cd}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+
+@app.post("/api/giftbox/open")
+async def api_giftbox_open(d: CoinsAuthModel):
+    """🎁 মিষ্টি-গিফট-বক্স: ৩ বক্স থেকে ১টা — ওয়েটেড র‍্যান্ডম প্রাইজ (৯২% ৫–২০ কয়েন, ২৫+ কদাচিৎ);
+    ৩ দিন পর পর খোলা যাবে (মালিকের নির্দেশ); প্রতিটা ওপেন লাইভ-ফিডে যায় (সবাই নাম দেখবে)"""
+    try:
+        uid = await _gate_uid_guard(d.initData)
+        if uid == 0: return {"ok": False, "msg": "auth"}
+        u = await db.users.find_one({"user_id": uid})
+        if not u:
+            await db.users.insert_one({"user_id": uid, "coins": 0, "joined_at": datetime.datetime.utcnow(),
+                                       "vip_until": datetime.datetime.min, "refer_count": 0})
+            u = {"user_id": uid, "coins": 0}
+        now = datetime.datetime.utcnow()
+        cutoff = now - datetime.timedelta(hours=GIFT_CD_H)
+        res = await db.users.update_one(
+            {"user_id": uid, "$or": [{"last_gift": {"$exists": False}}, {"last_gift": None}, {"last_gift": {"$lte": cutoff}}]},
+            {"$set": {"last_gift": now}})
+        if res.modified_count != 1:
+            lg = u.get("last_gift")
+            cd = max(0, int((lg + datetime.timedelta(hours=GIFT_CD_H) - now).total_seconds())) if lg else GIFT_CD_H * 3600
+            return {"ok": False, "msg": "cd", "cd": cd}
+        # 🎲 ৩ বক্স: ইউজার যেটা বাছবে সেটাই তার প্রাইজ; বাকি ২টা ডেকয়-ভ্যালু (রিভিল-ইফেক্টের জন্য)
+        won = _gift_roll()
+        decoys = [_gift_roll(), _gift_roll()]
+        # ইউজার যেন নিজের প্রাইজের সাথে পার্থক্য টের পায় — ডেকয়গুলো অন্তত দেখতে ভিন্ন না হলেও সমস্যা নেই
+        u = await db.users.find_one({"user_id": uid})
+        new_balance = u.get("coins", 0) + won
+        await db.users.update_one({"user_id": uid}, {"$inc": {"coins": won}})
+        name = (u.get("first_name") or "একজন ইউজার")[:20]
+        await db.gift_feed.insert_one({"uid": uid, "name": name, "coins": won, "ts": now})
+        # 🧹 ফিড ছোট রাখা — সর্বশেষ ৩০টার বাইরের রেকর্ড মুছে দিই
+        try:
+            feed_cnt = await db.gift_feed.count_documents({})
+            if feed_cnt > GIFT_FEED_MAX:
+                keep = await db.gift_feed.find({}).sort("ts", -1).skip(GIFT_FEED_MAX).to_list(1)
+                if keep:
+                    await db.gift_feed.delete_many({"ts": {"$lt": keep[0]["ts"]}})
+        except: pass
+        return {"ok": True, "won": won, "coins": new_balance, "decoys": decoys, "cd": GIFT_CD_H * 3600}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+
+@app.post("/api/vip/buy")
+async def api_vip_buy(d: CoinsAuthModel):
+    """👑 কয়েন দিয়ে VIP কেনা: ১দিন=৫০, ৩দিন=১৪০, ৭দিন=৩১০, ৩০দিন=১১০০ —
+    VIP = ১০০% অ্যাড-ফ্রি (গেট-বাইপাস JS+সার্ভার দুই দিকেই আগেই আছে); অ্যাটমিক কয়েন-কাট"""
+    try:
+        uid = await _gate_uid_guard(d.initData)
+        if uid == 0: return {"ok": False, "msg": "auth"}
+        plan = str(d.plan or "")
+        if plan not in VIP_PLANS: return {"ok": False, "msg": "plan"}
+        days, price = VIP_PLANS[plan]
+        u = await db.users.find_one({"user_id": uid})
+        if not u: return {"ok": False, "msg": "nouser"}
+        now = datetime.datetime.utcnow()
+        base = u.get("vip_until") if u.get("vip_until") and u.get("vip_until") > now else now
+        new_vip_until = base + datetime.timedelta(days=days)
+        # 💳 অ্যাটমিক কাট: কয়েন যথেষ্ট না থাকলে আপডেট-ই হবে না (রেস-প্রুফ)
+        res = await db.users.update_one({"user_id": uid, "coins": {"$gte": price}},
+                                        {"$inc": {"coins": -price}, "$set": {"vip_until": new_vip_until}})
+        if res.modified_count != 1: return {"ok": False, "msg": "coins"}
+        u2 = await db.users.find_one({"user_id": uid})
+        return {"ok": True, "days": days, "coins": u2.get("coins", 0), "vip_until": new_vip_until.isoformat()}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+
 
 # ✅ Pagination API Updated
 # 🎬 সিরিজের এপিসোড ন্যাচারাল সর্ট (নতুন ফিচার): EP 1, EP 2, ... EP 10 — আগে টেক্সট-সর্টে "EP 10" আগে আসত
