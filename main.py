@@ -456,6 +456,15 @@ async def auto_delete_worker():
             pass
         await asyncio.sleep(60)
 
+async def _track_auto_delete(chat_id: int, message_id: int, seconds: float):
+    """⏳ একটা মেসেজ `seconds` পরে অটো-ডিলিটের রেকর্ড — auto_delete_worker সময় হলেই মুছে দেয়।
+    (মালিকের ৮ম রাউন্ড: /start-এর মুভি-কার্ড ১০ সেকেন্ড, ইউজারের /start-বাবল ১ মিনিট — চ্যাট ক্লিন থাকবে)"""
+    try:
+        await db.auto_delete.insert_one({"chat_id": chat_id, "message_id": message_id,
+                                         "delete_at": datetime.datetime.utcnow() + datetime.timedelta(seconds=seconds)})
+    except Exception as _e:
+        print(f"⚠️ auto-delete track error: {_e}")
+
 async def auto_lock_worker():
     while True:
         try:
@@ -637,9 +646,15 @@ async def _start_flow(message: types.Message, state: FSMContext):
                 card_kb.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=MAIN_CHANNEL_URL)])
                 card_markup = types.InlineKeyboardMarkup(inline_keyboard=card_kb)
                 if mdoc.get("photo_id"):
-                    await bot.send_photo(uid, photo=mdoc["photo_id"], caption=card_text, parse_mode="HTML", reply_markup=card_markup)
+                    _sent_card = await bot.send_photo(uid, photo=mdoc["photo_id"], caption=card_text, parse_mode="HTML", reply_markup=card_markup)
                 else:
-                    await bot.send_message(uid, card_text, parse_mode="HTML", reply_markup=card_markup, disable_web_page_preview=True)
+                    _sent_card = await bot.send_message(uid, card_text, parse_mode="HTML", reply_markup=card_markup, disable_web_page_preview=True)
+                # ⏳ মালিকের ৮ম রাউন্ড (স্ক্রিনশট-১): লক-চ্যানেলের Watch Now → /start-এ আসা মুভি-কার্ড
+                # ১০ সেকেন্ড পর অটো-ডিলিট; ইউজারের /start-বাবল ১ মিনিট পর অটো-ডিলিট — ইউজারের চ্যাট ক্লিন থাকবে
+                if getattr(_sent_card, "message_id", None):
+                    await _track_auto_delete(uid, _sent_card.message_id, seconds=10)
+                if getattr(message, "message_id", None):
+                    await _track_auto_delete(uid, message.message_id, seconds=60)
                 delivered = True  # কার্ড-ই উত্তর — ওয়েলকাম-টেক্সট যাবে না (সাইলেন্ট স্টার্ট)
                 await db.movies.update_one({"_id": ObjectId(movie_id)}, {"$inc": {"clicks": 1}})
             except Exception as _ce:
@@ -647,14 +662,15 @@ async def _start_flow(message: types.Message, state: FSMContext):
 
     user = await db.users.find_one({"user_id": uid})
 
-    _ref_join_bonus = 0  # 💰 রেফার-লিঙ্কে জয়েন করলে নতুন ইউজারের ওয়েলকাম-কয়েন (নিচে সেট হয়)
+    _ref_join_bonus = NEW_USER_BASE_COINS  # 💰 প্রত্যেক নতুন ইউজার বেস ৫ কয়েন নিয়ে শুরু ("০ কয়েন একদম কথাই নাই");
+    # রেফার-লিঙ্কে জয়েন করলে নিচে +১৫ ওয়েলকাম-বোনাসে বদলে যায়
     if not user:
         if len(args) > 1 and args[1].startswith("ref_"):
             try:
                 referrer_id = int(args[1].split("_")[1])
                 if referrer_id != uid:
-                    # 💰 মালিকের ৭ম রাউন্ড: পুরনো "৫ রেফার → ২৪ ঘণ্টা VIP" নিয়মের বদলে — প্রতি রেফারেই
-                    # রেফারার +২৫ কয়েন, নতুন ইউজার +১৫ কয়েন ওয়েলকাম-বোনাস (উভয়ে লাভ — ওদের মতো, আমাদের স্টাইলে)
+                    # 💰 মালিকের ৮ম রাউন্ড: প্রতি রেফারে রেফারার +১৫ কয়েন, নতুন ইউজারও +১৫ কয়েন
+                    # (দুজনেই সমান লাভ; আগের "৫ রেফার → ২৪ ঘণ্টা VIP" নিয়ম সরানো)
                     await db.users.update_one({"user_id": referrer_id}, {"$inc": {"refer_count": 1, "coins": REFER_REWARD_COINS}})
                     _ref_name = message.from_user.first_name or "একজন বন্ধু"
                     try:
@@ -999,10 +1015,11 @@ MAIN_CHANNEL_URL = os.getenv("MAIN_CHANNEL_URL", "https://t.me/addlist/MwbWNafSF
 # ==========================================
 # 💰 কয়েন-সিস্টেম (মালিকের ৭ম রাউন্ড — রেফারেন্স "Movies Link BD"-র আইডিয়া নিয়ে আমাদের স্টাইলে)
 # ==========================================
-DAILY_BONUS_COINS = 60    # 🎁 ডেইলি বোনাস (ওদের ৫০ — আমরা ৬০ দিচ্ছি; মালিকের নির্দেশ: "৫০ বা ৬০, তোমার ইচ্ছে")
+DAILY_BONUS_COINS = 5    # 🎁 ডেইলি বোনাস — প্রতিদিন ৫ কয়েন (মালিকের ৮ম রাউন্ড: "৬০ না, ৫ কয়েন করে দিবে")
 DAILY_BONUS_CD_H = 24     # ডেইলি বোনাস ২৪ ঘণ্টা পর পর
-REFER_REWARD_COINS = 25   # 👥 প্রতি রেফারে রেফারার পাবে (ওদের ২০ — আমরা ২৫)
-REFER_JOIN_BONUS = 15     # রেফার-লিঙ্ক দিয়ে জয়েন করা নতুন ইউজারের ওয়েলকাম-বোনাস (উভয়ে লাভ — ওদের মতো)
+REFER_REWARD_COINS = 15   # 👥 প্রতি রেফারে রেফারার পাবে +১৫ (মালিকের ৮ম রাউন্ড: "১৫ দেবো, সে ১৫ পাবে")
+REFER_JOIN_BONUS = 15     # রেফার-লিঙ্কে জয়েন করা নতুন ইউজারও +১৫ পাবে (উভয়ে সমান — মালিকের নির্দেশ)
+NEW_USER_BASE_COINS = 5   # 💰 প্রত্যেক নতুন ইউজার ৫ কয়েন নিয়ে শুরু — "০ কয়েন একদম কথাই নাই" (মালিকের নির্দেশ)
 GIFT_CD_H = 72            # 🎁 মিষ্টি-গিফট-বক্স ৩ দিন পর পর (মালিকের নির্দেশ: "১ম ৩ দিন যাবে না, ৪ দিনের মাথায় আবার আসবে")
 GIFT_FEED_MAX = 30        # লাইভ-ফিডে সর্বশেষ ৩০টা ওপেন-ইভেন্ট রাখা হয়
 # 👑 VIP প্যাকেজ (দিন, কয়েন) — ওদের ৫০/১৩০/২৮০/১০০০; মালিকের নির্দেশ: "১ দিনে ৫০-ই রাখবো, ৩ দিনের জন্য একটু বেশি"
@@ -4981,13 +4998,13 @@ async def web_ui(request: Request):
                 <div class="coin-row">
                     <div>
                         <div class="coin-row-title">🎁 ডেইলি বোনাস</div>
-                        <div class="coin-row-sub">প্রতিদিন ১ বার ক্লেইম করুন — <b style="color:#FBBF24;">+৬০ কয়েন</b> ফ্রি!</div>
+                        <div class="coin-row-sub">প্রতিদিন ১ বার ক্লেইম করুন — <b style="color:#FBBF24;">+৫ কয়েন</b> ফ্রি!</div>
                     </div>
                     <span id="bonusSlot"></span>
                 </div>
                 <div class="coin-row" style="display: block;">
                     <div class="coin-row-title">👥 রেফার করুন — উভয়েই কয়েন পাবেন!</div>
-                    <div class="coin-row-sub">আপনার লিঙ্ক দিয়ে বন্ধু জয়েন করলে <b style="color:#FBBF24;">আপনি +২৫, বন্ধু +১৫ কয়েন</b> পাবেন। লিঙ্কটা কপি করে বন্ধুদের পাঠান! (রেফার করেছেন: <span id="referCountTxt">0</span> জন)</div>
+                    <div class="coin-row-sub">আপনার লিঙ্ক দিয়ে বন্ধু জয়েন করলে <b style="color:#FBBF24;">আপনি +১৫, বন্ধু +১৫ কয়েন</b> পাবেন। লিঙ্কটা কপি করে বন্ধুদের পাঠান! (রেফার করেছেন: <span id="referCountTxt">0</span> জন)</div>
                     <div class="ref-link-row">
                         <input type="text" class="ref-link-inp" id="refLinkInp" readonly onclick="copyRefLink()">
                         <button class="ref-copy-btn" onclick="copyRefLink()">Copy</button>
@@ -6807,7 +6824,7 @@ async def web_ui(request: Request):
             // ==========================================
             // 💰 কয়েন-সিস্টেম + 🎁 মিষ্টি-গিফট-বক্স (মালিকের ৭ম রাউন্ড) — রেফারেন্স বটের আইডিয়া, আমাদের স্টাইল
             // ==========================================
-            let coinState = null; let _tickerIdx = 0;
+            let coinState = null; let _lastFeedTs = '';
             function coinToast(msg, ok) { const t = document.createElement('div'); t.style.cssText = 'position:fixed;top:64px;left:50%;transform:translateX(-50%);z-index:5000;background:' + (ok ? 'rgba(16,185,129,0.95)' : 'rgba(220,38,38,0.95)') + ';color:#fff;font-weight:800;font-size:12px;padding:10px 16px;border-radius:999px;box-shadow:0 8px 22px rgba(0,0,0,.4);max-width:88%;text-align:center;'; t.innerText = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); }
             function _fmtCd(sec) { sec = Math.max(0, sec | 0); const h = (sec / 3600) | 0, m = ((sec % 3600) / 60) | 0, s = sec % 60; return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0'); }
             function _fmtCdLong(sec) { sec = Math.max(0, sec | 0); const d = (sec / 86400) | 0, h = ((sec % 86400) / 3600) | 0; return (d > 0 ? d + ' দিন ' : '') + h + ' ঘণ্টা পর'; }
@@ -6818,27 +6835,38 @@ async def web_ui(request: Request):
                     coinState = await res.json();
                     if (!coinState || !coinState.ok) return;
                     const hb = document.getElementById('hdrCoinBal'); if (hb) hb.innerText = coinState.coins || 0;
-                    // 🎁 হোম-ব্যানার: বক্স রেডি থাকলে "খুলুন", কুলডাউনে "পরবর্তী বক্স" কাউন্টডাউন
+                    // 🎁 হোম-ব্যানার (মালিকের ৮ম রাউন্ড): বক্স রেডি থাকলেই শুধু দেখাবে; ক্লেইম করলে টোটালি হাইড —
+                    // "পরবর্তী বক্স কত ঘণ্টা পর" লেখা আর থাকবে না; ৭২ ঘণ্টা পর নিজে থেকেই আবার শো হবে
                     const gb = document.getElementById('giftBanner'), gs = document.getElementById('giftBannerSub'), gbtn = document.getElementById('giftBannerBtn');
-                    if (gb && gs) {
-                        gb.style.display = 'flex';
-                        if (coinState.gift_ready) { gs.innerText = '৩ বক্স থেকে যেকোনো একটা খুলুন — ৫ থেকে ২০ কয়েন জিতে নিন!'; if (gbtn) { gbtn.style.display = ''; gbtn.disabled = false; } }
-                        else { gs.innerText = '⏳ পরবর্তী মিষ্টি বক্স: ' + _fmtCdLong(coinState.gift_cd) + ' — আসবেই আবার!'; if (gbtn) gbtn.style.display = 'none'; }
+                    if (gb) {
+                        if (coinState.gift_ready) {
+                            if (gs) gs.innerText = '৩ বক্স থেকে যেকোনো একটা খুলুন — ৫ থেকে ২০ কয়েন জিতে নিন!';
+                            if (gbtn) { gbtn.style.display = ''; gbtn.disabled = false; }
+                            gb.style.display = 'flex';
+                        } else {
+                            gb.style.display = 'none';  // 🙈 ক্লেইম হয়ে গেলে ব্যানার সম্পূর্ণ গায়েব
+                        }
                     }
-                    renderGiftTicker();
+                    showGiftTicker(false);
                     if (document.getElementById('coinModal').style.display === 'flex') renderCoinModal();
                 } catch (e) {}
             }
-            function renderGiftTicker() {
+            // 🔥 লাইভ-টিকার (মালিকের ৮ম রাউন্ড): শেষ ক্লেইমের নাম সাথে সাথে ওঠে, ৫ সেকেন্ড পর গায়েব —
+            // অল-টাইম রোটেশন নেই; অন্যের নতুন ক্লেইম টের পেতে ৩০ সেকেন্ডে একবার হালকা পোল
+            function showGiftTicker(force) {
                 const tk = document.getElementById('giftTicker'); if (!tk) return;
                 const feed = (coinState && coinState.feed) || [];
                 if (!feed.length) { tk.style.display = 'none'; return; }
-                const ev = feed[_tickerIdx % feed.length];
+                const ev = feed[0];  // সর্বশেষ ক্লেইমটাই দেখাবে
+                if (!force && ev.ts === _lastFeedTs) return;  // এই ইভেন্ট আগেই দেখানো হয়ে গেলে আর না
+                _lastFeedTs = ev.ts;
                 tk.innerText = '🔥 ' + ev.name + ' মিষ্টি বক্স খুলে +' + ev.coins + ' কয়েন জিতেছে!';
                 tk.style.display = 'block';
+                clearTimeout(showGiftTicker._t);
+                showGiftTicker._t = setTimeout(function () { tk.style.display = 'none'; }, 5000);  // ⏱ ৫ সেকেন্ড পরই গায়েব
             }
-            setInterval(function () { _tickerIdx++; if (coinState && (coinState.feed || []).length) renderGiftTicker(); }, 4500);
-            // ⏱ কুলডাউন ঘড়ি: প্রতি সেকেন্ডে লোকালি কমে — চিপ/ব্যানার ভাসমান থাকে, শেষ হলে রিফ্রেশ
+            setInterval(function () { if (coinState && coinState.ok) loadCoinPanel(); }, 30000);
+            // ⏱ কুলডাউন ঘড়ি: প্রতি সেকেন্ডে লোকালি কমে — চিপ ভাসমান থাকে, শেষ হলে রিফ্রেশ
             setInterval(function () {
                 if (!coinState || !coinState.ok) return;
                 let changed = false;
@@ -6846,23 +6874,23 @@ async def web_ui(request: Request):
                 if (!coinState.gift_ready && coinState.gift_cd > 0) { coinState.gift_cd--; if (coinState.gift_cd <= 0) { coinState.gift_ready = true; changed = true; } }
                 const slot = document.getElementById('bonusSlot');
                 if (slot && document.getElementById('coinModal').style.display === 'flex') {
-                    slot.innerHTML = coinState.bonus_ready ? '<button class="coin-bonus-btn" onclick="claimDailyBonus()">Claim +60</button>' : '<span class="coin-cd-chip">⏳ ' + _fmtCd(coinState.bonus_cd) + '</span>';
+                    slot.innerHTML = coinState.bonus_ready ? '<button class="coin-bonus-btn" onclick="claimDailyBonus()">Claim +5</button>' : '<span class="coin-cd-chip">⏳ ' + _fmtCd(coinState.bonus_cd) + '</span>';
                 }
-                const gs = document.getElementById('giftBannerSub');
-                if (gs && !coinState.gift_ready && document.getElementById('giftBanner').style.display === 'flex') gs.innerText = '⏳ পরবর্তী মিষ্টি বক্স: ' + _fmtCdLong(coinState.gift_cd) + ' — আসবেই আবার!';
                 if (changed) loadCoinPanel();
             }, 1000);
             function renderCoinModal() {
                 document.getElementById('coinBalNum').innerText = coinState.coins || 0;
                 document.getElementById('coinVipChip').innerText = coinState.vip ? '👑 VIP Member' : 'Free Member';
                 const slot = document.getElementById('bonusSlot');
-                slot.innerHTML = coinState.bonus_ready ? '<button class="coin-bonus-btn" onclick="claimDailyBonus()">Claim +60</button>' : '<span class="coin-cd-chip">⏳ ' + _fmtCd(coinState.bonus_cd) + '</span>';
+                slot.innerHTML = coinState.bonus_ready ? '<button class="coin-bonus-btn" onclick="claimDailyBonus()">Claim +5</button>' : '<span class="coin-cd-chip">⏳ ' + _fmtCd(coinState.bonus_cd) + '</span>';
                 document.getElementById('referCountTxt').innerText = coinState.refer_count || 0;
                 document.getElementById('refLinkInp').value = coinState.ref_link || '';
                 document.getElementById('vipPlans').innerHTML = VIP_PLANS_JS.map(p =>
                     '<div class="vip-row"><div><div class="vip-plan-name">👑 ' + p[1] + '</div><div class="vip-plan-sub">সব অ্যাড-গেট স্কিপ — ১০০% অ্যাড-ফ্রি</div></div><button class="vip-buy-btn" data-plan="' + p[0] + '" onclick="buyVipPlanBtn(this)">🪙 ' + p[2] + '</button></div>').join('');
-            function buyVipPlanBtn(el) { buyVipPlan(el.getAttribute('data-plan')); }  // 🏷️ কোট-ইস্কেপ এড়াতে data-অ্যাট্রিবিউট থেকে প্ল্যান
             }
+            // 🏷️ গ্লোবাল স্কোপেই থাকতে হবে — আগে ভুল করে renderCoinModal-এর ভিতরে বন্দি হয়ে গিয়েছিল,
+            // তাই VIP-কেনার বাটনগুলো কাজ করছিল না (মালিকের ৮ম রাউন্ড স্ক্রিনশট-৪ ফিক্স)
+            function buyVipPlanBtn(el) { buyVipPlan(el.getAttribute('data-plan')); }
             function openCoinModal() { document.getElementById('coinModal').style.display = 'flex'; renderCoinModalIfReady(); loadCoinPanel(); }
             function renderCoinModalIfReady() { if (coinState && coinState.ok) renderCoinModal(); }
             async function claimDailyBonus() {
@@ -7270,7 +7298,7 @@ async def api_coins(uid: int = 0, initData: str = ""):
 
 @app.post("/api/coins/bonus")
 async def api_coins_bonus(d: CoinsAuthModel):
-    """🎁 ডেইলি বোনাস ক্লেইম: ২৪ ঘণ্টা পর পর +৬০ কয়েন — অ্যাটমিক আপডেট (ডাবল-ক্লেইম অসম্ভব)"""
+    """🎁 ডেইলি বোনাস ক্লেইম: ২৪ ঘণ্টা পর পর +৫ কয়েন — অ্যাটমিক আপডেট (ডাবল-ক্লেইম অসম্ভব)"""
     try:
         uid = await _gate_uid_guard(d.initData)
         if uid == 0: return {"ok": False, "msg": "auth"}
