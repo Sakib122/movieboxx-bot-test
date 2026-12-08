@@ -649,12 +649,13 @@ async def _start_flow(message: types.Message, state: FSMContext):
                     _sent_card = await bot.send_photo(uid, photo=mdoc["photo_id"], caption=card_text, parse_mode="HTML", reply_markup=card_markup)
                 else:
                     _sent_card = await bot.send_message(uid, card_text, parse_mode="HTML", reply_markup=card_markup, disable_web_page_preview=True)
-                # ⏳ মালিকের ৮ম রাউন্ড (স্ক্রিনশট-১): লক-চ্যানেলের Watch Now → /start-এ আসা মুভি-কার্ড
-                # ১০ সেকেন্ড পর অটো-ডিলিট; ইউজারের /start-বাবল ১ মিনিট পর অটো-ডিলিট — ইউজারের চ্যাট ক্লিন থাকবে
+                # ⏳ মালিকের ৯ম রাউন্ড (স্ক্রিনশট-১, আবার): কার্ড **এবং** ইউজারের /start-বাবল — দুটোই
+                # **১০ সেকেন্ডে** অটো-ডিলিট (আগে /start ১ মিনিট ছিল — মালিকের নির্দেশ: "১০ সেকেন্ড
+                # স্টার্ট-লেখাটা কমান্ডটা সহ পোস্টাটা দুটোটাই ডিলিট হয়ে যাবে")
                 if getattr(_sent_card, "message_id", None):
                     await _track_auto_delete(uid, _sent_card.message_id, seconds=10)
                 if getattr(message, "message_id", None):
-                    await _track_auto_delete(uid, message.message_id, seconds=60)
+                    await _track_auto_delete(uid, message.message_id, seconds=10)
                 delivered = True  # কার্ড-ই উত্তর — ওয়েলকাম-টেক্সট যাবে না (সাইলেন্ট স্টার্ট)
                 await db.movies.update_one({"_id": ObjectId(movie_id)}, {"$inc": {"clicks": 1}})
             except Exception as _ce:
@@ -672,6 +673,17 @@ async def _start_flow(message: types.Message, state: FSMContext):
                     # 💰 মালিকের ৮ম রাউন্ড: প্রতি রেফারে রেফারার +১৫ কয়েন, নতুন ইউজারও +১৫ কয়েন
                     # (দুজনেই সমান লাভ; আগের "৫ রেফার → ২৪ ঘণ্টা VIP" নিয়ম সরানো)
                     await db.users.update_one({"user_id": referrer_id}, {"$inc": {"refer_count": 1, "coins": REFER_REWARD_COINS}})
+                    # 🎯 মালিকের ৯ম রাউন্ড (স্ক্রিনশট-৪): ফ্রি-VIP প্রোগ্রাম — প্রতি ৩ রেফার সম্পন্নে
+                    # অটোমেটিক ১ দিনের ফ্রি VIP (রেফারেন্স অ্যাপের মতো আইডিয়া, আমাদের স্টাইলে)
+                    _ru = await db.users.find_one({"user_id": referrer_id}, {"refer_count": 1, "vip_until": 1})
+                    _rc = (_ru or {}).get("refer_count", 0)
+                    if _rc > 0 and _rc % 3 == 0:
+                        _vip_now = datetime.datetime.utcnow()
+                        _vip_base = _ru.get("vip_until") if (_ru or {}).get("vip_until") and _ru.get("vip_until") > _vip_now else _vip_now
+                        await db.users.update_one({"user_id": referrer_id}, {"$set": {"vip_until": _vip_base + datetime.timedelta(days=1), "vip_plan": "1"}})
+                        try:
+                            await bot.send_message(referrer_id, f"🎯 <b>ফ্রি VIP আনলক!</b>\n👥 আপনার <b>{_rc} জন</b> রেফার সম্পন্ন — <b>১ দিনের ফ্রি VIP</b> অ্যাকাউন্টে যোগ হয়েছে! (১০০% অ্যাড-ফ্রি)\n🔥 আরও ৩ জন রেফার করলেই আবার ১ দিন ফ্রি VIP পাবেন!", parse_mode="HTML")
+                        except: pass
                     _ref_name = message.from_user.first_name or "একজন বন্ধু"
                     try:
                         await bot.send_message(referrer_id, f"👥 <b>{_ref_name}</b> আপনার রেফার-লিঙ্ক দিয়ে জয়েন করেছে!\n🪙 <b>+{REFER_REWARD_COINS} কয়েন</b> আপনার ব্যালেন্সে যোগ হয়েছে!\n🎁 মিনি-অ্যাপ খুলে হেডারের কয়েন-বাটনে ব্যালেন্স দেখুন।", parse_mode="HTML")
@@ -704,6 +716,9 @@ async def _start_flow(message: types.Message, state: FSMContext):
     kb = []
     if APP_URL:
         kb.append([types.InlineKeyboardButton(text="🎬 Watch Now", web_app=types.WebAppInfo(url=APP_URL))])
+    # 👥 মালিকের ৯ম রাউন্ড (স্ক্রিনশট-৩): Watch Now-এর ঠিক নিচে রেফার-বাটন — চাপলেই রেফার-প্যানেল
+    # (রেফার-লিঙ্ক + "আপনি +১৫, বন্ধুও +১৫" + মোট রেফার-সংখ্যা)
+    kb.append([types.InlineKeyboardButton(text="👥 বন্ধুদের রেফার করুন — কয়েন জিতুন", callback_data="my_refer")])
     kb.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=tg_link), types.InlineKeyboardButton(text="🔴 18+ Channel", url=link_18)])
 
     # 🔗 ডিপ-লিংক (?start=<movie_id>) দিয়ে এসেছে কিন্তু পেন্ডিং ডেলিভারি হয়নি →
@@ -718,6 +733,39 @@ async def _start_flow(message: types.Message, state: FSMContext):
         text = "✅ <b>আপনার ফাইল সফলভাবে ডেলিভারি হয়েছে — উপরে চেক করুন! 🎉</b>\n\n" + text
     if uid in admin_cache: text += "\n\n⚙️ <b>অ্যাডমিন মোড অন.</b>"
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+# ==========================================
+# 👥 রেফার-প্যানেল (মালিকের ৯ম রাউন্ড, স্ক্রিনশট-৩): ওয়েলকামের "রেফার করুন" বাটন + /refer কমান্ড —
+# রেফার-লিঙ্ক + "আপনি +১৫, বন্ধুও +১৫" + মোট রেফার-সংখ্যা + ফ্রি-VIP প্রগ্রেস একসাথে
+# ==========================================
+async def _send_refer_panel(chat_id: int, uid: int):
+    try:
+        u = await db.users.find_one({"user_id": uid}) or {}
+        rc = int(u.get("refer_count", 0) or 0)
+        prog = rc % 3
+        link = f"https://t.me/{BOT_USERNAME}?start=ref_{uid}"
+        _share_txt = urllib.parse.quote(f"🎬 Movie Box-এ সব মুভি ফ্রি! আমার লিঙ্ক দিয়ে জয়েন করলে আমরা দুজনেই +{REFER_JOIN_BONUS} কয়েন পাবো!", safe="")
+        _share_url = urllib.parse.quote(link, safe="")
+        text = (f"👥 <b>রেফার করে কয়েন জিতুন!</b>\n\n"
+                f"🔗 <b>আপনার রেফার-লিঙ্ক:</b>\n{link}\n\n"
+                f"💰 লিঙ্কে বন্ধু জয়েন করলে — <b>আপনি +{REFER_REWARD_COINS} কয়েন</b>, আপনার বন্ধুও <b>+{REFER_JOIN_BONUS} কয়েন</b> পাবে!\n"
+                f"📊 আপনার মোট রেফার: <b>{rc} জন</b>\n"
+                f"🎯 এই রাউন্ডের প্রগ্রেস: <b>{prog}/3</b> — প্রতি ৩ রেফারে <b>১ দিনের ফ্রি VIP</b>!\n\n"
+                f"👇 নিচের Share বাটনে এক ক্লিকে লিঙ্কটা বন্ধুদের কাছে পাঠান!")
+        kb = [[types.InlineKeyboardButton(text="🚀 বন্ধুদের কাছে পাঠান", url=f"https://t.me/share/url?url={_share_url}&text={_share_txt}")]]
+        await bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=types.InlineKeyboardMarkup(inline_keyboard=kb), disable_web_page_preview=True)
+    except Exception as e:
+        print(f"⚠️ refer panel error: {e}")
+
+@dp.message(Command("refer", "ref"))
+async def refer_cmd(m: types.Message):
+    await _send_refer_panel(m.chat.id, m.from_user.id)
+
+@dp.callback_query(F.data == "my_refer")
+async def my_refer_cb(c: types.CallbackQuery):
+    try: await c.answer()
+    except: pass
+    await _send_refer_panel(c.message.chat.id, c.from_user.id)
 
 @dp.message(Command("stats"))
 async def bot_stats(m: types.Message):
@@ -1723,7 +1771,8 @@ async def add_vip_cmd(m: types.Message):
         if not user: return await m.answer("⚠️ ইউজার নেই।")
         current_vip = user.get("vip_until", now)
         if current_vip < now: current_vip = now
-        await db.users.update_one({"user_id": target_uid}, {"$set": {"vip_until": current_vip + datetime.timedelta(days=days)}})
+        # 👑 মালিকের ৯ম রাউন্ড: প্ল্যান-দিন হুবহু কোনো VIP-প্ল্যানের সাথে মিললে vip_plan-ও সেট হয় (UI "Active" চিপ)
+        await db.users.update_one({"user_id": target_uid}, {"$set": {"vip_until": current_vip + datetime.timedelta(days=days), "vip_plan": str(days) if str(days) in VIP_PLANS else user.get("vip_plan", "")}})
         await m.answer(f"✅ <code>{target_uid}</code> কে {days} দিনের VIP দেওয়া হয়েছে!", parse_mode="HTML")
     except: await m.answer("⚠️ /addvip ID দিন", parse_mode="HTML")
 
@@ -4214,6 +4263,12 @@ async def web_ui(request: Request):
             .vip-plan-name { font-size: 12.5px; font-weight: 900; color: #FBBF24; }
             .vip-plan-sub { font-size: 10px; color: #94A3B8; margin-top: 2px; }
             .vip-buy-btn { background: linear-gradient(135deg, #F59E0B, #D97706); color: #FFF8E1; border: none; padding: 9px 15px; border-radius: 10px; font-weight: 900; font-size: 12px; cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif; }
+            /* 👑 Active-চিপ (মালিকের ৯ম রাউন্ড): যে প্ল্যান ইউজার কিনেছে সেই বাটনের জায়গায় "Active" */
+            .vip-active-chip { display: inline-block; background: linear-gradient(135deg, #10B981, #059669); color: #ECFDF5; padding: 9px 15px; border-radius: 10px; font-weight: 900; font-size: 12px; white-space: nowrap; box-shadow: 0 2px 10px rgba(16, 185, 129, 0.35); font-family: 'Inter', sans-serif; }
+            /* 🎯 ফ্রি-VIP প্রগ্রেস-বার (আমাদের স্টাইল — সবুজ-এমারল্ড) */
+            .freevip-prog { background: rgba(16, 185, 129, 0.18); color: #6EE7B7; font-size: 10px; font-weight: 900; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
+            .freevip-bar { height: 8px; background: rgba(148, 163, 184, 0.18); border-radius: 999px; margin: 9px 0 7px 0; overflow: hidden; }
+            .freevip-fill { height: 100%; background: linear-gradient(90deg, #10B981, #34D399); border-radius: 999px; transition: width 0.4s ease; }
             /* 🎁 মিষ্টি-গিফট-বক্স: হোম-ব্যানার + মোডাল + লাইভ-টিকার (আমাদের স্টাইল — ইন্ডিগো-ভায়োলেট) */
             #giftBanner { display: none; margin: 0 0 10px 0; border-radius: 14px; padding: 12px 14px; background: linear-gradient(135deg, rgba(139, 92, 246, 0.22), rgba(59, 130, 246, 0.10)); border: 1px solid rgba(168, 85, 247, 0.55); align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; }
             #giftBanner .gb-title { font-size: 13px; font-weight: 900; color: #E9D5FF; }
@@ -5009,6 +5064,13 @@ async def web_ui(request: Request):
                         <input type="text" class="ref-link-inp" id="refLinkInp" readonly onclick="copyRefLink()">
                         <button class="ref-copy-btn" onclick="copyRefLink()">Copy</button>
                     </div>
+                </div>
+                <!-- 🎯 ফ্রি-VIP প্রোগ্রাম (মালিকের ৯ম রাউন্ড, স্ক্রিনশট-৪): প্রতি ৩ রেফার = ১ দিন ফ্রি VIP —
+                     রেফারেন্স অ্যাপের আইডিয়া, আমাদের স্টাইলে (প্রগ্রেস-বারসহ); সার্ভার নিজেই অটো-গ্র্যান্ট করে -->
+                <div class="coin-row" style="display: block;">
+                    <div class="coin-row-title" style="display: flex; justify-content: space-between; align-items: center;">🎯 ফ্রি VIP প্রোগ্রাম <span class="freevip-prog" id="freevipProg">0/3 ইনভাইট</span></div>
+                    <div class="freevip-bar"><div class="freevip-fill" id="freevipFill" style="width: 0%;"></div></div>
+                    <div class="coin-row-sub" id="freevipSub">আর মাত্র ৩ জন বন্ধুকে রেফার করলেই অটোমেটিক ১ দিনের ফ্রি VIP পাবেন!</div>
                 </div>
                 <div style="margin-top: 14px; font-size: 13px; font-weight: 900; color: #FBBF24;">👑 VIP কিনুন <span style="font-size: 10px; font-weight: 700; color: #94A3B8;">— ১০০% অ্যাড-ফ্রি, সব মুভি এক ট্যাপে</span></div>
                 <div id="vipPlans"></div>
@@ -6885,8 +6947,18 @@ async def web_ui(request: Request):
                 slot.innerHTML = coinState.bonus_ready ? '<button class="coin-bonus-btn" onclick="claimDailyBonus()">Claim +5</button>' : '<span class="coin-cd-chip">⏳ ' + _fmtCd(coinState.bonus_cd) + '</span>';
                 document.getElementById('referCountTxt').innerText = coinState.refer_count || 0;
                 document.getElementById('refLinkInp').value = coinState.ref_link || '';
-                document.getElementById('vipPlans').innerHTML = VIP_PLANS_JS.map(p =>
-                    '<div class="vip-row"><div><div class="vip-plan-name">👑 ' + p[1] + '</div><div class="vip-plan-sub">সব অ্যাড-গেট স্কিপ — ১০০% অ্যাড-ফ্রি</div></div><button class="vip-buy-btn" data-plan="' + p[0] + '" onclick="buyVipPlanBtn(this)">🪙 ' + p[2] + '</button></div>').join('');
+                // 🎯 ফ্রি-VIP প্রগ্রেস (মালিকের ৯ম রাউন্ড, স্ক্রিনশট-৪): প্রতি ৩ রেফার = ১ দিন ফ্রি VIP
+                const _fp = coinState.refer_prog || 0, _ft = coinState.refer_count || 0;
+                document.getElementById('freevipProg').innerText = _fp + '/3 ইনভাইট (মোট ' + _ft + ')';
+                document.getElementById('freevipFill').style.width = (_fp / 3 * 100) + '%';
+                document.getElementById('freevipSub').innerText = 'আর মাত্র ' + (3 - _fp) + ' জন বন্ধুকে রেফার করলেই অটোমেটিক ১ দিনের ফ্রি VIP পাবেন! (প্রতি ৩ রেফারে ১ দিন)';
+                // 👑 Active-চিপ (মালিকের ৯ম রাউন্ড, স্ক্রিনশট-২): ইউজার যে প্ল্যান কিনেছে (vip_plan)
+                // সেই প্ল্যানের বাটনের জায়গায় সবুজ "✅ Active" দেখাবে — দামের বাটন নয়
+                document.getElementById('vipPlans').innerHTML = VIP_PLANS_JS.map(p => {
+                    const _act = coinState.vip && coinState.vip_plan === p[0];
+                    const _btn = _act ? '<span class="vip-active-chip">✅ Active</span>' : '<button class="vip-buy-btn" data-plan="' + p[0] + '" onclick="buyVipPlanBtn(this)">🪙 ' + p[2] + '</button>';
+                    return '<div class="vip-row"><div><div class="vip-plan-name">👑 ' + p[1] + '</div><div class="vip-plan-sub">সব অ্যাড-গেট স্কিপ — ১০০% অ্যাড-ফ্রি</div></div>' + _btn + '</div>';
+                }).join('');
             }
             // 🏷️ গ্লোবাল স্কোপেই থাকতে হবে — আগে ভুল করে renderCoinModal-এর ভিতরে বন্দি হয়ে গিয়েছিল,
             // তাই VIP-কেনার বাটনগুলো কাজ করছিল না (মালিকের ৮ম রাউন্ড স্ক্রিনশট-৪ ফিক্স)
@@ -7285,12 +7357,16 @@ async def api_coins(uid: int = 0, initData: str = ""):
         if lg:
             gift_cd = max(0, int((lg + datetime.timedelta(hours=GIFT_CD_H) - now).total_seconds()))
         vip_until = user.get("vip_until")
+        # 👑 মালিকের ৯ম রাউন্ড (স্ক্রিনশট-২): কোন প্ল্যান কিনেছে সেটা ট্র্যাক করে UI-তে "Active" দেখানোর জন্য
+        vip_plan = user.get("vip_plan", "")
         return {"ok": True, "coins": user.get("coins", 0),
                 "vip": _user_is_vip(user),
                 "vip_until": vip_until.isoformat() if vip_until else "",
+                "vip_plan": vip_plan,
                 "bonus_ready": bonus_cd == 0, "bonus_cd": bonus_cd,
                 "gift_ready": gift_cd == 0, "gift_cd": gift_cd,
                 "refer_count": user.get("refer_count", 0),
+                "refer_prog": int(user.get("refer_count", 0) or 0) % 3,
                 "ref_link": f"https://t.me/{BOT_USERNAME}?start=ref_{uid}",
                 "feed": await _gift_feed_items()}
     except Exception as e:
@@ -7376,11 +7452,12 @@ async def api_vip_buy(d: CoinsAuthModel):
         base = u.get("vip_until") if u.get("vip_until") and u.get("vip_until") > now else now
         new_vip_until = base + datetime.timedelta(days=days)
         # 💳 অ্যাটমিক কাট: কয়েন যথেষ্ট না থাকলে আপডেট-ই হবে না (রেস-প্রুফ)
+        # 👑 মালিকের ৯ম রাউন্ড: vip_plan-ও সেভ হয় — UI-তে ওই প্ল্যানের বাটনে "Active" দেখাবে
         res = await db.users.update_one({"user_id": uid, "coins": {"$gte": price}},
-                                        {"$inc": {"coins": -price}, "$set": {"vip_until": new_vip_until}})
+                                        {"$inc": {"coins": -price}, "$set": {"vip_until": new_vip_until, "vip_plan": plan}})
         if res.modified_count != 1: return {"ok": False, "msg": "coins"}
         u2 = await db.users.find_one({"user_id": uid})
-        return {"ok": True, "days": days, "coins": u2.get("coins", 0), "vip_until": new_vip_until.isoformat()}
+        return {"ok": True, "days": days, "coins": u2.get("coins", 0), "vip_until": new_vip_until.isoformat(), "vip_plan": plan}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
 
@@ -8633,13 +8710,22 @@ async def notify_alert_users(title, movie_id=None):
         print(f"alert notify error: {e}")
         return 0
 
+async def init_bot_commands():
+    """📋 ইউজার-কমান্ড মেনু (মালিকের ৯ম রাউন্ড, স্ক্রিনশট-৩): বটের মেনু-বাটনে ইউজার-কমান্ড দেখাবে —
+    /start + /refer (রেফার-প্যানেল)। অ্যাডমিন-কমান্ড ইচ্ছা করে বাদ — ইউজাররা দেখবে না; তালিকা পরে বাড়ানো যাবে।"""
+    await bot.set_my_commands([
+        types.BotCommand(command="start", description="🚀 বট চালু করুন"),
+        types.BotCommand(command="refer", description="👥 রেফার লিঙ্ক — কয়েন জিতুন"),
+    ])
+    print("✅ ইউজার-কমান্ড মেনু সেট হয়েছে (/start, /refer)")
+
 # ==========================================
 # 11. Main Application Startup
 # ==========================================
 async def start():
     # 🛡️ বুট ক্র্যাশ-প্রুফ: ডাটাবেজ/কনফিগ লোডে কোনো ভুল হলেও বট মরবে না — লগে কারণ দেখাবে,
     # বট উঠে যাবে আর /start সহ সব কমান্ড কাজ করবে (আগে এই ধাপে এরর হলে পুরো বট বন্ধ হয়ে যেত)
-    for _name, _coro in (("db-init", init_db()), ("admins", load_admins()), ("banned", load_banned_users()), ("ads-seed", seed_default_ads()), ("log-channel", load_log_channel())):
+    for _name, _coro in (("db-init", init_db()), ("admins", load_admins()), ("banned", load_banned_users()), ("ads-seed", seed_default_ads()), ("log-channel", load_log_channel()), ("cmd-menu", init_bot_commands())):
         try: await _coro
         except Exception as e: print(f"⚠️ Startup step '{_name}' failed — বট তবুও চলবে: {e}")
     port = int(os.getenv("PORT", 8000))
