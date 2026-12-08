@@ -632,6 +632,8 @@ async def _start_flow(message: types.Message, state: FSMContext):
                     card_kb.append([types.InlineKeyboardButton(text="🟢 Watch Now", web_app=types.WebAppInfo(url=f"{APP_URL}?open={movie_id}"))])
                 else:
                     card_kb.append([types.InlineKeyboardButton(text="🟢 Watch Now", url=f"https://t.me/{BOT_USERNAME}?startapp={movie_id}")])
+                # 📢 মেইন চ্যানেল — মালিকের নির্দেশ: "আমাদের মেইন চ্যানেলের লিঙ্ক সব জায়গায় হবে"
+                card_kb.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=MAIN_CHANNEL_URL)])
                 card_markup = types.InlineKeyboardMarkup(inline_keyboard=card_kb)
                 if mdoc.get("photo_id"):
                     await bot.send_photo(uid, photo=mdoc["photo_id"], caption=card_text, parse_mode="HTML", reply_markup=card_markup)
@@ -947,6 +949,8 @@ def build_search_reply(results, q, name=None, in_group=True):
         for o in others[0:4]:
             kb.append([types.InlineKeyboardButton(text=f"🎬 {_short_title(o['title'])}", url=f"https://t.me/{BOT_USERNAME}?startapp={o['doc_id']}")])
     kb.append([types.InlineKeyboardButton(text="📥 ডাউনলোড কিভাবে করবেন", url="https://t.me/SakibMovieBox/62")])
+    # 📢 মেইন চ্যানেল — মালিকের নির্দেশ: "আমাদের মেইন চ্যানেলের লিঙ্ক সব জায়গায় হবে" (সার্চ-কার্ডসহ সব মুভি-কার্ডে)
+    kb.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=MAIN_CHANNEL_URL)])
     return caption, types.InlineKeyboardMarkup(inline_keyboard=kb), best
 
 # ==========================================
@@ -983,26 +987,30 @@ group_last_reply: dict = {}        # chat_id → শেষ রিপ্লাই
 GROUP_SEARCH_MISS_REPLY = os.getenv("GROUP_SEARCH_MISS_REPLY", "1") == "1"
 GROUP_SEARCH_MISS_TTL_SEC = 0      # 0 = রিকোয়েস্ট-হিন্ট থেকে যাবে চিরদিন (মালিক পরে দেখে মুভি অ্যাড করবেন); অটো-ডিলিট চাইলে সেকেন্ড বসাও
 # 🧹 মালিকের ৫ম রাউন্ড, সংশোধিত (রেফারেন্স বটের ভিডিও অনুযায়ী): প্রাইভেট-বটে ইউজারের **যেকোনো** মেসেজ
-# তৎক্ষণাৎ ডিলিট হয়; মুভি-ম্যাচ পেলে রেজাল্ট-কার্ড (১০ সেকেন্ডে অটো-ডিলিট), না-পেলে/লিঙ্ক/র‍্যান্ডম
-# মেসেজে "বটে কোনো মেসেজ বা লিঙ্ক শেয়ার করবেন না" সতর্কবার্তা (১০ সেকেন্ডে অটো-ডিলিট) — চ্যাট সবসময় ক্লিন।
-PRIVATE_SEARCH_TTL_SEC = 10        # প্রাইভেট-বটে সার্চ-রেজাল্ট-কার্ড ১০ সেকেন্ডে অটো-ডিলিট (মালিকের নির্দেশ; ডেলিভারি-ফাইলের del_time আলাদা)
-BOT_NOTICE_TTL_SEC = 10            # সতর্কবার্তা ১০ সেকেন্ডে অটো-ডিলিট (মালিকের নির্দেশ)
+# তৎক্ষণাৎ ডিলিট হয়; মুভি-ম্যাচ পেলে রেজাল্ট-কার্ড, না-পেলে/লিঙ্ক/র‍্যান্ডম মেসেজে ছোট সতর্কবার্তা —
+# সব অটো-ডিলিট-মেসেজ **১৫ সেকেন্ড** থাকে (মালিকের নির্দেশ: "যাতে ইউজাররা পড়তে পারে") — চ্যাট ক্লিন থাকে।
+PRIVATE_SEARCH_TTL_SEC = 15        # প্রাইভেট-বটে সার্চ-রেজাল্ট-কার্ড ১৫ সেকেন্ডে অটো-ডিলিট (ডেলিভারি-ফাইলের del_time আলাদা)
+BOT_NOTICE_TTL_SEC = 15            # সতর্কবার্তা ১৫ সেকেন্ডে অটো-ডিলিট (মালিকের নির্দেশ)
 _LINKY_RE = re.compile(r"(https?://|t\.me/|telegram\.me/|telegram\.dog/|joinchat)", re.I)  # লিঙ্ক/প্রমোশন-মেসেজ চেনার প্যাটার্ন
+MAIN_CHANNEL_URL = os.getenv("MAIN_CHANNEL_URL", "https://t.me/addlist/MwbWNafSFK4yZjhl")  # 📢 মেইন চ্যানেল — সব মুভি-কার্ড/অ্যালার্টের Join বাটনে
 
-def _spam_warn_text(name):
-    """বটে র‍্যান্ডম মেসেজ/লিঙ্ক/না-পাওয়া-সার্চের সতর্কবার্তা (রেফারেন্স বটের "বটে মেসেজ লিখবেন না!"-ফরম্যাট):
-    ① বটে কোনো মেসেজ বা লিঙ্ক শেয়ার করবেন না ② সাপোর্ট-আইকন থেকে অ্যাডমিনের সাথে কথা বলুন ③ ১০ সেকেন্ডে ডিলিট"""
-    return (f"🚫 <b>বটে কোনো মেসেজ বা লিঙ্ক শেয়ার করবেন না!</b>\n\n"
-            f"💬 অ্যাডমিনের সাথে কথা বলতে বট ওপেন করে <b>সাপোর্ট আইকনে</b> (🎧 — Request-এর পাশের বাটন) ক্লিক করুন — সেখান থেকে অ্যাডমিনের সাথে কথা বলুন।\n\n"
-            f"⚠️ এই মেসেজটি ১০ সেকেন্ডের মধ্যে ডিলিট হয়ে যাবে।")
+def _spam_warn_text():
+    """বটে র‍্যান্ডম মেসেজ/লিঙ্ক/না-পাওয়া-সার্চের সতর্কবার্তা — শর্টকাটে (মালিকের নির্দেশ: "আরেকটু শর্টকাটে দিবা,
+    এত পড়া না লাগে") — ৩ লাইন: ① বটে মেসেজ/লিঙ্ক নয় ② আগে সার্চ, না পেলে Request ③ ১৫ সেকেন্ডে ডিলিট"""
+    return ("🚫 <b>বটে কোনো মেসেজ বা লিঙ্ক শেয়ার করবেন না!</b>\n\n"
+            "🔍 আগে অ্যাপ ওপেন করে মুভি সার্চ করুন — না পেলে নিচের <b>Request</b> বাটনে মুভি রিকোয়েস্ট করুন 👇\n\n"
+            "⏳ এই মেসেজটি ১৫ সেকেন্ড পরে মুছে যাবে।")
 
 def _warn_kb():
-    """সতর্কবার্তার সাথে Watch Now বাটন (রেফারেন্সের "আবার সার্চ করুন"-বাটনের মতো — মিনি-অ্যাপ ওপেন করে)"""
+    """সতর্কবার্তার ঠিক ২ বাটন (মালিকের নির্দেশ: "জাস্ট এই দুইটা বাটন থাকলেই হবে" — চ্যানেল/Watch Now নয়):
+    ① 🔍 আগে সার্চ করে দেখুন → মিনি-অ্যাপ (ওদের "আগে সার্চ করো"-বাটনের মতো) ② 📝 মুভি রিকোয়েস্ট করুন →
+    ?request=1 দিয়ে অ্যাপ খুললেই রিকোয়েস্ট-পেজ (মোডাল) ওপেন হয়ে যাবে।"""
     kb = []
     if APP_URL:
-        kb.append([types.InlineKeyboardButton(text="🎬 Watch Now", web_app=types.WebAppInfo(url=APP_URL))])
+        kb.append([types.InlineKeyboardButton(text="🔍 আগে সার্চ করে দেখুন", web_app=types.WebAppInfo(url=APP_URL))])
+        kb.append([types.InlineKeyboardButton(text="📝 মুভি রিকোয়েস্ট করুন", web_app=types.WebAppInfo(url=f"{APP_URL}?request=1"))])
     else:
-        kb.append([types.InlineKeyboardButton(text="🚀 Join Channel", url="https://t.me/addlist/MwbWNafSFK4yZjhl")])
+        kb.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=MAIN_CHANNEL_URL)])
     return types.InlineKeyboardMarkup(inline_keyboard=kb) if kb else None
 
 async def _bot_notice(uid: int, text: str, ttl_sec: int = BOT_NOTICE_TTL_SEC, reply_markup=None):
@@ -1128,7 +1136,7 @@ async def handle_user_messages(m: types.Message):
     # 🚫 টেক্সট না-হলে (ফাইল/ফটো/স্টিকার/ভয়েস/কন্টাক্ট...) — তৎক্ষণাৎ ডিলিট + সতর্কবার্তা (১০ সেকেন্ডে অটো-ডিলিট)
     if m.content_type not in ['text']:
         await _zap_user_msg()
-        await _bot_notice(uid, _spam_warn_text(name), reply_markup=_warn_kb())
+        await _bot_notice(uid, _spam_warn_text(), reply_markup=_warn_kb())
         return
     q = (m.text or "").strip()
     if not q or q.startswith("/"): return
@@ -1136,7 +1144,7 @@ async def handle_user_messages(m: types.Message):
     # 🔗 উল্টাপাল্টা লিঙ্ক/প্রমোশন-মেসেজ — সার্চ-কোয়েরি নয়: তৎক্ষণাৎ ডিলিট + সতর্কবার্তা (রেফারেন্স বটের মতো বট ক্লিন থাকে)
     if _LINKY_RE.search(q):
         await _zap_user_msg()
-        await _bot_notice(uid, _spam_warn_text(name), reply_markup=_warn_kb())
+        await _bot_notice(uid, _spam_warn_text(), reply_markup=_warn_kb())
         return
 
     # 🗑 সার্চ-মেসেজটাও সাথে সাথে ডিলিট (মালিকের নির্দেশ: "মেসেজটা কেটে সাথে সাথে মুভিটা দেখাই")
@@ -1144,7 +1152,9 @@ async def handle_user_messages(m: types.Message):
     results = await search_movies_smart(q)
     if results:
         # 🔍 লেটেস্ট-ফার্স্ট + সিমিলার বাটনসহ রেন্ডার ('AP30'-স্টাইল এপিসোড ম্যাচও ধরা হয়)
-        caption, markup, best = build_search_reply(results, q, name)
+        # 🎯 প্রাইভেটে in_group=False → web_app ?open= বাটন: ট্যাপ করলেই মিনি-অ্যাপ **সরাসরি ওই মুভির পেজে**
+        # খুলে যাবে (হোম-পেজে নয় — মালিকের নির্দেশ: "সরাসরি মুভি পোস্টারে চলে যায়")।
+        caption, markup, best = build_search_reply(results, q, name, in_group=False)
         sent = None
         try:
             if best.get("photo_id"):
@@ -1172,7 +1182,7 @@ async def handle_user_messages(m: types.Message):
     # ❌ পাওয়া যায়নি / র‍্যান্ডম লেখা → সতর্কবার্তা ("বটে কোনো মেসেজ বা লিঙ্ক শেয়ার করবেন না!" —
     # ১০ সেকেন্ডে অটো-ডিলিট; রেফারেন্স বটের মতোই)। অ্যাডমিন-পিং নেই — মুভি-রিকোয়েস্ট মিনি-অ্যাপের
     # Request/সাপোর্ট-মেনু থেকেই আসে (মালিকের নির্দেশ: "বটের মেসেজ থেকে রিকোয়েস্ট আর আসবে না")।
-    await _bot_notice(uid, _spam_warn_text(name), reply_markup=_warn_kb())
+    await _bot_notice(uid, _spam_warn_text(), reply_markup=_warn_kb())
 
 # ── 👥 গ্রুপ-সার্চ হ্যান্ডলার: গ্রুপের সাধারণ টেক্সট মেসেজ ──
 # বট মেসেজ পেলেই সার্চ করে (কোনো অ্যাডমিন-গেট নেই); আসল নাম-ম্যাচ না হলে চুপ থাকে —
@@ -6745,7 +6755,12 @@ async def web_ui(request: Request):
             }
             async function openFromDeepLink() {
                 try {
-                    let openId = new URLSearchParams(window.location.search).get('open') || (tg.initDataUnsafe && tg.initDataUnsafe.start_param) || '';
+                    // 🎯 ?open= + tgWebAppStartParam (startapp-ডিপ-লিংক; Desktop-এ initDataUnsafe.start_param খালি থাকে)
+                    // দুটোই পড়া হয় যেন বটের সার্চ/শেয়ার/অ্যালার্ট-বাটনে ট্যাপ করলেই মিনি-অ্যাপ সরাসরি ওই মুভির পেজে খোলে
+                    let _qs = new URLSearchParams(window.location.search);
+                    let openId = _qs.get('open') || _qs.get('tgWebAppStartParam') || (tg.initDataUnsafe && tg.initDataUnsafe.start_param) || '';
+                    // 📝 ?request=1 → সরাসরি মুভি-রিকোয়েস্ট মোডাল (বটের সতর্কবার্তার "মুভি রিকোয়েস্ট করুন" বাটন এটাই খোলে)
+                    if (_qs.get('request') === '1') { try { openRequestModal(); } catch(e) {} }
                     if (!openId) return;
                     const res = await fetch('/api/movie/' + openId + '?uid=' + uid);
                     const data = await res.json();
@@ -8158,12 +8173,19 @@ async def notify_alert_users(title, movie_id=None):
             matched = (norm == an) or (an in norm) or (norm in an) or ratio >= 0.82
             if not matched: continue
             try:
-                deep = f"https://t.me/{BOT_USERNAME}?startapp={movie_id}" if movie_id else (APP_URL or f"https://t.me/{BOT_USERNAME}")
-                kb = types.InlineKeyboardMarkup(inline_keyboard=[[types.InlineKeyboardButton(text="🎬 এখনই দেখুন", url=deep)]])
+                # 🎯 প্রাইভেট-অ্যালার্ট: web_app ?open= বাটন → ট্যাপ করলেই মিনি-অ্যাপ **সরাসরি ওই মুভির পেজে**
+                # খুলে যাবে (হোমে নয়); APP_URL না থাকলে startapp-ডিপ-লিংক ফলব্যাক।
+                # 📢 মেইন চ্যানেল বাটনও যোগ (মালিকের নির্দেশ: "মেইন চ্যানেলের লিঙ্ক সব জায়গায় হবে")।
+                if APP_URL and movie_id:
+                    watch_btn = types.InlineKeyboardButton(text="🎬 এখনই দেখুন", web_app=types.WebAppInfo(url=f"{APP_URL}?open={movie_id}"))
+                else:
+                    deep = f"https://t.me/{BOT_USERNAME}?startapp={movie_id}" if movie_id else (APP_URL or f"https://t.me/{BOT_USERNAME}")
+                    watch_btn = types.InlineKeyboardButton(text="🎬 এখনই দেখুন", url=deep)
+                kb = types.InlineKeyboardMarkup(inline_keyboard=[[watch_btn], [types.InlineKeyboardButton(text="🚀 Join Channel", url=MAIN_CHANNEL_URL)]])
                 alert_text = f"🔔 <b>রিলিজ অ্যালার্ট!</b>\n\n🎉 আপনি যে মুভিটার জন্য অপেক্ষা করছিলেন সেটা এসে গেছে!\n\n🎬 <b>{title}</b>\n\nনিচের বাটনে ট্যাপ করে এখনই দেখুন 👇"
                 # 🖼 পোস্টারসহ অ্যালার্ট (মালিকের ৫ম রাউন্ডের নির্দেশ — রেফারেন্স বটেরটায় পোস্টার নেই, আমাদেরটায় থাকবে):
                 # আপলোড হওয়া মুভির photo_id নিয়ে ছবিসহ পাঠানো হয়; ব্যর্থ হলে/না থাকলে আগের মতো টেক্সট যায়।
-                # Watch Now (startapp ডিপ-লিংক) → মিনি-অ্যাপে সরাসরি ওই মুভির পোস্টার/ডাউনলোড পেজ।
+                # Watch Now (web_app ?open=) → মিনি-অ্যাপে সরাসরি ওই মুভির পোস্টার/ডাউনলোড পেজ।
                 photo_id = None
                 try:
                     if movie_id and ObjectId.is_valid(str(movie_id)):
