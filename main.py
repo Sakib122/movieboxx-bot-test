@@ -5554,31 +5554,22 @@ async def web_ui(request: Request):
                 <div id="adGateBody">
                     <div style="font-size:28px; margin-bottom:2px;">📺</div>
                     <h2 style="color:#FBBF24; font-size:17px; margin:2px 0 8px;">বিজ্ঞাপন দেখে আনলক</h2>
-                    <div id="adGateMsg" style="font-size:12.5px; color:#94A3B8; line-height:1.55;">গেট প্রস্তুত হচ্ছে...</div>
+                    <div id="adGateMsg" style="font-size:12.5px; color:#94A3B8; line-height:1.55;">লিঙ্কে ক্লিক করে বিজ্ঞাপনটি দেখুন এবং কমপক্ষে <b>১০ সেকেন্ড</b> অ্যাড পেজে থাকুন — সময় শেষ না হয়ে ফিরে এলে আনলক অটোমেটিক প্রদান হবে না। ⚠️ সময়ের আগে ফিরে এলে আবার শুরু থেকে দেখতে হবে।</div>
                     <!-- 🆕 মালিকের ১৩শ রাউন্ড (স্ক্রিনশট-২): কাউন্টডাউন-রিং বাদ — টাইমার ও বিজ্ঞাপনে থাকবে,
                          এখানে নিঃশব্দে কাউন্ট হবে (আগের সিস্টেমের মতো); ফিরে এলেই অটোমেটিক রেজাল্ট -->
                     <div id="adGateSilent" style="margin:16px auto 8px; padding:13px 16px; max-width:280px; background:#0e1830; border:1px solid rgba(34,211,238,.35); border-radius:14px; font-size:12.5px; color:#A5F3FC; font-weight:800; line-height:1.6;">
                         🛰️ <b>নিঃশব্দে কাউন্ট হচ্ছে...</b><br>
                         <span style="font-size:11.5px; color:#7DD3FC;">বিজ্ঞাপন পুরো দেখে ফিরে এলে অটোমেটিক রেজাল্ট পাবেন</span>
                     </div>
-                    <button id="adGateBtn" class="q-opt" style="background:linear-gradient(90deg,#0EA5E9,#22D3EE); margin-top:10px; display:none;" onclick="adGateBegin_()">📺 বিজ্ঞাপনে যান</button>
+                    <button id="adGateBtn" class="q-opt" style="background:linear-gradient(90deg,#0EA5E9,#22D3EE); margin-top:10px; display:none;" onclick="adGateBegin_()">বিজ্ঞাপন খুলুন</button>
                 </div>
                 <div style="text-align:center; margin-top:10px;"><span onclick="adGateAbort()" style="font-size:12.5px; color:#64748b; font-weight:700; cursor:pointer;">বাতিল করুন</span></div>
             </div>
         </div>
         <!-- 🆕 ১২শ রাউন্ড: থিম-ম্যাচ সতর্ক-মোডাল — ডাউনলোড/ওয়াচ গেটে ১০(৫) সেকেন্ডের আগে ফিরে এলে
              টেলিগ্রাম-alert-এর বদলে আমাদের নিজের সুন্দর ডিজাইন: ⏰ + লাল-বক্স মেসেজ + আবার-দেখা বাটন -->
-        <div id="gateWarnModal" class="modal">
-            <div class="modal-content" style="max-width:400px; text-align:center;">
-                <div style="font-size:36px; margin-bottom:4px;">⏰</div>
-                <!-- 🆕 ১৪শ রাউন্ড: মালিকের আগের সতর্ক-পেজ — ডায়নামিক টাইটেল/বাটন, সব অ্যাড-গেটের আগে -->
-                <h2 id="gateWarnTitle" style="color:#FCA5A5; font-size:18px; margin:2px 0 10px;">সতর্কতা!</h2>
-                <div id="gateWarnMsg" style="background:#1a0f14; border:1px solid rgba(239,68,68,.45); border-radius:16px; padding:14px 16px; font-size:13px; color:#fecaca; line-height:1.65; font-weight:700;">—</div>
-                <button id="gateWarnBtn" class="q-opt" style="background:linear-gradient(90deg,#F59E0B,#F97316); margin-top:14px;" onclick="gateWarnRetry()">📺 বিজ্ঞাপন খুলুন ↗</button>
-                <div style="font-size:11px; color:#94A3B8; margin-top:12px; line-height:1.5;">💎 VIP হলে কোনো অ্যাড দেখতে হবে না — Profile ট্যাব থেকে VIP নিন!</div>
-                <div style="text-align:center; margin-top:8px;"><span onclick="closeModal('gateWarnModal')" style="font-size:12.5px; color:#64748b; font-weight:700; cursor:pointer;">↩ ব্যাক</span></div>
-            </div>
-        </div>
+        <!-- 🆕 ১৫শ রাউন্ড: আগের (রিপো) ফ্লো ফিরেছে — সতর্ক-বার্তা adModal/adGateModal-এই, আগে-ফেরার সতর্কতা টোস্টে -->
+
         <div id="reqListModal" class="modal">
             <div class="modal-content">
                 <button class="close-icon" onclick="closeModal('reqListModal')"><i class="fa-solid fa-xmark"></i></button>
@@ -6601,13 +6592,9 @@ async def web_ui(request: Request):
                • কাউন্ট ২,৩,৪… = ডাইরেক্ট লিঙ্ক পুল থেকে সার্ভার-র‍্যান্ডম (রোটেশন)
                • প্রতি সফল কাউন্টে পুলডাউন: "✅ অ্যাড কাউন্ট N সফল!" → ৩ সে পরে "👉 এখন অ্যাড কাউন্ট N+১ দেখুন"
                • শেষ কাউন্টে: "🎉 সফল! সব ফাইল আনলক — যেকোনো কোয়ালিটি ক্লিক করলেই সব ফাইল একসাথে" */
-            function watchUnlockAd(skipWarn) {
+            function watchUnlockAd() {
                 if (unlockState.busy) return;
-                /* 🆕 ১৪শ রাউন্ড (স্ক্রিনশট-৬): আগে **সতর্ক-পেজ** — "বিজ্ঞাপন খুলুন" চাপলেই আসল অ্যাড */
-                if (!skipWarn) {
-                    showGateWarn('সতর্কতা!', 'সবগুলো ফাইল আনলক করতে হলে অবশ্যই বিজ্ঞাপন দেখুন! লিঙ্কে ক্লিক করে বিজ্ঞাপনটি দেখুন। এবং কমপক্ষে <b>' + bnNum(10) + ' সেকেন্ড</b> অ্যাড পেজে থাকুন — সময় শেষ না হয়ে ফিরে এলে কাউন্ট অটোমেটিক প্রদান হবে না। ⚠️ সময়ের আগে ফিরে এলে আবার শুরু থেকে দেখতে হবে।', 'all');
-                    return;
-                }
+                /* 🆕 ১৫শ রাউন্ড: হুবহু আগের (রিপো) ফ্লো — চাপলেই গেট; আগে-ফিরলে টোস্ট */
                 unlockState.busy = true; renderUnlockZone();
                 const isAdult = !!activeIsAdult;
                 function directCount(next) {
@@ -6720,28 +6707,8 @@ async def web_ui(request: Request):
                 } catch(e) { body.innerHTML = '<div class="ai-story-loading">⚠️ নেটওয়ার্ক সমস্যা — একটু পরে চেষ্টা করুন</div>'; }
                 aiStoryLoading = false;
             }
-            /* 🆕 ১২শ রাউন্ড: থিম-সতর্ক-মোডাল — 🆕 ১৪শ রাউন্ড (স্ক্রিনশট-৬): মালিকের **আগের সতর্ক-পেজ
-               এখন সব অ্যাড-গেটের আগে** (প্রতি-কোয়ালিটি/কয়েন/সব-আনলক/Watch Now) — সতর্ক-পেজে
-               "বিজ্ঞাপন খুলুন" চাপলেই আসল অ্যাড; আগে-ফেরার সতর্কতাও এই পেজেই আসে */
-            let gateWarnMode = 'download'; let gateWarnCb = null;
-            function showGateWarn(titleHtml, msgHtml, mode, cb) {
-                gateWarnMode = mode || 'download'; gateWarnCb = cb || null;
-                const t = document.getElementById('gateWarnTitle');
-                if (t) t.innerHTML = titleHtml || 'সতর্কতা!';
-                const b = document.getElementById('gateWarnBtn');
-                if (b) b.innerHTML = '📺 বিজ্ঞাপন খুলুন ↗';
-                document.getElementById('gateWarnMsg').innerHTML = msgHtml;
-                document.getElementById('gateWarnModal').style.display = 'flex';
-            }
-            function gateWarnRetry() {
-                closeModal('gateWarnModal');
-                const m = gateWarnMode; const cb = gateWarnCb; gateWarnCb = null;
-                if (m === 'watch') { gateNextStep(true); }        // Watch Now গেট — সতর্ক-পেজ স্কিপ → অ্যাড
-                else if (m === 'q' && cb) { cb(); }               // প্রতি-কোয়ালিটি অ্যাড-গেট
-                else if (m === 'coin') { collectAdcoin(true); }   // বিজ্ঞাপন-দেখে-কয়েন
-                else if (m === 'all') { watchUnlockAd(true); }    // সব-আনলক অ্যাড
-                else { openAdLink(); }                            // ডাউনলোড গেট — অ্যাড + টাইমার রিস্টার্ট
-            }
+            /* 🆕 মালিকের ১৫শ রাউন্ড: আগে-ফেরার সতর্কতা এখন হুবহু আগের (রিপো) সিস্টেম — টেলিগ্রাম-টোস্ট
+               (tg.showAlert) + সতর্ক-বার্তা মোডাল খোলা থাকবে; আলাদা সতর্ক-পেজ-মোডাল সরিয়ে দেওয়া হয়েছে */
             /* ═══ 🆕 মালিকের ১১শ রাউন্ড: মনিটেক-গেট + ডাইরেক্ট-লিঙ্ক গেট (দুই আলাদা গেট) +
                প্রতি-কোয়ালিটি আনলক-মোডাল + বন্ধু-শেয়ার আনলক + বিজ্ঞাপন-দেখে-কয়েন ═══ */
             let monetagState = { enabled: false, codes: [], links: [], loaded: false };
@@ -6829,18 +6796,15 @@ async def web_ui(request: Request):
                         return;
                     }
                     adGate.gateId = g.gate_id; adGate.link = g.link; adGate.wait = g.wait || 10;
-                    /* 🆕 ১৪শ রাউন্ড: গেট-স্টার্টের সার্ভার-ঘড়ি রাখা — verify-তে elapsed_ms ব্যাকআপ-হিসাব
-                       (রিলোড/bfcache/বিকন-লস যা-ই হোক অ্যাডে-কাটানো সময় গোনা হবে) */
-                    adGate.t0 = (typeof g.now_ms === 'number' && g.now_ms > 0) ? g.now_ms : Date.now();
                     /* 🆕 ১৩শ রাউন্ড: গেট localStorage-এ সেভ — টেলিগ্রামের ইন-অ্যাপ ব্রাউজারে অ্যাড খুললে
                        মিনি-অ্যাপ রিলোড হয়ে গেলেও ফিরে এসে অটোমেটিক ভেরিফাই/ডেলিভারি হবে */
-                    try { localStorage.setItem('mb_adgate_pend', JSON.stringify({g: g.gate_id, f: adGate.flow, m: adGate.movieId || '', w: adGate.wait, t: adGate.t0})); } catch(e) {}
+                    try { localStorage.setItem('mb_adgate_pend', JSON.stringify({g: g.gate_id, f: adGate.flow, m: adGate.movieId || '', w: adGate.wait, t: Date.now()})); } catch(e) {}
                     adGateOpen_();
                 } catch(e) { adGate.running = false; document.getElementById('adGateMsg').innerHTML = '⚠️ নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন।'; document.getElementById('adGateBtn').style.display = 'flex'; }
             }
             function adGateOpen_() {
                 try { tg.openLink(adGate.link); } catch(e) { try { window.open(adGate.link, '_blank'); } catch(e2) {} }
-                document.getElementById('adGateMsg').innerHTML = 'বিজ্ঞাপন দেখা চলছে — <b>পুরো দেখে ফিরে এলেই অটোমেটিক রেজাল্ট</b> পাবেন! (নিঃশব্দে কাউন্ট হচ্ছে)';
+                document.getElementById('adGateMsg').innerHTML = 'লিঙ্কে ক্লিক করে বিজ্ঞাপনটি দেখুন এবং কমপক্ষে <b>' + bnNum(adGate.wait) + ' সেকেন্ড</b> অ্যাড পেজে থাকুন — সময় শেষ না হয়ে ফিরে এলে আনলক অটোমেটিক প্রদান হবে না। ⚠️ সময়ের আগে ফিরে এলে আবার শুরু থেকে দেখতে হবে।';
                 adGate.awayStart = Date.now();
                 try { fetch('/api/ad/beat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({gateId: adGate.gateId, initData: INIT_DATA, phase: 'away'}), keepalive: true}).catch(function(){}); } catch(e) {}
                 if (adGate.timer) clearInterval(adGate.timer);
@@ -6871,7 +6835,7 @@ async def web_ui(request: Request):
             async function adGateVerify_() {
                 if (adGate.timer) { clearInterval(adGate.timer); adGate.timer = null; }
                 try {
-                    const res = await fetch('/api/ad/verify', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({gateId: adGate.gateId, initData: INIT_DATA, elapsed_ms: adGate.t0 ? Math.max(0, Date.now() - adGate.t0) : 0})});
+                    const res = await fetch('/api/ad/verify', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({gateId: adGate.gateId, initData: INIT_DATA})});
                     const d = await res.json();
                     if (d && d.ok && d.done) {
                         try { localStorage.removeItem('mb_adgate_pend'); } catch(e4) {}
@@ -6881,16 +6845,17 @@ async def web_ui(request: Request):
                         setTimeout(function() { document.getElementById('adGateModal').style.display = 'none'; }, 350);
                         if (cb) cb(true, adGate.gateId);
                     } else {
-                        /* 🆕 ১৪শ রাউন্ড: সার্ভার msg অনুযায়ী সঠিক মেসেজ — গেট-পাওয়া-না-গেলে (auth/bad_gate)
-                           ভুয়া "১০ সেকেন্ড বাকি" আর নয়; সত্যিই সময় বাকি থাকলে সার্ভার-হিসাব দেখায় */
+                        /* 🆕 ১৫শ রাউন্ড: হুবহু আগের (রিপো) স্টাইল — সতর্ক-টোস্ট + সতর্ক-বার্তা মোডাল খোলা + বাটন ফেরত */
+                        const _rem = (d && typeof d.remain === 'number') ? d.remain : adGate.wait;
                         if (d && d.ok === false && d.msg && d.msg !== 'wait') {
                             document.getElementById('adGateMsg').innerHTML = '⚠️ গেট-যাচাই হয়নি — দয়া করে আবার বিজ্ঞাপনে ক্লিক করে পুরোটা দেখুন।';
+                            tg.showAlert('⚠️ যাচাই করা গেল না — আবার অ্যাড খুলে চেষ্টা করুন।');
                         } else {
-                            const _rem = (d && typeof d.remain === 'number') ? d.remain : adGate.wait;
-                            document.getElementById('adGateMsg').innerHTML = '⏰ <b style="color:#FCA5A5;">আপনি বিজ্ঞাপনটা পুরোপুরি ' + bnNum(adGate.wait) + ' সেকেন্ড দেখেননি!</b><br>সার্ভার-হিসাবে আর <b>' + bnNum(_rem) + ' সেকেন্ড</b> বাকি — দয়া করে আবার বিজ্ঞাপনে ক্লিক করে পুরোটা দেখুন।';
+                            document.getElementById('adGateMsg').innerHTML = '⚠️ আপনি বিজ্ঞাপনটা পুরোপুরি ' + bnNum(adGate.wait) + ' সেকেন্ড দেখেননি! সার্ভার-হিসাবে আর ' + bnNum(_rem) + ' সেকেন্ড বাকি ছিল — আবার অ্যাড খুলে দেখুন।';
+                            tg.showAlert('⚠️ আপনি সময়ের আগেই ফিরে এসেছেন! বিজ্ঞাপন পুরো ' + bnNum(adGate.wait) + ' সেকেন্ড থাকতে হবে। (' + bnNum(_rem) + 's বাকি ছিল) — আবার অ্যাড খুলে দেখুন।');
                         }
                         document.getElementById('adGateBtn').style.display = 'flex';
-                        document.getElementById('adGateBtn').innerHTML = '🔁 আবার বিজ্ঞাপন দেখুন';
+                        document.getElementById('adGateBtn').innerHTML = 'বিজ্ঞাপন খুলুন';
                         adGate.running = false; adGate.gateId = '';
                         try { localStorage.removeItem('mb_adgate_pend'); } catch(e2) {}
                     }
@@ -6956,11 +6921,8 @@ async def web_ui(request: Request):
                 } catch(e) { showToast('⚠️ নেটওয়ার্ক সমস্যা', false); }
             }
             async function qUnlockMonetag() {
-                /* 🆕 ১৪শ রাউন্ড (স্ক্রিনশট-৬): মনিটেক-বাটনেও আগে **সতর্ক-পেজ** — "বিজ্ঞাপন খুলুন" চাপলেই আসল অ্যাড */
-                const _ok = await new Promise(function(res) {
-                    showGateWarn('সতর্কতা!', 'ডাউনলোড করতে হলে অবশ্যই বিজ্ঞাপন দেখুন! লিঙ্কে ক্লিক করে বিজ্ঞাপনটি দেখুন। এবং কমপক্ষে <b>' + bnNum(10) + ' সেকেন্ড</b> অ্যাড পেজে থাকুন — সময় শেষ না হয়ে ফিরে এলে আনলক অটোমেটিক প্রদান হবে না। ⚠️ সময়ের আগে ফিরে এলে আবার শুরু থেকে দেখতে হবে।', 'q', function() { res(true); });
-                });
-                if (!_ok) return;
+                /* 🆕 ১৫শ রাউন্ড: হুবহু আগের (রিপো) ফ্লো — বাটন চাপলেই মনিটেক-লিঙ্ক গেট (pool='monetag' রোটেশন);
+                   SDK-কোড-ল্যাডার নতুন সিস্টেম হিসেবে বাদ — মনিটেকের লিঙ্ক-গেটই আগের সিস্টেম */
                 let how;
                 try { how = await runMonetagRewarded('file_unlock', activeQFile.id); }
                 catch(e) {
@@ -6978,18 +6940,17 @@ async def web_ui(request: Request):
                 } catch(e) { showToast('⚠️ নেটওয়ার্ক সমস্যা', false); }
             }
             function qUnlockDirect() {
-                /* 🆕 ১৪শ রাউন্ড (স্ক্রিনশট-৬): আগে **সতর্ক-পেজ** — "বিজ্ঞাপন খুলুন" চাপলেই আসল অ্যাড-গেট */
-                showGateWarn('সতর্কতা!', 'ডাউনলোড করতে হলে অবশ্যই বিজ্ঞাপন দেখুন! লিঙ্কে ক্লিক করে বিজ্ঞাপনটি দেখুন। এবং কমপক্ষে <b>' + bnNum(10) + ' সেকেন্ড</b> অ্যাড পেজে থাকুন — সময় শেষ না হয়ে ফিরে এলে আনলক অটোমেটিক প্রদান হবে না। ⚠️ সময়ের আগে ফিরে এলে আবার শুরু থেকে দেখতে হবে।', 'q', function() {
-                    runDirectAdGate('file_unlock', activeQFile.id, async function(ok, gateId) {
-                        if (!ok) return;
-                        try {
-                            const res = await fetch('/api/web/unlock/file/ad', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: activeQFile.id, kind: 'direct', gate_id: gateId, initData: INIT_DATA})});
-                            const d = await res.json();
-                            /* 🆕 ১৪শ রাউন্ড (স্ক্রিনশট-৫): আনলকেই **তালা খুলে যাবে** — কোয়ালিটিতে
-                               ক্লিক করলেই ফাইল চলে আসবে (ফাইল অটো-পাঠানো বাদ — মালিকের নতুন ফ্লো) */
-                            if (d && d.ok) qMarkUnlocked('🎉 কোয়ালিটি আনলক হয়ে গেছে — এখন কোয়ালিটিতে ক্লিক করলেই ফাইল চলে আসবে!'); else showToast('⚠️ আবার চেষ্টা করুন', false);
-                        } catch(e) { showToast('⚠️ নেটওয়ার্ক সমস্যা', false); }
-                    });
+                /* 🆕 ১৫শ রাউন্ড: হুবহু আগের (রিপো) ফ্লো — বাটন চাপলেই গেট শুরু (সতর্ক-বার্তা adGateModal-এই);
+                   আগে-ফিরলে টোস্ট (adGateVerify_-এ) — আগের বাইপাস-সিস্টেম */
+                runDirectAdGate('file_unlock', activeQFile.id, async function(ok, gateId) {
+                    if (!ok) return;
+                    try {
+                        const res = await fetch('/api/web/unlock/file/ad', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: activeQFile.id, kind: 'direct', gate_id: gateId, initData: INIT_DATA})});
+                        const d = await res.json();
+                        /* 🆕 ১৪শ রাউন্ড (স্ক্রিনশট-৫): আনলকেই **তালা খুলে যাবে** — কোয়ালিটিতে
+                           ক্লিক করলেই ফাইল চলে আসবে (ফাইল অটো-পাঠানো বাদ — মালিকের ফ্লো) */
+                        if (d && d.ok) qMarkUnlocked('🎉 কোয়ালিটি আনলক হয়ে গেছে — এখন কোয়ালিটিতে ক্লিক করলেই ফাইল চলে আসবে!'); else showToast('⚠️ আবার চেষ্টা করুন', false);
+                    } catch(e) { showToast('⚠️ নেটওয়ার্ক সমস্যা', false); }
                 });
             }
             async function qUnlockFriend() {
@@ -7027,13 +6988,9 @@ async def web_ui(request: Request):
                     slot.innerHTML = '<span class="coin-cd-chip">⏳ ' + bnNum(adcoinState.cooldown_h) + 'ঘ</span>';
                 }
             }
-            async function collectAdcoin(skipWarn) {
+            async function collectAdcoin() {
                 if (!adcoinState || !adcoinState.can) return;
-                /* 🆕 ১৪শ রাউন্ড (স্ক্রিনশট-৬): আগে **সতর্ক-পেজ** — "বিজ্ঞাপন খুলুন" চাপলেই আসল অ্যাড */
-                if (!skipWarn) {
-                    showGateWarn('সতর্কতা!', 'কয়েন পেতে হলে অবশ্যই বিজ্ঞাপন দেখুন! লিঙ্কে ক্লিক করে বিজ্ঞাপনটি দেখুন। এবং কমপক্ষে <b>' + bnNum(10) + ' সেকেন্ড</b> অ্যাড পেজে থাকুন — সময় শেষ না হয়ে ফিরে এলে কয়েন অটোমেটিক প্রদান হবে না। ⚠️ সময়ের আগে ফিরে এলে আবার শুরু থেকে দেখতে হবে।', 'coin');
-                    return;
-                }
+                /* 🆕 ১৫শ রাউন্ড: হুবহু আগের (রিপো) ফ্লো — চাপলেই গেট; আগে-ফিরলে টোস্ট */
                 let kind = 'monetag', gateId = '';
                 try {
                     const how = await runMonetagRewarded('adcoin', '', false);
@@ -7068,7 +7025,6 @@ async def web_ui(request: Request):
                 openQUnlock(fileId, (_f && _f.quality) || 'HD', _t, isAdult);
             }
             
-            let currentGateT0 = 0;  // 🆕 ১৪শ রাউন্ড: ডাউনলোড-গেট স্টার্টের সার্ভার-ঘড়ি (elapsed_ms ব্যাকআপ)
             // 💰 অ্যাড রাউন্ড সিস্টেম: ad_count সেটিং অনুযায়ী ১টির বেশি অ্যাড দেখানো যায় + লিংক রোটেশন (Adsterra ↔ Monetag)
             function resetAdModal() {
                 adStartTime = 0; adRound = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false; gateOpening = false; adAutoTriggered = false;
@@ -7144,7 +7100,7 @@ async def web_ui(request: Request):
                 // পরের পেজ-লোডে আবার চেষ্টা হয় → অ্যাড দেখা ইউজার কখনোই ফাইল হারাবে না (bug 1 চূড়ান্ত ফিক্স)
                 if (Date.now() - (rec.t || 0) > 30*60*1000) { clearGateLS(); return; }
                 try {
-                    const res = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: rec.g, initData: INIT_DATA, elapsed_ms: rec.t ? Math.max(0, Date.now() - rec.t) : 0})});
+                    const res = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: rec.g, initData: INIT_DATA})});
                     const v = await res.json();
                     if (v && v.ok && v.done && rec.f) { clearGateLS(); sendFileRequest(rec.f, true); }  // ✅ আগের অ্যাড পুরো দেখা ছিল → ফাইল অটো-ডেলিভারি
                     else if (v && v.ok === false && v.msg && v.msg !== 'error') { clearGateLS(); }  // গেট আর নেই (বাতিল/খরচ) → রেকর্ড বাদ
@@ -7159,7 +7115,7 @@ async def web_ui(request: Request):
                 if (!rec || !rec.g) return;
                 if (Date.now() - (rec.t || 0) > 30 * 60 * 1000) { try { localStorage.removeItem('mb_adgate_pend'); } catch(e2) {} return; }
                 try {
-                    const res = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: rec.g, initData: INIT_DATA, elapsed_ms: rec.t ? Math.max(0, Date.now() - rec.t) : 0})});
+                    const res = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: rec.g, initData: INIT_DATA})});
                     const v = await res.json();
                     if (v && v.ok && v.done) {
                         try { localStorage.removeItem('mb_adgate_pend'); } catch(e3) {}
@@ -7211,7 +7167,6 @@ async def web_ui(request: Request):
                         gateOpening = false; finishAdRounds(); return;
                     }
                     currentGateId = g.gate_id; lastGateLink = g.link;
-                    currentGateT0 = (typeof g.now_ms === 'number' && g.now_ms > 0) ? g.now_ms : Date.now();  // 🆕 ১৪শ রাউন্ড
                     saveGateLS(g.gate_id, String(activeFileId || ''));  // 🔧 রিলোড-রিকভারি: gate_id সেভ
                     if (g.wait) adSettings.ad_wait = g.wait;
                     if (g.count) adSettings.ad_count = Math.max(1, g.count);
@@ -7247,7 +7202,7 @@ async def web_ui(request: Request):
                 showSending();  // 📡 ফিরতেই সাথে সাথে "Sending File..." — যাচাই-বাটন/অপেক্ষা কিছুই নেই
                 try {
                     // 🛡️ সার্ভার-ভেরিফাই: আসল সময় সার্ভারের হিসাব — ক্লায়েন্ট শুধু ফল দেখায়
-                    const res = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA, elapsed_ms: (typeof currentGateT0 !== 'undefined' && currentGateT0) ? Math.max(0, Date.now() - currentGateT0) : 0})});
+                    const res = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA})});
                     const v = await res.json();
                     if (v.ok && v.done) {
                         currentGateId = null; gateOpening = false;
@@ -7297,19 +7252,28 @@ async def web_ui(request: Request):
                 if (adStartTime === 0) return;
                 if (adAwayStart !== null) { adAwayMs += Date.now() - adAwayStart; adAwayStart = null; }
                 sendGateBeat('back');  // 📡 সার্ভারকে "ফিরে এসেছি" জানানো — আসল অ্যাড-টাইম জমা হলো
-                /* 🆕 মালিকের ১৪শ রাউন্ড (স্ক্রিনশট-১/৮): ফিরতেই **সার্ভার-ভেরিফাই-প্রথম** — সার্ভার-হিসাব
-                   (আসল সময় + away + ক্লায়েন্ট-elapsed) যথেষ্ট হলেই অটো-অ্যাকশন; ক্লায়েন্ট away-হিসাব
-                   আর সিদ্ধান্ত দেখাবে না। আগে বিকন-না-আসা মোবাইলে ৫/১০ সেকেন্ড অ্যাড দেখার পরেও
-                   ভুল "সময়ের আগে ফিরে এসেছেন!" মেসেজ আসত — এখন সার্ভার-ই ফাইনাল।
-                   সত্যিই কম হলে gateAutoVerify/autoSendAfterAd সার্ভার-হিসাবের সতর্ক-পেজ দেখাবে। */
-                if (gateGateId) {  // Watch Now গেট → সার্ভার-যাচাই → ফাইলের পেজ
-                    if (gateTimer) { clearInterval(gateTimer); gateTimer = null; }
-                    gateAutoVerify();
-                } else {           // ডাউনলোড গেট → "Sending File..." + সার্ভার-যাচাই + ফাইল
-                    if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
-                    autoSendAfterAd();
+                // ⏱️ কোন গেট চলছে সেই টাইমারই: Watch Now গেট → gateWaitSec (৫), ডাউনলোড গেট → ad_wait (১০)
+                // 🆕 মালিকের ১৫শ রাউন্ড: **হুবহু আগের (রিপো) ফ্লো** — ক্লায়েন্ট-হিসাব + সতর্ক-টোস্ট + মোডাল খোলা থাকবে
+                const activeWait = gateGateId ? gateWaitSec : adSettings.ad_wait;
+                const remain = Math.max(0, Math.ceil((activeWait * 1000 - adTotalAway()) / 1000));
+                if (remain <= 0) {
+                    // ✅ পুরো সময় অ্যাডে ছিল → আগের ফ্লো: কোনো বাটন নেই, সাথে সাথে অটো-অ্যাকশন
+                    if (gateGateId) {  // ডিপ-লিঙ্ক গেট → সরাসরি ফাইলের পেজ
+                        if (gateTimer) { clearInterval(gateTimer); gateTimer = null; }
+                        gateAutoVerify();
+                    } else {           // ডাউনলোড গেট → সরাসরি "Sending File..." + ফাইল
+                        if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
+                        autoSendAfterAd();
+                    }
+                    // 📳 ফিরে এলে আর কোনো ভাইব্রেট/মেসেজ নেই — ফাইল নিজে নিজেই চলে আসবে
+                } else {
+                    // ⚠️ আগে ফিরে এসেছে — স্পষ্ট টোস্ট + সতর্ক-বার্তা মোডাল খোলা থাকবে (আগের সিস্টেম, ✓-স্ক্রিনশট)
+                    // 📳 এখানে কোনো ভাইব্রেশন নেই (মালিকের নির্দেশ) — ঝাঁকুনি শুধু টাইমার শেষে, সার্ভারের 🔔 মেসেজে
+                    const msg = `⚠️ আপনি সময়ের আগেই ফিরে এসেছেন! বিজ্ঞাপন পুরো ${activeWait} সেকেন্ড থাকতে হবে। (${remain}s বাকি ছিল) — আবার অ্যাড খুলে দেখুন।`;
+                    if (gateGateId) { dlResetGate(); }
+                    else { resetAdModal(); }
+                    tg.showAlert(msg);
                 }
-                // 📳 ফিরে এলে আর কোনো ভাইব্রেট/মেসেজ নেই — সার্ভার পাস করলেই রেজাল্ট চলে আসবে
             }
 
             document.addEventListener('visibilitychange', function() {
@@ -8135,15 +8099,11 @@ async def web_ui(request: Request):
                 document.getElementById('fileGateModal').style.display = 'flex';
             }
             
-            async function gateNextStep(skipWarn) {
+            async function gateNextStep() {
                 let btn = document.getElementById('gateWatchBtn');
                 if (gateStep === 0) {
-                    /* 🆕 ১৪শ রাউন্ড (স্ক্রিনশট-৬): মালিকের আগের সিস্টেম — Watch Now-গেটেও **আগে সতর্ক-পেজ**:
-                       ইউজার সতর্ক-পেজে "বিজ্ঞাপন খুলুন" চাপলেই (gateWarnRetry → skipWarn=true) আসল অ্যাড */
-                    if (!skipWarn) {
-                        showGateWarn('সতর্কতা!', 'মুভি/ক্যাশ পেতে হলে অবশ্যই বিজ্ঞাপন দেখুন! লিঙ্কে ক্লিক করে বিজ্ঞাপনটি দেখুন। এবং কমপক্ষে <b>' + bnNum(gateWaitSec || 5) + ' সেকেন্ড</b> অ্যাড পেজে থাকুন — সময় শেষ না হয়ে ফিরে এলে অটোমেটিক প্রদান হবে না। ⚠️ সময়ের আগে ফিরে এলে আবার শুরু থেকে দেখতে হবে।', 'watch');
-                        return;
-                    }
+                    /* 🆕 ১৫শ রাউন্ড: হুবহু আগের (রিপো) ফ্লো — Watch Now চাপলেই সরাসরি অ্যাড-গেট; আগের
+                       বাইপাস-সিস্টেম (টোস্ট + মোডাল খোলা) ফিরে এসেছে — সতর্ক-পেজ-স্টেপ বাদ */
                     // 🎯 টাইটেলে "18+" থাকলে অ্যাডাল্ট লিংক পুল, নাহলে নরমাল লিংক পুল
                     // 🛡️ লিংক + gate_id সার্ভার থেকে — এবং এখন wait সেকেন্ড সার্ভার-ভেরিফাইড:
                     // পুরো সময় অ্যাডে না থাকলে "ফাইলটি দেখুন" চাপলেও সার্ভার আটকে দেবে (আগে এখানে কোনো চেকই ছিল না!)
@@ -8160,8 +8120,6 @@ async def web_ui(request: Request):
                             return;
                         }
                         gateGateId = g.gate_id;
-                        // 🆕 ১৪শ রাউন্ড: গেট-স্টার্টের সার্ভার-ঘড়ি রাখা — verify-তে elapsed_ms ব্যাকআপ-হিসাব
-                        gateT0 = (typeof g.now_ms === 'number' && g.now_ms > 0) ? g.now_ms : Date.now();
                         saveGateLS(g.gate_id, String(fid || ''));  // 🔧 রিলোড-রিকভারি: gate_id সেভ
                         // ⏱️ Watch Now গেটের নিজের টাইমার (প্যানেলের "Watch Now গেট টাইম", ডিফল্ট ৫ সেকেন্ড) —
                         // ডাউনলোড গেটের adSettings.ad_wait আর কখনো ওভাররাইট হবে না (দুই টাইমার সম্পূর্ণ আলাদা)
@@ -8179,8 +8137,7 @@ async def web_ui(request: Request):
                             const rem = Math.max(0, Math.ceil((left * 1000 - (Date.now() - dlT0)) / 1000));
                             // 📡 মালিকের নতুন অটো-ফ্লো: ৫ সেকেন্ড পূর্ণ + ইউজার অ্যাড থেকে অ্যাপে ফিরে এলেই
                             // সরাসরি ফাইলের পেজ — "✅ ফাইলটি দেখুন" বাটন-চাপ আর লাগবে না।
-                            // 🆕 ১৪শ রাউন্ড: adWasHidden-শর্ত বাদ — bfcache/বিকন-লস-কেসেও সার্ভার-ভেরিফাই চেষ্টা হবে
-                            if (rem <= 0 && adAwayStart === null) { clearInterval(gateTimer); gateTimer = null; gateAutoVerify(); }
+                            if (rem <= 0 && adWasHidden && adAwayStart === null) { clearInterval(gateTimer); gateTimer = null; gateAutoVerify(); }
                             else if (rem > 0) { btn.innerText = `⏳ অপেক্ষা করুন ${rem}s`; }
                         }, 250);
                     } catch(e) { btn.disabled = false; btn.innerText = '🎬 Watch Now'; }
@@ -8193,14 +8150,13 @@ async def web_ui(request: Request):
             // 📡 Watch Now গেট অটো-ভেরিফাই (মালিকের নতুন ফ্লো): wait সেকেন্ড পূর্ণ + অ্যাপে ফিরতেই
             // সার্ভার-ভেরিফাই → সরাসরি ফাইলের পেজ খুলে যাবে — কোনো বাটন-চাপ লাগবে না।
             let gateAutoRunning = false;
-            let gateT0 = 0;  // 🆕 ১৪শ রাউন্ড: গেট-স্টার্টের সার্ভার-ঘড়ি (unix ms) — elapsed_ms ব্যাকআপ-হিসাব
             async function gateAutoVerify() {
                 if (gateAutoRunning || !gateGateId) return;
                 gateAutoRunning = true;
                 let btn = document.getElementById('gateWatchBtn');
                 try {
                     if (btn) { btn.disabled = true; btn.innerText = '🔍 যাচাই হচ্ছে...'; }
-                    const vres = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: gateGateId, initData: INIT_DATA, elapsed_ms: (typeof gateT0 !== 'undefined' && gateT0) ? Math.max(0, Date.now() - gateT0) : 0})});
+                    const vres = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: gateGateId, initData: INIT_DATA})});
                     const v = await vres.json();
                     if (v.ok && v.done) {
                         if (gateTimer) { clearInterval(gateTimer); gateTimer = null; }
@@ -8214,14 +8170,9 @@ async def web_ui(request: Request):
                         if (gateMovie) { currentViewMovies = [gateMovie]; openDetail(0); }
                     } else {
                         let rem = (v && typeof v.remain === 'number') ? v.remain : gateWaitSec;
-                        // ⚠️ সময় বাকি ছিল — গেট রিসেট + 🆕 ১৪শ রাউন্ড: থিম-সতর্ক-পেজ (টেলিগ্রাম-alert বাদ;
-                        // সার্ভার-হিসাবের বাকি সময় দেখায় — স্ক্রিনশট-৮-এর ভুয়া টোস্ট শূন্য)
+                        // ⚠️ সময় বাকি ছিল — গেট রিসেট + 🆕 ১৫শ রাউন্ড: হুবহু আগের (রিপো) টোস্ট
                         dlResetGate();
-                        if (v.ok === false) {
-                            showGateWarn('সময়ের আগে ফিরে এসেছেন!', '⚠️ গেট-যাচাই হয়নি — দয়া করে আবার বিজ্ঞাপন দেখুন।', 'watch');
-                        } else {
-                            showGateWarn('সময়ের আগে ফিরে এসেছেন!', '⚠️ আপনি সময়ের আগেই ফিরে এসেছেন! বিজ্ঞাপন পুরো <b>' + bnNum(gateWaitSec) + ' সেকেন্ড</b> দেখতে হবে' + (rem > 0 ? ' (আর <b>' + bnNum(rem) + ' সেকেন্ড</b> বাকি ছিল)' : '') + ' — দয়া করে আবার বিজ্ঞাপন দেখুন।', 'watch');
-                        }
+                        tg.showAlert(`⚠️ পুরো ${gateWaitSec} সেকেন্ড অ্যাড পেজে থাকতে হবে! (${rem}s বাকি ছিল) — আবার Watch Now চেপে অ্যাড দেখুন।`);
                     }
                 } catch(e) {
                     dlResetGate();
@@ -8723,9 +8674,6 @@ class GateBeatModel(BaseModel):
 
 class GateVerifyModel(BaseModel):
     gateId: str; initData: str
-    # 🆕 ১৪শ রাউন্ড: ক্লায়েন্টের গেট-স্টার্টের-পর-কাটা-সময় (মি.সে.) — বিকন/রিলোড/bfcache-যা-ই হোক
-    # অ্যাড-পেজে কাটানো সময় গোনার ব্যাকআপ-হিসাব (সার্ভার-ঘড়ির সাথে মিলিয়ে সর্বোচ্চটা নেওয়া হয়)
-    elapsed_ms: int | None = None
 
 def gate_settings():
     """⚙️ গেট সেটিংস (অ্যাডমিন প্যানেল/কমান্ড থেকে বদলানো যায়): অপেক্ষা-সেকেন্ড, রাউন্ড
@@ -8891,16 +8839,9 @@ async def ad_gate_verify(d: GateVerifyModel):
         # টেলিগ্রামের ইন-অ্যাপ ব্রাউজারে অ্যাড খুললে বিকন/ফোকাস-ইভেন্ট অনেক মোবাইলে আসেই না,
         # ফলে away_ms ০ থেকে যেত আর ১০ সেকেন্ড অ্যাড দেখার পরও গেট আটকে যেত (কাউন্ট হত না)।
         # এখন সব ফ্লোতে **সার্ভারের আসল সময়ই (started_at → verify) হিসাব** — away_ms বড় হলে সেটাই নেয়।
-        # 🆕 ১৪শ রাউন্ড: ক্লায়েন্ট-elapsed (গেট-স্টার্ট → এখন, ইউজার অ্যাডে-ই ছিল) — সার্ভার-ঘড়ি-
-        # ড্রিফট/রিলোড/bfcache যা-ই হোক অ্যাডে-কাটানো সময় না-গোনা হওয়ার শেষ-সুযোগও বন্ধ।
-        # সব-হিসাবের সর্বোচ্চটা নেওয়া হয় — অন্তত wait সেকেন্ড আসল সময় না গেলে পাস নয় (বাইপাস-অক্ষত)।
-        _cl_ms = 0
-        try:
-            if d.elapsed_ms is not None:
-                _cl_ms = int(d.elapsed_ms)
-                if _cl_ms < 0 or _cl_ms > 90_000: _cl_ms = 0  # চরম-ভ্যালু (বাগ/ট্যাম্পার) বাদ
-        except Exception: _cl_ms = 0
-        effective_ms = max(away_ms, elapsed_ms, _cl_ms)
+        # 🆕 মালিকের ১৫শ রাউন্ড: হুবহু আগের (রিপো) হিসাব — সার্ভারের আসল সময় আর away-বিকন-এর
+        # সর্বোচ্চটা — আগের বাইপাস-সিস্টেম যেমন ছিল তেমনই (অন্তত wait সেকেন্ড না গেলে পাস নয়)।
+        effective_ms = max(away_ms, elapsed_ms)
         remain_ms = max(0, aw * 1000 - effective_ms)
         if remain_ms <= 1200:  # ১.২ সেকেন্ড নেটওয়ার্ক-গ্রেস
             await db.ad_gates.update_one({"_id": gid}, {"$set": {"status": "verified", "verified_at": now, "suspect": beats == 0}})
