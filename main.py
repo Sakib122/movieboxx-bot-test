@@ -3091,7 +3091,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 <!-- 🆕 মালিকের ১১শ রাউন্ড: কে কতটা অ্যাডস দেখলো (৭ দিনে টপ-ভিউয়ার) -->
                 <h2 class="sec-title"><i class="fa-solid fa-user-clock"></i> কে কতটা অ্যাডস দেখলো — টপ-ভিউয়ার (শেষ ৭ দিন)</h2>
                 <div class="tbl-wrap" style="margin-bottom:16px;">
-                    <table><thead><tr><th>#</th><th>ইউজার আইডি</th><th>অ্যাড খুলেছে</th><th>পুরো দেখেছে</th><th>ভেরিফাই-রেট</th></tr></thead>
+                    <table><thead><tr><th>#</th><th>ইউজার (নাম / @username)</th><th>অ্যাড খুলেছে</th><th>পুরো দেখেছে</th><th>ভেরিফাই-রেট</th></tr></thead>
                     <tbody id="viewerTableBody"><tr><td colspan="5" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
                 </div>
 
@@ -3103,7 +3103,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             <!-- ═══════════════ 📢 ADS MANAGER ═══════════════ -->
             <section id="sec-ads" class="sec">
                 <h2 class="sec-title"><i class="fa-solid fa-bullhorn"></i> অ্যাডস ম্যানেজার — নরমাল/অ্যাডাল্ট আলাদা পুল, প্যানেল থেকেই ফুল কন্ট্রোল</h2>
-                <div class="grid g3">
+                <div class="grid g2">
                     <div class="card">
                         <h3><i class="fa-solid fa-tv" style="color:var(--sky)"></i> নরমাল ডাইরেক্ট লিংক পুল (<span id="normalCount">0</span>)</h3>
                         <div class="row" style="margin-bottom:12px;">
@@ -3120,12 +3120,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                         </div>
                         <div id="adultPool"><div class="empty">লোড হচ্ছে...</div></div>
                     </div>
-                    <div class="card">
-                        <h3><i class="fa-solid fa-rectangle-ad" style="color:var(--warn)"></i> ব্যানার অ্যাড</h3>
-                        <div class="row" style="justify-content:space-between;">
-                            <div><b style="font-size:14px;">সব ব্যানার (টপ-বার/ফিড/পপ-আপ)</b><div class="sub">মিনি অ্যাপের 300x250 + 320x50 ব্যানার</div></div>
-                            <label class="switch"><input type="checkbox" id="bannersToggle" onchange="saveBanners(this.checked)"><span class="slider"></span></label>
-                        </div>
+                                        <!-- 🚫 মালিকের ১২শ রাউন্ড: ব্যানার-অ্যাড কার্ড বাদ — ওয়েবসাইটে আর কোনো ব্যানার-অ্যাড দেওয়া হবে না -->
                         <div class="note" style="margin-top:14px;">⚠️ টেলিগ্রামের ইন-অ্যাপ ব্রাউজারে ব্যানার প্রায়ই ব্লক হয় — অনেক সময় লোডই হয় না (ডেড রিকোয়েস্ট → CPM পড়ে যায়)। ব্যানারের বদলে গেটের ডাইরেক্ট লিংকই আসল ইনকাম। <b>সাজেস্টেড: OFF</b> রেখে ২-৩ দিন ফানেল দেখুন — কমপ্লিট রেট বাড়লে প্যানেল থেকেই ফিরে ON করতে পারবেন।</div>
                     </div>
                 </div>
@@ -3367,7 +3362,16 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     if (!d.viewers || !d.viewers.length) { vt.innerHTML = '<tr><td colspan="5" class="empty">শেষ ৭ দিনে কেউ অ্যাড-গেট খোলেনি</td></tr>'; }
                     else vt.innerHTML = d.viewers.map(function(vv, i) {
                         const rate = vv.views ? Math.round(vv.verified * 100 / vv.views) : 0;
-                        return '<tr><td>' + (i + 1) + '</td><td><b>' + vv.uid + '</b></td><td><b>' + vv.views + '</b></td><td><b style="color:var(--ok)">' + vv.verified + '</b></td><td><span class="badge ' + (rate >= 60 ? 'b-green' : (rate >= 30 ? 'b-blue' : 'b-red')) + '">' + rate + '%</span></td></tr>';
+                        /* 🆕 ১২শ রাউন্ড: নাম + @username (না থাকলে Anonymous) + নিচে ছোট করে ID + কপি-বাটন */
+                        const nm = vv.name || 'Anonymous';
+                        const un = vv.username ? ('@' + vv.username) : 'Anonymous';
+                        return '<tr><td>' + (i + 1) + '</td>' +
+                            '<td><b style="color:#fff;">' + _escAdmin(nm) + '</b>' +
+                            '<div style="font-size:11px; color:var(--mut); margin-top:2px;">' + _escAdmin(un) + '</div>' +
+                            '<div style="font-size:10.5px; color:#64748b; margin-top:2px; display:flex; align-items:center; gap:6px;">ID: ' + vv.uid +
+                            ' <button class="btn btn-ghost btn-mini" onclick="copyViewerId(' + vv.uid + ')" title="ID কপি করুন" style="padding:2px 8px;"><i class="fa-regular fa-copy"></i></button></div></td>' +
+                            '<td><b>' + vv.views + '</b></td><td><b style="color:var(--ok)">' + vv.verified + '</b></td>' +
+                            '<td><span class="badge ' + (rate >= 60 ? 'b-green' : (rate >= 30 ? 'b-blue' : 'b-red')) + '">' + rate + '%</span></td></tr>';
                     }).join('');
                 }
                 const tb = document.getElementById('linkTable');
@@ -3393,7 +3397,6 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 document.getElementById('adultCount').innerText = d.adult_links.length;
                 renderPool('normalPool', d.links, 'normal');
                 renderPool('adultPool', d.adult_links, 'adult');
-                document.getElementById('bannersToggle').checked = !!d.banners_enabled;
                 document.getElementById('adWaitRange').value = d.ad_wait; document.getElementById('adWaitVal').innerText = d.ad_wait + 's';
                 document.getElementById('watchWaitRange').value = (d.watch_wait || 5); document.getElementById('watchWaitVal').innerText = (d.watch_wait || 5) + 's';
                 document.getElementById('adCountRange').value = d.ad_count; document.getElementById('adCountVal').innerText = d.ad_count + 'টি';
@@ -3428,10 +3431,6 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 if (!confirm('এই লিংক মুছে ফেলবেন?')) return;
                 try { const res = await fetch('/api/admin/links', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({pool: pool, action: 'del', url: url}) });
                     const d = await res.json(); if (d.ok) { fetchConfig(); showToast('🗑️ মুছে ফেলা হয়েছে', true); } else showToast('❌ ব্যর্থ', false);
-                } catch(e) { showToast('❌ এরর', false); } }
-            async function saveBanners(on) {
-                try { const res = await fetch('/api/admin/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({banners_enabled: on}) });
-                    const d = await res.json(); if (d.ok) showToast(on ? '📢 ব্যানার চালু হয়েছে' : '🚫 ব্যানার বন্ধ হয়েছে', true); else showToast('❌ ব্যর্থ', false);
                 } catch(e) { showToast('❌ এরর', false); } }
 
             /* ═══ 🛡️ GATE SETTINGS ═══ */
@@ -3475,6 +3474,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 try { const res = await fetch('/api/admin/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
                     const d = await res.json(); if (d.ok) showToast('✅ কয়েন-সেটিং সেভ হয়েছে', true); else showToast('❌ ব্যর্থ', false);
                 } catch(e) { showToast('❌ এরর', false); } }
+            function copyViewerId(id) { try { navigator.clipboard.writeText(String(id)); showToast('📋 ইউজার আইডি কপি হয়েছে: ' + id, true); } catch(e) {} }
             async function loadLiveStats() { try {
                 const res = await fetch('/api/admin/livestats'); const d = await res.json(); if (!d.ok) return;
                 [['D', d.daily], ['W', d.weekly]].forEach(function(row) {
@@ -5485,6 +5485,14 @@ async def web_ui(request: Request):
             .q-opt[disabled] { opacity:.6; pointer-events:none; }
             .q-opt small { font-size:11px; font-weight:700; opacity:.92; }
             @keyframes qIn { from { opacity:0; transform:translateY(8px);} to { opacity:1; transform:translateY(0);} }
+            /* 🆕 ১২শ রাউন্ড: টপ-পুলডাউন বার — "অ্যাড কাউন্ট N সফল!" মেসেজ উপর থেকে নেমে আসে (৩ সে পরে উঠে যায়) */
+            .pulldown { position:fixed; top:-120px; left:50%; transform:translateX(-50%); width:min(92%,430px); z-index:9999;
+                        background:#101a30; border:1px solid #2b3b5c; border-radius:16px; padding:13px 16px; font-weight:800;
+                        font-size:13px; color:#fff; box-shadow:0 12px 34px rgba(0,0,0,.6); transition:top .4s cubic-bezier(.2,.9,.3,1.2);
+                        text-align:center; line-height:1.55; }
+            .pulldown.show { top:12px; }
+            .pulldown.ok { border-color:rgba(16,185,129,.6); box-shadow:0 12px 34px rgba(16,185,129,.18); }
+            .pulldown.info { border-color:rgba(34,211,238,.6); }
         </style>
         <div id="qUnlockModal" class="modal">
             <div class="modal-content" style="max-width:420px;">
@@ -5516,6 +5524,17 @@ async def web_ui(request: Request):
                     <button id="adGateBtn" class="q-opt" style="background:linear-gradient(90deg,#0EA5E9,#22D3EE); margin-top:10px; display:none;" onclick="adGateBegin_()">📺 বিজ্ঞাপনে যান</button>
                 </div>
                 <div style="text-align:center; margin-top:10px;"><span onclick="adGateAbort()" style="font-size:12.5px; color:#64748b; font-weight:700; cursor:pointer;">বাতিল করুন</span></div>
+            </div>
+        </div>
+        <!-- 🆕 ১২শ রাউন্ড: থিম-ম্যাচ সতর্ক-মোডাল — ডাউনলোড/ওয়াচ গেটে ১০(৫) সেকেন্ডের আগে ফিরে এলে
+             টেলিগ্রাম-alert-এর বদলে আমাদের নিজের সুন্দর ডিজাইন: ⏰ + লাল-বক্স মেসেজ + আবার-দেখা বাটন -->
+        <div id="gateWarnModal" class="modal">
+            <div class="modal-content" style="max-width:400px; text-align:center;">
+                <div style="font-size:36px; margin-bottom:4px;">⏰</div>
+                <h2 style="color:#FCA5A5; font-size:18px; margin:2px 0 10px;">সময়ের আগে ফিরে এসেছেন!</h2>
+                <div id="gateWarnMsg" style="background:#1a0f14; border:1px solid rgba(239,68,68,.45); border-radius:16px; padding:14px 16px; font-size:13px; color:#fecaca; line-height:1.65; font-weight:700;">—</div>
+                <button class="q-opt" style="background:linear-gradient(90deg,#F59E0B,#F97316); margin-top:14px;" onclick="gateWarnRetry()">🔁 আবার বিজ্ঞাপন দেখুন</button>
+                <div style="text-align:center; margin-top:10px;"><span onclick="closeModal('gateWarnModal')" style="font-size:12.5px; color:#64748b; font-weight:700; cursor:pointer;">↩ বাক</span></div>
             </div>
         </div>
         <div id="reqListModal" class="modal">
@@ -5587,12 +5606,8 @@ async def web_ui(request: Request):
                      সংক্ষেপে গল্প দেখাবে; 🇧🇩 বাংলা / 🇬🇧 English টগল করা যায় (সার্ভারে ক্যাশ — একবারই জেনারেট) -->
                 <div class="ai-story-box" id="aiStoryBox">
                     <div class="ai-story-head">
-                        <span class="ai-story-title"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#C4B5FD;"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg> গল্পটা কেমন? <em>(AI রিভিউ)</em></span>
+                        <span class="ai-story-title"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:#C4B5FD;"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg> গল্পটা কেমন? <em>(TMDB সামারি — 🇧🇩+🇬🇧)</em></span>
                         <button id="aiStoryBtn" class="ai-story-btn" onclick="toggleAiStory()">✨ দেখুন</button>
-                    </div>
-                    <div class="ai-lang-row" id="aiLangRow" style="display:none;">
-                        <button class="ai-lang-chip active" id="aiLangBn" onclick="switchAiLang('bn')">🇧🇩 বাংলা</button>
-                        <button class="ai-lang-chip" id="aiLangEn" onclick="switchAiLang('en')">🇬🇧 English</button>
                     </div>
                     <div class="ai-story-body" id="aiStoryBody" style="display:none;"></div>
                 </div>
@@ -5725,7 +5740,7 @@ async def web_ui(request: Request):
             // — PC/DevTools থেকে টাইমার বদলালেও সার্ভারের হিসাব বদলায় না
             let currentGateId = null; let gateOpening = false; let lastGateLink = '';
             // 🎛️ অ্যাডমিন প্যানেলের ব্যানার-টগল (ডিফল্ট ON — প্যানেল থেকে OFF করলে সব ব্যানার স্লট বন্ধ)
-            let AD_BANNERS_ON = __BANNERS_ON__;
+            let AD_BANNERS_ON = false;  // 🚫 মালিকের ১২শ রাউন্ড: ব্যানার-অ্যাড সম্পূর্ণ বাদ — ওয়েবসাইটে কোনো ব্যানার দেখাবে না
             let homeCurrentPage = 1;
             let searchCurrentPage = 1;
             let trendingMovies = [];
@@ -6298,22 +6313,11 @@ async def web_ui(request: Request):
                 }
 
                 if (filesArr.length === 0) document.getElementById('fileButtonsContainer').innerHTML = btnsHtml;
-                // 💰 ব্যানার/স্কয়ার-অ্যাড স্লটগুলো এখন পেজেই (ডাউনলোড সেকশনের নিচে) — সব দৃশ্যমান স্লট একসাথে মাউন্ট
-                // 🧠 CPM: যেটা সত্যিই দেখা যাবে শুধু সেটাই মাউন্ট — লুকানোটা মাউন্ট করলে মৃত ইম্প্রেশন হতো
-                document.getElementById('dlBannerNormal').style.display = isAdult ? 'none' : 'block';
-                document.getElementById('dlBannerAdult').style.display = isAdult ? 'block' : 'none';
+                // 🚫 মালিকের ১২শ রাউন্ড: ব্যানার-অ্যাড সম্পূর্ণ বাদ — সব ব্যানার-স্লট খালি/লুকানো,
+                // কোনো ব্যানার-ইম্প্রেশন যাবে না (স্পন্সর-কার্ডটা থাকবে — ওটা ব্যানার-নেটওয়ার্ক নয়)
                 document.getElementById('dlSponsorSlot').innerHTML = sponsorCardHTML(isAdult);
-                document.getElementById('detailBannerNormal').style.display = isAdult ? 'none' : 'block';
-                document.getElementById('detailBannerAdult').style.display = isAdult ? 'block' : 'none';
-                if (isAdult) {
-                    mountSquareSlot('detailBannerAdult', AD_320_ADULT_CONF);
-                    mountSquareSlot('dlBannerAdult', AD_320_ADULT_CONF);
-                    mountSquareSlot('dlSquareSlot', AD_ADULT_CONF);
-                } else {
-                    mountSquareSlot('detailBannerNormal', AD_320_CONF);
-                    mountSquareSlot('dlBannerNormal', AD_320_CONF);
-                    mountSquareSlot('dlSquareSlot', AD_300_CONF);
-                }
+                document.querySelectorAll('#dlBannerNormal, #dlBannerAdult, #detailBannerNormal, #detailBannerAdult').forEach(function(el) { if (el) { el.style.display = 'none'; el.innerHTML = ''; } });
+                { let _sq = document.getElementById('dlSquareSlot'); if (_sq) { _sq.style.display = 'none'; _sq.innerHTML = ''; } }
                 setSaveUI(false);
             }
 
@@ -6538,7 +6542,7 @@ async def web_ui(request: Request):
                     <div class="unlock-head"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><rect x="7" y="11" width="10" height="11" rx="1" fill="none"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> <b>${bnNum(unlockState.target)}টি অ্যাড দেখে সব কোয়ালিটি আনলক (${bnNum(unlockState.n)}/${bnNum(unlockState.target)})</b></div>
                     <div class="unlock-bar"><div class="unlock-fill" style="width:${pct}%"></div></div>
                     <div class="unlock-btns">
-                        <button class="unlock-ad-btn" id="unlockAdBtn" onclick="watchUnlockAd()" ${unlockState.busy ? 'disabled' : ''}>${unlockState.busy ? '⏳ অ্যাড দেখা চলছে...' : '▶ অ্যাড দেখুন (১০ সেকেন্ড)'}</button>
+                        <button class="unlock-ad-btn" id="unlockAdBtn" onclick="watchUnlockAd()" ${unlockState.busy ? 'disabled' : ''}>${unlockState.busy ? '⏳ অ্যাড দেখা চলছে...' : '▶ অ্যাড কাউন্ট ' + bnNum((unlockState.n || 0) + 1) + ' দেখুন (১০ সেকেন্ড)'}</button>
                         <button class="unlock-coin-btn" onclick="unlockWithCoins()">🪙 ${bnNum(unlockState.all_price || 30)} কয়েন সব কোয়ালিটি</button>
                     </div>
                     <div class="unlock-sub">💎 VIP হলে সবসময় আনলকড — কোনো অ্যাড লাগবে না। আনলক একবার হলেই পারমানেন্ট!</div>
@@ -6547,25 +6551,54 @@ async def web_ui(request: Request):
             // ▶ সব-আনলক অ্যাড — 🆕 ১১শ রাউন্ড (স্ক্রিনশট-৩): ব্লাইন্ড ১০-সেকেন্ড টাইমার বাদ; এখন
             // সার্ভার-গেট (flow=unlock_all) + away-টাইম কাউন্টডাউন — আগে ফিরে এলে
             // "আপনি X সেকেন্ড দেখেছেন, পুরো ১০ সেকেন্ড দেখতে হবে" বার্তা + আবার দেখা। বাইপাস বন্ধ।
+            /* ▶ সব-আনলক অ্যাড — 🆕 ১২শ রাউন্ড: ধাপ-ভিত্তিক রোটেশন ফ্লো:
+               • কাউন্ট ১ = মনিটেক rewarded মিনি-অ্যাপ (মাস্ট — অ্যাডাল্ট হলে ডাইরেক্ট), না চললে ডাইরেক্ট-ফলব্যাক
+               • কাউন্ট ২,৩,৪… = ডাইরেক্ট লিঙ্ক পুল থেকে সার্ভার-র‍্যান্ডম (রোটেশন)
+               • প্রতি সফল কাউন্টে পুলডাউন: "✅ অ্যাড কাউন্ট N সফল!" → ৩ সে পরে "👉 এখন অ্যাড কাউন্ট N+১ দেখুন"
+               • শেষ কাউন্টে: "🎉 সফল! সব ফাইল আনলক — যেকোনো কোয়ালিটি ক্লিক করলেই সব ফাইল একসাথে" */
             function watchUnlockAd() {
                 if (unlockState.busy) return;
                 unlockState.busy = true; renderUnlockZone();
-                runDirectAdGate('unlock_all', unlockState.movieId, async function(ok, gateId) {
-                    if (!ok) { unlockState.busy = false; renderUnlockZone(); return; }
+                const isAdult = !!activeIsAdult;
+                function directCount(next) {
+                    return new Promise(function(res) {
+                        runDirectAdGate('unlock_all', unlockState.movieId, function(ok, gateId) { res(ok ? {ok: true, gate_id: gateId} : null); }, 'normal');
+                    });
+                }
+                async function runCount(n) {
+                    let got = null;
+                    if (!isAdult && n === 1) {
+                        // কাউন্ট ১: মনিটেক মিনি-অ্যাপ (মাস্ট); SDK/কনফিগ না থাকলে ডাইরেক্টে ফলব্যাক — ফ্লো কখনো আটকায় না
+                        try {
+                            const how = await runMonetagRewarded('unlock_all', unlockState.movieId, false);
+                            got = {ok: true, gate_id: (how && how.how === 'direct') ? how.gate_id : ''};
+                        } catch(e) { got = null; }
+                    }
+                    if (!got) got = await directCount(n);
+                    if (!got) { unlockState.busy = false; renderUnlockZone(); return; }
                     try {
-                        const res = await fetch('/api/web/unlock/ad', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({movie_id: unlockState.movieId, initData: INIT_DATA, gate_id: gateId})});
+                        const res = await fetch('/api/web/unlock/ad', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({movie_id: unlockState.movieId, initData: INIT_DATA, gate_id: got.gate_id || ''})});
                         const d = await res.json();
-                        unlockState.busy = false;
                         if (d && d.ok) {
                             unlockState.n = d.n; unlockState.target = d.target;
-                            if (d.unlocked) { unlockState.unlocked = true; showToast('🎉 সব কোয়ালিটি আনলক হয়ে গেছে! এখন ডাউনলোড করুন', true); }
-                            else showToast(`✅ ${bnNum(d.n)}/${bnNum(d.target)} অ্যাড সম্পন্ন — চালিয়ে যান!`, true);
-                        } else {
-                            showToast(d && d.msg === 'gate' ? '🔒 গেট ভেরিফাই হয়নি — আবার বিজ্ঞাপন দেখুন' : (d && d.msg === 'wait' ? '⏳ একটু অপেক্ষা করুন — আবার চেষ্টা করুন!' : '⚠️ আবার চেষ্টা করুন'), false);
+                            if (d.unlocked) {
+                                unlockState.unlocked = true; unlockState.busy = false;
+                                renderUnlockZone();
+                                showPulldown('🎉 আপনি সফলভাবে ' + bnNum(d.target) + 'টি অ্যাড সম্পন্ন করেছেন! <b>আপনার সবগুলো ফাইল আনলক হয়ে গেছে</b> — এখন যেকোনো কোয়ালিটি/এপিসোড ক্লিক করলেই সব ফাইল একসাথে পেয়ে যাবেন। ডাউনলোড করে নিন!', 'ok');
+                                return;
+                            }
+                            showPulldown('✅ অ্যাড কাউন্ট ' + bnNum(d.n) + ' সফল হয়েছে!', 'ok');
+                            setTimeout(function() {
+                                showPulldown('👉 এখন <b>অ্যাড কাউন্ট ' + bnNum(d.n + 1) + '</b> দেখুন — নিচের বিজ্ঞাপন-বাটনে ক্লিক করুন।', 'info');
+                                unlockState.busy = false; renderUnlockZone();
+                            }, 3000);
+                            return;
                         }
-                    } catch(e) { unlockState.busy = false; showToast('⚠️ নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন', false); }
-                    renderUnlockZone();
-                });
+                        showToast(d && d.msg === 'gate' ? '🔒 গেট ভেরিফাই হয়নি — আবার বিজ্ঞাপন দেখুন' : '⚠️ আবার চেষ্টা করুন', false);
+                    } catch(e) { showToast('⚠️ নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন', false); }
+                    unlockState.busy = false; renderUnlockZone();
+                }
+                runCount((unlockState.n || 0) + 1);
             }
             // 🪙 ৩০ কয়েনে সাথে সাথে সব কোয়ালিটি আনলক (অ্যাটমিক — সার্ভার কয়েন কাটে)
             async function unlockWithCoins() {
@@ -6575,7 +6608,8 @@ async def web_ui(request: Request):
                     if (d && d.ok) {
                         unlockState.unlocked = true; unlockState.coins = d.coins;
                         if (typeof coinState !== 'undefined' && typeof d.coins === 'number') coinState.coins = d.coins;
-                        showToast('🎉 ৩০ কয়েন খরচ হয়েছে — সব কোয়ালিটি আনলক!', true);
+                        const hb = document.getElementById('hdrCoinBal'); if (hb) hb.innerText = d.coins || 0;
+                        showPulldown('🎉 ' + bnNum(d.price || 0) + ' কয়েন খরচ হয়েছে — <b>সব কোয়ালিটি আনলক</b>! এখন যেকোনো কোয়ালিটি/এপিসোড ক্লিক করলেই সব ফাইল একসাথে পাবেন।', 'ok');
                         renderUnlockZone();
                     } else {
                         showToast(d && d.msg === 'coins' ? '🪙 যথেষ্ট কয়েন নেই — বোনাস/রেফার করে কয়েন জমান!' : '⚠️ আনলক করা যায়নি, আবার চেষ্টা করুন', false);
@@ -6585,38 +6619,50 @@ async def web_ui(request: Request):
             // 🔇 সাউন্ড-সমাধান মোডাল
             function openSoundHelp() { document.getElementById('soundHelpModal').style.display = 'flex'; }
             // 📖 AI গল্প-রিভিউ (বাংলা/English টগল — সার্ভারে ক্যাশ, একবারই জেনারেট হয়)
-            let aiStoryLang = 'bn'; let aiStoryOpen = false; let aiStoryLoading = false;
+            let aiStoryOpen = false; let aiStoryLoading = false;
             function toggleAiStory() {
                 aiStoryOpen = !aiStoryOpen;
-                document.getElementById('aiLangRow').style.display = aiStoryOpen ? 'flex' : 'none';
                 document.getElementById('aiStoryBody').style.display = aiStoryOpen ? 'block' : 'none';
                 document.getElementById('aiStoryBtn').innerText = aiStoryOpen ? '✕ বন্ধ করুন' : '✨ দেখুন';
-                if (aiStoryOpen) loadAiStory();
-            }
-            function switchAiLang(lang) {
-                if (aiStoryLang === lang) return;
-                aiStoryLang = lang;
-                document.getElementById('aiLangBn').classList.toggle('active', lang === 'bn');
-                document.getElementById('aiLangEn').classList.toggle('active', lang === 'en');
                 if (aiStoryOpen) loadAiStory();
             }
             async function loadAiStory() {
                 if (aiStoryLoading) return;
                 let body = document.getElementById('aiStoryBody');
                 aiStoryLoading = true;
-                body.innerHTML = '<div class="ai-story-loading">✨ AI গল্পটা লিখছে... এক সেকেন্ড!</div>';
+                body.innerHTML = '<div class="ai-story-loading">📖 গল্পটা আনা হচ্ছে...</div>';
                 try {
-                    const res = await fetch('/api/web/movie/story', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({movie_id: unlockState.movieId || detailMovieId(activeDetailMovie), lang: aiStoryLang})});
+                    // 🆕 ১২শ রাউন্ড: AI-রিভিউ বাদ — TMDB অফিসিয়াল সামারি, 🇧🇩 বাংলা + 🇬🇧 English দুটোই একসাথে
+                    const res = await fetch('/api/web/movie/story', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({movie_id: unlockState.movieId || detailMovieId(activeDetailMovie)})});
                     const d = await res.json();
-                    body.innerHTML = d && d.ok && d.story ? d.story.replace(/\\n\\n/g, '</p><p>').replace(/^/, '<p>').replace(/$/, '</p>') : '<div class="ai-story-loading">⚠️ গল্পটা আনা যায়নি — একটু পরে চেষ্টা করুন</div>';
+                    if (d && d.ok && !d.empty && (d.bn || d.en)) {
+                        let h = '';
+                        if (d.bn) h += '<div style="margin-bottom:12px;"><div style="font-size:11px; font-weight:900; color:#C4B5FD; margin-bottom:5px;">🇧🇩 বাংলায় গল্পটা</div><p style="margin:0; line-height:1.7;">' + d.bn.replace(/\\n/g, '<br>') + '</p></div>';
+                        if (d.en) h += '<div><div style="font-size:11px; font-weight:900; color:#93C5FD; margin-bottom:5px;">🇬🇧 In English</div><p style="margin:0; line-height:1.7;">' + d.en.replace(/\\n/g, '<br>') + '</p></div>';
+                        body.innerHTML = h;
+                    } else if (d && d.ok && d.empty) {
+                        body.innerHTML = '<div class="ai-story-loading">📖 এই মুভির গল্প এখনো TMDB-তে যোগ হয়নি — শীঘ্রই আসবে!</div>';
+                    } else body.innerHTML = '<div class="ai-story-loading">⚠️ গল্পটা আনা যায়নি — একটু পরে চেষ্টা করুন</div>';
                 } catch(e) { body.innerHTML = '<div class="ai-story-loading">⚠️ নেটওয়ার্ক সমস্যা — একটু পরে চেষ্টা করুন</div>'; }
                 aiStoryLoading = false;
+            }
+            /* 🆕 ১২শ রাউন্ড: থিম-সতর্ক-মোডাল — গেটের আগে-ফেরা সতর্কতা (ডাউনলোড/ওয়াচ দুই গেটেই) */
+            let gateWarnMode = 'download';
+            function showGateWarn(msgHtml, mode) {
+                gateWarnMode = mode || 'download';
+                document.getElementById('gateWarnMsg').innerHTML = msgHtml;
+                document.getElementById('gateWarnModal').style.display = 'flex';
+            }
+            function gateWarnRetry() {
+                closeModal('gateWarnModal');
+                if (gateWarnMode === 'watch') { gateNextStep(); }  // Watch Now গেট — আবার অ্যাড খুলবে
+                else { openAdLink(); }                             // ডাউনলোড গেট — আবার অ্যাড + টাইমার রিস্টার্ট
             }
             /* ═══ 🆕 মালিকের ১১শ রাউন্ড: মনিটেক-গেট + ডাইরেক্ট-লিঙ্ক গেট (দুই আলাদা গেট) +
                প্রতি-কোয়ালিটি আনলক-মোডাল + বন্ধু-শেয়ার আনলক + বিজ্ঞাপন-দেখে-কয়েন ═══ */
             let monetagState = { enabled: false, codes: [], links: [], loaded: false };
             let qState = null; let activeQFile = null;
-            let adGate = { timer: null, awayMs: 0, awayStart: null, gateId: '', link: '', wait: 10, cb: null, flow: 'file_unlock', movieId: '', running: false };
+            let adGate = { timer: null, awayMs: 0, awayStart: null, gateId: '', link: '', wait: 10, cb: null, flow: 'file_unlock', movieId: '', running: false, pool: '' };
             async function loadMonetag() {
                 if (monetagState.loaded) return;
                 monetagState.loaded = true;
@@ -6649,8 +6695,11 @@ async def web_ui(request: Request):
             }
             // 📺 মনিটেক rewarded-interstitial (মালিকের দেওয়া কোড): SDK-প্রমিস রিজলভ = পুরো অ্যাড দেখা নিশ্চিত
             // রিটার্ন: {how:'code'} বা {how:'direct', gate_id} — লিঙ্ক পড়লে ডাইরেক্ট-গেটেই যায়
-            function runMonetagRewarded(flow, movieId) {
+            function runMonetagRewarded(flow, movieId, adult) {
                 return new Promise(function(resolve, reject) {
+                    // 🔞 ১২শ রাউন্ড: অ্যাডাল্ট কনটেন্টে মনিটেক চলবে না (মনিটেক অ্যাডাল্ট অ্যাড দেয় না) —
+                    // অ্যাডাল্টের নিজের ডাইরেক্ট-লিঙ্ক পুল আছে, কলার সেটাই ব্যবহার করবে
+                    if (adult) { reject('adult'); return; }
                     const pick = pickMonetag();
                     if (!monetagState.enabled || !pick) { reject('no_ad'); return; }
                     if (pick.type === 'code') {
@@ -6658,17 +6707,18 @@ async def web_ui(request: Request):
                         if (typeof fn !== 'function') { reject('no_sdk'); return; }
                         try { Promise.resolve(fn()).then(function() { resolve({how:'code'}); }, function() { reject('ad_fail'); }); } catch(e) { reject('ad_fail'); }
                     } else {
+                        // মনিটেক ডাইরেক্ট লিঙ্ক → pool='monetag' গেট (সার্ভার মনিটেক-পুল থেকে র‍্যান্ডম দেয়)
                         runDirectAdGate(flow || 'file_unlock', movieId || '', function(ok, gateId) {
                             ok ? resolve({how:'direct', gate_id: gateId}) : reject('early');
-                        });
+                        }, 'monetag');
                     }
                 });
             }
             /* ▶ ডাইরেক্ট-লিঙ্ক গেট (স্ক্রিনশট-৩ নতুন ডিজাইন): সার্ভার-গেট + away-টাইম কাউন্টডাউন;
                ⏰ আগে ফিরে এলে বার্তা: "আপনি X সেকেন্ড দেখেছেন — পুরো ১০ সেকেন্ড দেখতে হবে, আবার ক্লিক করুন"
                — আগের ব্লাইন্ড-টাইমার সিস্টেম বাদ; সার্ভারেও কঠোর away-হিসাব (বাইপাস অসম্ভব) */
-            function runDirectAdGate(flow, movieId, cb) {
-                adGate.flow = flow || 'file_unlock'; adGate.movieId = movieId || ''; adGate.cb = cb;
+            function runDirectAdGate(flow, movieId, cb, pool) {
+                adGate.flow = flow || 'file_unlock'; adGate.movieId = movieId || ''; adGate.cb = cb; adGate.pool = pool || '';
                 adGate.awayMs = 0; adGate.awayStart = null; adGate.gateId = ''; adGate.running = true;
                 document.getElementById('adGateMsg').innerHTML = 'গেট প্রস্তুত হচ্ছে...';
                 document.getElementById('adGateSec').innerText = bnNum(10);
@@ -6681,7 +6731,7 @@ async def web_ui(request: Request):
                 document.getElementById('adGateBtn').style.display = 'none';
                 document.getElementById('adGateMsg').innerHTML = 'গেট প্রস্তুত হচ্ছে...';
                 try {
-                    const res = await fetch('/api/ad/start', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({initData: INIT_DATA, movieId: String(adGate.movieId || activeFileId || ''), adult: !!activeIsAdult, flow: adGate.flow})});
+                    const res = await fetch('/api/ad/start', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({initData: INIT_DATA, movieId: String(adGate.movieId || activeFileId || ''), adult: !!activeIsAdult, flow: adGate.flow, pool: adGate.pool || ''})});
                     const g = await res.json();
                     if (!g || !g.ok || !g.link) {
                         adGate.running = false;
@@ -6761,8 +6811,8 @@ async def web_ui(request: Request):
             }
             /* 🔒 প্রতি-কোয়ালিটি আনলক-মোডাল (স্ক্রিনশট-৬): অপশনগুলো কন্ডিশনাল —
                অ্যাডস (মনিটেক/ডাইরেক্ট) শুধু ৩+ কোয়ালিটি বা মালিকের সুইচে; বন্ধু-শেয়ার + কয়েন সবসময় */
-            async function openQUnlock(fileId, qLabel, title) {
-                activeQFile = { id: fileId, label: qLabel || 'HD' };
+            async function openQUnlock(fileId, qLabel, title, isAdult) {
+                activeQFile = { id: fileId, label: qLabel || 'HD', adult: !!isAdult };
                 document.getElementById('qUnlockSub').innerText = (title || '') + ' — Download ' + (qLabel || 'HD');
                 document.getElementById('qUnlockOpts').innerHTML = '<div style="text-align:center; color:#64748b; padding:18px; font-size:12.5px;">লোড হচ্ছে...</div>';
                 document.getElementById('qUnlockModal').style.display = 'flex';
@@ -6782,9 +6832,11 @@ async def web_ui(request: Request):
                     return;
                 }
                 let h = '';
-                const adsOk = !!qState.ads_allowed;
-                if (adsOk && qState.monetag && qState.monetag.enabled) h += '<button class="q-opt" style="background:linear-gradient(90deg,#D946EF,#F43F5E);" onclick="qUnlockMonetag()">📺 বিজ্ঞাপন দেখে আনলক <small>(Monetag)</small></button>';
-                if (adsOk && qState.direct && qState.direct.enabled) h += '<button class="q-opt" style="background:linear-gradient(90deg,#0EA5E9,#6366F1);" onclick="qUnlockDirect()">🔗 বিজ্ঞাপন দেখে আনলক <small>(' + bnNum(10) + ' সেকেন্ড)</small></button>';
+                // 🆕 ১২শ রাউন্ড: প্রতি-কোয়ালিটি মোডালে অ্যাডস-অপশন **সবসময়** থাকবে (গেট-সুইচ অনুযায়ী) —
+                // ১-২ কোয়ালিটি হোক বা ৩+, দুটো অপশনই দেখাবে। 🔞 অ্যাডাল্টে মনিটেক নেই — শুধু অ্যাডাল্ট পুল।
+                const _qAdult = !!(activeQFile && activeQFile.adult);
+                if (!_qAdult && qState.monetag && qState.monetag.enabled) h += '<button class="q-opt" style="background:linear-gradient(90deg,#D946EF,#F43F5E);" onclick="qUnlockMonetag()">📺 বিজ্ঞাপন দেখে আনলক <small>(Monetag)</small></button>';
+                if (qState.direct && qState.direct.enabled) h += '<button class="q-opt" style="background:linear-gradient(90deg,#0EA5E9,#6366F1);" onclick="qUnlockDirect()">🔗 বিজ্ঞাপন দেখে আনলক <small>(' + bnNum(10) + ' সেকেন্ড)</small></button>';
                 h += '<button class="q-opt" style="background:linear-gradient(90deg,#059669,#10B981);" onclick="qUnlockFriend()">👥 বন্ধুকে শেয়ার করে ফ্রি আনলক</button>';
                 h += '<button class="q-opt" style="background:linear-gradient(90deg,#F59E0B,#F97316);" onclick="qUnlockCoins()">🪙 ' + bnNum(qState.price || 10) + ' কয়েন দিয়ে আনলক</button>';
                 box.innerHTML = h;
@@ -6870,11 +6922,13 @@ async def web_ui(request: Request):
                 if (!adcoinState || !adcoinState.can) return;
                 let kind = 'monetag', gateId = '';
                 try {
-                    const how = await runMonetagRewarded('adcoin', '');
+                    const how = await runMonetagRewarded('adcoin', '', false);
                     if (how && how.how === 'direct') { kind = 'direct'; gateId = how.gate_id || ''; }
                 } catch(e) {
-                    if (e === 'no_ad') showToast('⚠️ বিজ্ঞাপন সেট নেই — অ্যাডমিন প্যানেলে মনিটেক কোড বা ডাইরেক্ট লিঙ্ক যোগ করুন', false);
-                    return;
+                    // 🔄 ১২শ রাউন্ড ফলব্যাক: মনিটেক (SDK/কনফিগ) না চললে নরমাল ডাইরেক্ট-লিঙ্ক গেট — সবসময় কাজ করবে
+                    const g = await new Promise(function(res) { runDirectAdGate('adcoin', '', function(ok, gid) { res(ok ? {gate_id: gid} : null); }, 'normal'); });
+                    if (!g) return;  // ইউজার আগে ফিরে এসেছে/বাতিল — মোডালেই মেসেজ দেখানো হয়েছে
+                    kind = 'direct'; gateId = g.gate_id;
                 }
                 try {
                     const res = await fetch('/api/web/coins/adcollect', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({initData: INIT_DATA, kind: kind, gate_id: gateId})});
@@ -6897,7 +6951,7 @@ async def web_ui(request: Request):
                 if (isUserVip || unlockState.unlocked || isFree) { sendFileRequest(fileId); return; }
                 let _f = null; try { _f = (seriesState.files || []).find(function(f) { return f.id === fileId; }); } catch(e) {}
                 let _t = ''; try { _t = detailTitle(activeDetailMovie); } catch(e) {}
-                openQUnlock(fileId, (_f && _f.quality) || 'HD', _t);
+                openQUnlock(fileId, (_f && _f.quality) || 'HD', _t, isAdult);
             }
             
             // 💰 অ্যাড রাউন্ড সিস্টেম: ad_count সেটিং অনুযায়ী ১টির বেশি অ্যাড দেখানো যায় + লিংক রোটেশন (Adsterra ↔ Monetag)
@@ -7095,10 +7149,10 @@ async def web_ui(request: Request):
                 } else {
                     // ⚠️ আগে ফিরে এসেছে — স্পষ্ট মেসেজ + আবার শুরু থেকে (আগের নিয়ম, এখন সব ডিভাইসে কাজ করে)
                     // 📳 এখানে কোনো ভাইব্রেশন নেই (মালিকের নির্দেশ) — ঝাঁকুনি শুধু টাইমার শেষে, সার্ভারের 🔔 মেসেজে
-                    const msg = `⚠️ আপনি সময়ের আগেই ফিরে এসেছেন! বিজ্ঞাপন পুরো ${activeWait} সেকেন্ড থাকতে হবে। (${remain}s বাকি ছিল) — আবার অ্যাড খুলে দেখুন।`;
+                    // 🆕 ১২শ রাউন্ড: টেলিগ্রাম-alert বাদ — থিম-ম্যাচ সুন্দর সতর্ক-মোডাল (আবার-দেখা বাটনসহ)
                     if (gateGateId) { dlResetGate(); }
                     else { resetAdModal(); }
-                    tg.showAlert(msg);
+                    showGateWarn('বিজ্ঞাপন পুরো <b>' + bnNum(activeWait) + ' সেকেন্ড</b> দেখতে হবে — আপনি তার <b>আগেই</b> ফিরে এসেছেন (মোট <b>' + bnNum(remain) + ' সেকেন্ড</b> বাকি ছিল)। দয়া করে আবার বিজ্ঞাপনে ক্লিক করে পুরোটা দেখুন!', gateGateId ? 'watch' : 'download');
                 }
             }
 
@@ -8017,12 +8071,10 @@ async def web_ui(request: Request):
                     adSettings.series_default_order = (s.series_default_order === 'new') ? 'new' : 'old';  // 🧭 ডাউনলোড লিস্টের ডিফল্ট ক্রম (অ্যাডমিন সেট করেন)
                     adSettings.combo_position = (s.combo_position === 'top') ? 'top' : 'bottom';  // 🎞 কম্বাইন্ড ফাইল সবার উপরে/নিচে (অ্যাডমিন সেট করেন)
                     adSettings.auto_flip_on_new = (s.auto_flip_on_new !== false);  // ⚡ নতুন EP-তে ২৪ ঘণ্টার অটো-উল্টানো (অ্যাডমিন চালু/বন্ধ করেন)
-                    // 🎛️ ব্যানার-টগল: OFF হলে সব ব্যানার স্লট বন্ধ + টপ-অ্যাড-বার লুকাও
-                    AD_BANNERS_ON = (s.banners !== false);
-                    if (!AD_BANNERS_ON) {
-                        let bar = document.getElementById('topAdBar'); if (bar) bar.style.display = 'none';
-                        document.querySelectorAll('.feed-ad-wrap').forEach(function(b) { b.innerHTML = ''; });
-                    } else { updateTopAdBar(); }
+                    // 🚫 মালিকের ১২শ রাউন্ড: ব্যানার সম্পূর্ণ বাদ — টপ-অ্যাড-বার/ফিড-ব্যানার কখনোই দেখাবে না
+                    AD_BANNERS_ON = false;
+                    let bar = document.getElementById('topAdBar'); if (bar) bar.style.display = 'none';
+                    document.querySelectorAll('.feed-ad-wrap').forEach(function(b) { b.innerHTML = ''; });
                 } catch(e) {}
             }
             
@@ -8037,17 +8089,8 @@ async def web_ui(request: Request):
     # 🔒 সিকিউরিটি: আগে এখানে __BOT_TOKEN__-এ আসল বট-টোকেন পাবলিক HTML-এ বসে যেত
     # (যেকোনো ইউজার DevTools খুললেই টোকেন চুরি করতে পারত) — ক্লায়েন্ট-JS-এ টোকেনের কোনো ব্যবহারই নেই, তাই বাদ।
     html_code = html_code.replace("__BOT_USERNAME__", BOT_USERNAME)
-    # 🎛️ অ্যাডমিন প্যানেলের ব্যানার-টগল: OFF থাকলে সব স্ট্যাটিক ব্যানার-স্লট খালি পাঠানো হয়
-    # (টপ-বার, ফিড, ডাউনলোড পপ-আপ, ডিটেইলস — সব JS-মাউন্টেড স্লটও makeAdIframe দিয়ে বন্ধ হয়ে যায়)
-    try:
-        _banners_on = bool(await get_setting("banners_enabled", False))
-    except Exception:
-        _banners_on = True
-    html_code = html_code.replace("__BANNERS_ON__", "true" if _banners_on else "false")
-    html_code = html_code.replace("__BANNER_AD__", BANNER_AD_JS if _banners_on else "")
-    html_code = html_code.replace("__BANNER_320__", BANNER_AD_JS_320 if _banners_on else "")
-    html_code = html_code.replace("__BANNER_ADULT__", BANNER_AD_JS_ADULT if _banners_on else "")
-    html_code = html_code.replace("__BANNER_320_ADULT__", BANNER_AD_JS_320_ADULT if _banners_on else "")
+    # 🚫 মালিকের ১২শ রাউন্ড: ব্যানার-অ্যাড সম্পূর্ণ বাদ — আর কোনো ব্যানার-JS ওয়েবসাইটে যায় না
+    # (আগের __BANNERS_ON__/__BANNER_*__ রিপ্লেসগুলো বাদ; টোকেনগুলো HTML-তে আর নেই-ই)
     # 💰 ফিড ব্যানার কনফিগ (JS দিয়ে iframe বানাতে)
     html_code = html_code.replace("__AD300_CONF__", json.dumps(BANNER_300_CONF))
     html_code = html_code.replace("__AD320_CONF__", json.dumps(BANNER_320_CONF))
@@ -8502,6 +8545,7 @@ async def plus18_svg():
 class GateStartModel(BaseModel):
     initData: str; movieId: str; adult: bool = False
     flow: str = "download"  # 'download' = ডাউনলোড গেট (ad_wait) | 'watch' = Watch Now গেট (watch_wait, ডিফল্ট ৫)
+    pool: str = ""  # 🆕 ১২শ রাউন্ড: 'monetag' = মনিটেক ডাইরেক্ট লিঙ্ক-পুল (রোটেশন), খালি = নরমাল/অ্যাডাল্ট পুল
 
 class GateBeatModel(BaseModel):
     gateId: str; initData: str; phase: str  # 'away' | 'back'
@@ -8578,7 +8622,18 @@ async def ad_gate_start(d: GateStartModel):
         # ডাউনলোড গেট → ad_wait (আগের মতোই ১০)। গেট-ডকুমেন্টেই wait সেভ হয় — পরে সেটিং বদলালেও
         # চলমান গেটের যাচাই ভাঙবে না।
         wait_used = await watch_wait_get() if d.flow == "watch" else aw
-        link, pool_size = await pick_link_for_user(uid, d.adult)
+        # 🎲 ১২শ রাউন্ড: pool='monetag' → মনিটেকের নিজের ডাইরেক্ট লিঙ্ক-পুল থেকে র‍্যান্ডম (রোটেশন);
+        # মনিটেক পুল খালি হলে নরমাল পুলে ফলব্যাক। অ্যাডাল্ট → সবসময় অ্যাডাল্ট পুল (মনিটেক অ্যাডাল্ট দেয় না)।
+        if d.pool == "monetag" and not d.adult:
+            mt_cfg = await monetag_get_cfg()
+            _mt_links = [str(e.get("value")) for e in (mt_cfg.get("entries") or [])
+                         if e.get("type") == "link" and str(e.get("value") or "").startswith(("http://", "https://"))]
+            if _mt_links:
+                link, pool_size = random.choice(_mt_links), len(_mt_links)
+            else:
+                link, pool_size = await pick_link_for_user(uid, d.adult)
+        else:
+            link, pool_size = await pick_link_for_user(uid, d.adult)
         if not link: return {"ok": False, "msg": "no_link"}
         now = datetime.datetime.utcnow()
         res = await db.ad_gates.insert_one({
@@ -8586,6 +8641,7 @@ async def ad_gate_start(d: GateStartModel):
             # 🆕 মালিকের ১১শ রাউন্ড: flow='file_unlock' (প্রতি-কোয়ালিটি ডাইরেক্ট-লিঙ্ক আনলক) আর
             # flow='adcoin' (বিজ্ঞাপন-দেখে-কয়েনের ডাইরেক্ট-লিঙ্ক মোড) — দুটোই ১০ সেকেন্ড away-গেট
             "flow": d.flow if d.flow in ("watch", "download", "file_unlock", "adcoin", "unlock_all") else "download", "wait": int(wait_used),
+            "pool": d.pool if d.pool in ("monetag", "normal", "adult") else "",
             "started_at": now, "away_ms": 0, "away_start": None, "beats": 0,
             "status": "running", "verified_at": None, "consumed_at": None})
         gid_str = str(res.inserted_id)
@@ -8766,7 +8822,15 @@ async def admin_funnel(auth: bool = Depends(verify_admin)):
             {"$group": {"_id": "$uid", "views": {"$sum": 1},
                         "verified": {"$sum": {"$cond": [{"$in": ["$status", ["verified", "consumed"]]}, 1, 0]}}}},
             {"$sort": {"views": -1}}, {"$limit": 15}]).to_list(15)
-        viewers_out = [{"uid": r["_id"], "views": r["views"], "verified": r["verified"]} for r in top_viewers]
+        # 🆕 ১২শ রাউন্ড: আইডির পাশে নাম + @username (না থাকলে Anonymous) — প্যানেলে সুন্দর দেখাবে
+        _vuids = [r["_id"] for r in top_viewers]
+        _umap = {}
+        try:
+            async for _ud in db.users.find({"user_id": {"$in": _vuids}}, {"user_id": 1, "first_name": 1, "username": 1}):
+                _umap[_ud["user_id"]] = (str(_ud.get("first_name") or "").strip(), str(_ud.get("username") or "").strip().lstrip("@"))
+        except Exception: pass
+        viewers_out = [{"uid": r["_id"], "views": r["views"], "verified": r["verified"],
+                        "name": _umap.get(r["_id"], ("", ""))[0] or "", "username": _umap.get(r["_id"], ("", ""))[1] or ""} for r in top_viewers]
         # ℹ️ পুরনো প্যানেল-ক্যাশ যেন না ভাঙে — আগের h24/unique_users_24h কী-গুলোও একই ৭-দিনের ভ্যালুসহ পাঠানো হচ্ছে
         return {"ok": True, "d7": out.get("d7"), "h24": out.get("d7"), "all": out.get("all"),
                 "links": links_out, "viewers": viewers_out, "unique_users_7d": uniq_users, "unique_users_24h": uniq_users}
@@ -8862,7 +8926,8 @@ class SendRequestModel(BaseModel):
 
 # 📦 কমন ডেলিভারি হেল্পার: ওয়েব অ্যাপের /api/send এবং /start এর পেন্ডিং ডেলিভারি — দুই জায়গায় একই ক্যাপশন/লজিক
 # রিটার্ন: (সফল হলো কিনা, ফেলের কারণ) — 'forbidden' মানে ইউজার বটকে এখনো START করেনি
-async def deliver_movie_file(uid: int, m: dict):
+# 🆕 ১২শ রাউন্ড: short_caption=True → বাল্ক-ডেলিভারির পরের ফাইলগুলোতে ছোট ক্যাপশন (টাইটেল+কোয়ালিটি যথেষ্ট)
+async def deliver_movie_file(uid: int, m: dict, short_caption: bool = False):
     now = datetime.datetime.utcnow()
     user_data = await db.users.find_one({"user_id": uid})
     is_vip = user_data and user_data.get("vip_until", now) > now
@@ -8873,28 +8938,33 @@ async def deliver_movie_file(uid: int, m: dict):
     tg_cfg = await db.settings.find_one({"id": "tg_link"})
     tg_link = tg_cfg.get("url", "https://t.me/addlist/MwbWNafSFK4yZjhl") if tg_cfg else "https://t.me/addlist/MwbWNafSFK4yZjhl"
 
-    base_caption = f"🎥 <b>{m['title']} [{m.get('quality', '')}]</b>\n\n📥 Join: {tg_link}"
-    if is_vip:
-        caption = base_caption + "\n\n💎 VIP সুবিধা: এই ফাইলটি কখনো ডিলিট হবে না!"
+    if short_caption:
+        caption = f"🎥 <b>{m['title']} [{m.get('quality', '')}]</b>"
     else:
-        caption = base_caption + f"\n\n⏳ সতর্কতা: সিকিউরিটির জন্য এই ভিডিওটি {del_minutes} মিনিট পর অটোমেটিক ডিলিট হয়ে যাবে!"
+        base_caption = f"🎥 <b>{m['title']} [{m.get('quality', '')}]</b>\n\n📥 Join: {tg_link}"
+        # 🆕 মালিকের ১২শ রাউন্ড (স্ক্রিনশট-১): নিয়ম **একটাই** — VIP হোক বা না-হোক, সবার ফাইল
+        # del_minutes (ডিফল্ট ৬০ মিনিট) পর অটো-ডিলিট। আগের "VIP: কখনো ডিলিট হবে না" সুবিধা বাদ।
+        # VIP-এর লাভ: অ্যাড না দেখে আবার আবার নিতে পারবে। সবাই সংক্ষিপ্ত সতর্কতা পাবে।
+        caption = (base_caption + f"\n\n⏳ <b>সতর্কতা:</b> সিকিউরিটির জন্য এই ফাইলটি <b>{del_minutes} মিনিট</b> পর অটোমেটিক ডিলিট হয়ে যাবে — "
+                   f"দয়া করে ফরওয়ার্ড করে বা সেভ করে রাখুন। আবার দরকার হলে মুভি-পোস্টারে ক্লিক করে যেকোনো সময় আবার নিতে পারবেন!")
 
     # 📤 শেয়ার-সিস্টেম (মালিকের নতুন নির্দেশ): প্রতিটা ডেলিভারি-মেসেজে মুভির লিঙ্ক + শেয়ার বাটন —
     # "আপনার বন্ধুদেরকে এই লিঙ্কটা শেয়ার করলে সে-ও আপনার মতন এই মুভিটা দেখতে পারবে।"
     # লিঙ্ক = মিনি-অ্যাপ ডিপ-লিঙ্ক (?startapp=<movie_id>) → বন্ধু ক্লিক করলেই সেইম মুভির পেজে চলে আসবে;
     # নতুন বন্ধু হলে START চেপে ইউজার হয়ে যাবে (মালিকের নির্দেশমতো), তারপর একই অ্যাড-ফ্লোতে ফাইল পাবে।
     share_kb = None
-    try:
-        _share_url = f"https://t.me/{BOT_USERNAME}?startapp={m['_id']}"
-        _share_txt = "🎬 এই মুভিটা দেখুন! লিঙ্কে ক্লিক করলেই আমার মতো আপনিও এই মুভিটা দেখতে পারবেন 👇"
-        _share_line = (f"\n\n🔗 <b>বন্ধুদের সাথে শেয়ার করুন:</b> নিচের লিঙ্কটা বন্ধুকে পাঠালে সে-ও আপনার মতো এই মুভিটি দেখতে পারবে!\n{_share_url}")
-        if len(caption) + len(_share_line) <= 1000:  # ক্যাপশন-লিমিট ১০২৪ — নিরাপদে ঢোকানো হবে
-            caption += _share_line
-        share_kb = types.InlineKeyboardMarkup(inline_keyboard=[[
-            types.InlineKeyboardButton(text="📤 বন্ধুদের সাথে শেয়ার করুন",
-                url="https://t.me/share/url?url=" + urllib.parse.quote_plus(_share_url) + "&text=" + urllib.parse.quote_plus(_share_txt))]])
-    except Exception as _se:
-        print(f"share-build warning (ফাইল তবুও যাবে): {_se}")
+    if not short_caption:  # 🆕 বাল্ক-ডেলিভারির পরের ফাইলে শেয়ার-লাইন নেই (নয়েজ কম)
+        try:
+            _share_url = f"https://t.me/{BOT_USERNAME}?startapp={m['_id']}"
+            _share_txt = "🎬 এই মুভিটা দেখুন! লিঙ্কে ক্লিক করলেই আমার মতো আপনিও এই মুভিটা দেখতে পারবেন 👇"
+            _share_line = (f"\n\n🔗 <b>বন্ধুদের সাথে শেয়ার করুন:</b> নিচের লিঙ্কটা বন্ধুকে পাঠালে সে-ও আপনার মতো এই মুভিটি দেখতে পারবে!\n{_share_url}")
+            if len(caption) + len(_share_line) <= 1000:  # ক্যাপশন-লিমিট ১০২৪ — নিরাপদে ঢোকানো হবে
+                caption += _share_line
+            share_kb = types.InlineKeyboardMarkup(inline_keyboard=[[
+                types.InlineKeyboardButton(text="📤 বন্ধুদের সাথে শেয়ার করুন",
+                    url="https://t.me/share/url?url=" + urllib.parse.quote_plus(_share_url) + "&text=" + urllib.parse.quote_plus(_share_txt))]])
+        except Exception as _se:
+            print(f"share-build warning (ফাইল তবুও যাবে): {_se}")
 
     try:
         sent_msg = None
@@ -8912,9 +8982,9 @@ async def deliver_movie_file(uid: int, m: dict):
             else:
                 sent_msg = await bot.send_document(uid, m['file_id'], caption=caption, parse_mode="HTML", protect_content=is_protected, disable_notification=True, reply_markup=share_kb)
         if sent_msg:
-            if not is_vip:
-                delete_at = now + datetime.timedelta(minutes=del_minutes)
-                await db.auto_delete.insert_one({"chat_id": uid, "message_id": sent_msg.message_id, "delete_at": delete_at})
+            # 🆕 ১২শ রাউন্ড: VIP/নন-VIP সবার ফাইল অটো-ডিলিট-লিস্টে (এক নিয়ম সবার জন্য)
+            delete_at = now + datetime.timedelta(minutes=del_minutes)
+            await db.auto_delete.insert_one({"chat_id": uid, "message_id": sent_msg.message_id, "delete_at": delete_at})
             return True, None
         return False, "send_failed"
     except TelegramForbiddenError:
@@ -8945,6 +9015,31 @@ async def send_file(d: SendRequestModel):
             gate_ok, have, need = await gate_check_and_consume(d.userId, d.movieId, is_vip)
             if not gate_ok:
                 return {"ok": False, "gate_required": True, "have": have, "need": need}
+
+            # 🆕 মালিকের ১২শ রাউন্ড: সব-আনলক (VIP, বা ৪-অ্যাড/কয়েনে "সব কোয়ালিটি আনলক") ইউজার
+            # যেকোনো **একটা** কোয়ালিটি/এপিসোডে ক্লিক করলেই ওই টাইটেলের **সব ফাইল সিরিয়াল** ডেলিভারি —
+            # একটা একটা করে ক্লিক করার বিরক্তি নেই (EP 129→130→131… ক্রমানুসারে)।
+            # ৬০-মিনিট অটো-ডিলিট নিয়ম প্রতিটা ফাইলেই থাকবে (deliver_movie_file-ই সামলায়)।
+            _u_all = user_data.get("unlocked_movies") or []
+            if is_vip or (d.movieId in _u_all):
+                sib_docs = await db.movies.find({"title": m["title"]}).to_list(300)
+                if len(sib_docs) > 1:
+                    _files = [{"id": str(x["_id"]), "quality": x.get("quality", ""), "doc": x} for x in sib_docs]
+                    try:
+                        _ordered = sort_series_files(_files)  # EP1→…/কোয়ালিটি ন্যাচারাল-সর্ট (সিরিয়াল ক্রম)
+                    except Exception:
+                        _ordered = _files
+                    sent_cnt = 0
+                    for _i, _f in enumerate(_ordered):
+                        ok_i, _ = await deliver_movie_file(d.userId, _f["doc"], short_caption=(_i > 0))
+                        if ok_i:
+                            sent_cnt += 1
+                            await db.user_unlocks.update_one({"user_id": d.userId, "movie_id": _f["id"]}, {"$set": {"unlocked_at": now}}, upsert=True)
+                        await asyncio.sleep(0.35)  # সিরিয়াল — টেলিগ্রাম ফ্লাড-সেফ
+                    if sent_cnt:
+                        await db.movies.update_one({"_id": ObjectId(d.movieId)}, {"$inc": {"clicks": sent_cnt}})
+                        return {"ok": True, "all_files": True, "count": sent_cnt}
+                    return {"ok": False, "msg": "send_failed"}
 
             ok, reason = await deliver_movie_file(d.userId, m)
             if ok:
@@ -9523,69 +9618,66 @@ async def admin_livestats(auth: bool = Depends(verify_admin)):
 # AI কী সেট থাকলে রিয়েল LLM (OpenAI-কম্প্যাটিবল API — AI_API_KEY / AI_BASE_URL / AI_MODEL env),
 # কী না থাকলে টাইটেল/ক্যাটাগরি থেকে সাজানো সংক্ষিপ্ত পরিচিতি (ফলব্যাক) — বট কখনো ক্র্যাশ করবে না
 # ==========================================
-async def _ai_story_generate(title: str, year: str, cats: list, lang: str) -> str:
-    api_key = os.getenv("AI_API_KEY", "").strip()
-    api_base = os.getenv("AI_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
-    api_model = os.getenv("AI_MODEL", "gpt-4o-mini").strip()
-    is_bn = (lang != "en")
-    # 🆕 মালিকের ১১শ রাউন্ড: AI-গল্প এখন **শুধু মুভির নাম + সাল** দিয়ে রিসার্চ/থিংকিং করবে —
-    # হিন্দি-ডাব/ঘরানার গুল্ম নয়। সংক্ষেপে গল্পের মূল কথা + এই মুভি দেখার মতো কি না + পরামর্শ।
-    sys_prompt = ("তুমি একজন অভিজ্ঞ মুভি-রিভিউয়ার। ইউজার শুধু মুভির নাম আর রিলিজ-সাল দেবে — সেটা দিয়েই "
-                  "মুভিটা সম্পর্কে নিজে চিন্তা/রিসার্চ করে সংক্ষেপে বলো: (১) মুভির মূল গল্প/থিম কী, স্পয়লার ছাড়া, "
-                  "(২) মুভিটা দেখার মতো কি না — দেখলে কী পাবে। দুইটা ছোট প্যারা, প্রতি প্যারায় ২-৩ বাক্য, "
-                  "শেষে এক লাইনে স্পষ্ট পরামর্শ দাও (যেমন: 'পরামর্শ: আপনি এই মুভিটা দেখুন!' — দেখার মতো হলে)। "
-                  "জিনিস বানিয়ে বলবে না; নিশ্চিত না হলে নাম-সাল থেকে বোঝা যায় এমন নিরাপদ কথাই বলবে। "
-                  "হিন্দি-ডাব, কোয়ালিটি, ডাউনলোড — এসব নিয়ে কথা বলবে না, শুধু মুভি নিয়ে।"
-                  if is_bn else
-                  "You are an experienced movie reviewer. Given only a movie title and release year, think it over and write a short spoiler-free overview: (1) the core story/theme, (2) whether it is worth watching and why. Two short paragraphs, 2-3 sentences each, ending with one clear recommendation line (e.g. 'Verdict: you should watch this movie!'). Do not invent facts; keep it safe if unsure. Never mention dubs, quality or downloads — only the movie itself.")
-    user_prompt = f"Movie: {title}" + (f" ({year})" if year else "")
-    if api_key:
-        try:
-            def _call():
-                req = urllib.request.Request(
-                    f"{api_base}/chat/completions",
-                    data=json.dumps({"model": api_model, "temperature": 0.8, "max_tokens": 320,
-                                     "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}]}).encode(),
-                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"})
-                with urllib.request.urlopen(req, timeout=20) as r:
-                    return json.loads(r.read().decode())["choices"][0]["message"]["content"].strip()
-            out = await asyncio.to_thread(_call)
-            if out: return out
-        except Exception as e:
-            print(f"⚠️ AI story API failed ({e}) — ফলব্যাক টেমপ্লেট দেখানো হবে")
-    # 🧯 ফলব্যাক: টাইটেল/বছর থেকে সাজানো সংক্ষিপ্ত পরিচিতি + পরামর্শ (AI কী না থাকলে বা API ফেল করলে)
-    if is_bn:
-        return (f"🎬 <b>{title}</b>{f' ({year})' if year else ''} — নাম আর সাল দেখে বলা যায়, এটা এমন একটা ছবি যেখানে "
-                f"গল্পটা শুরু থেকে শেষ পর্যন্ত উত্তেজনা ধরে রাখার চেষ্টা করে — থ্রিল, অ্যাকশন আর আবেগের মেলবন্ধন।\n\n"
-                f"🔥 মূল আকর্ষণ: প্লট-টুইস্টগুলো নিজের চোখে আবিষ্কার করাই আসল মজা — গল্পের মোড় না জেনে দেখলে সবচেয়ে ভালো লাগবে।\n"
-                f"💡 <b>পরামর্শ: আপনি এই মুভিটা দেখুন!</b>")
-    return (f"🎬 <b>{title}</b>{f' ({year})' if year else ''} — from the title and year, this looks like a film built "
-            f"to hold tension from the first scene to the last, blending thrill, action and emotion.\n\n"
-            f"🔥 The real fun is discovering the twists yourself — best enjoyed without knowing how the plot unfolds!\n"
-            f"💡 <b>Verdict: you should watch this movie!</b>")
+TMDB_API_KEY = os.getenv("TMDB_API_KEY", "7dc544d9253bccc3cfecc1c677f69819")  # 💡 মিনি-অ্যাপের TMDB-কারোসেলের কী-ই সার্ভারেও (themoviedb.org ফ্রি)
+
+def _tmdb_get(url: str):
+    """সিঙ্ক TMDB GET (টাইমআউট ৮ সে) — asyncio.to_thread-এ চালানোর জন্য"""
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+async def _tmdb_fetch_overview(title: str, year) -> dict:
+    """🎬 মালিকের ১২শ রাউন্ড: AI-রিভিউ সম্পূর্ণ বাদ — মুভির **নাম + সাল** দেখে TMDB থেকে
+    অফিসিয়াল গল্প/সামারি (overview) আনা হয় — 🇧🇩 বাংলা (bn-BD) + 🇬🇧 English (en-US) দুটোই।
+    রিটার্ন: {"bn": "...", "en": "..."} — না পেলে খালি ডিক্ট।"""
+    try:
+        t = str(title or "").strip()
+        if not t: return {}
+        url = f"https://api.themoviedb.org/3/search/movie?api_key={TMDB_API_KEY}&query={urllib.parse.quote(t)}"
+        y = re.sub(r"\D", "", str(year or ""))
+        if y: url += f"&year={y}"
+        data = await asyncio.to_thread(_tmdb_get, url)
+        results = (data or {}).get("results") or []
+        if not results: return {}
+        mid = results[0].get("id")
+        if not mid: return {}
+        out = {}
+        for lang, lc in (("en", "en-US"), ("bn", "bn-BD")):
+            try:
+                det = await asyncio.to_thread(_tmdb_get, f"https://api.themoviedb.org/3/movie/{mid}?api_key={TMDB_API_KEY}&language={lc}")
+                ov = str((det or {}).get("overview") or "").strip()
+                if ov: out[lang] = ov
+            except Exception: pass
+        return out
+    except Exception as e:
+        print(f"tmdb overview error: {e}")
+        return {}
 
 @app.post("/api/web/movie/story")
 async def movie_story(d: dict = Body(...)):
-    """📖 মুভির AI-গল্প (bn/en) — ডকে ক্যাশ হয়, প্রতিবার একই খরচ নেই।
-    🆕 ১১শ রাউন্ড: ক্যাশ-ফিল্ড ai_story_v2 (নাম+সাল-রিসার্চ নতুন প্রম্পট) — পুরনো ক্যাশ বাদ, সব মুভিতে নতুন করে জেনারেট"""
+    """📖 'গল্পটা কেমন?' — 🆕 মালিকের ১২শ রাউন্ড: AI-রিভিউ **সম্পূর্ণ বাদ**। মুভির নাম+সাল দেখে
+    TMDB-র অফিসিয়াল সামারি (overview) দেখানো হয় — 🇧🇩 বাংলা + 🇬🇧 English দুটোই একসাথে।
+    ডকে ক্যাশ (tmdb_overview — একই টাইটেলের সব ডকে), তাই প্রতি ভিজিটে নেটওয়ার্ক-খরচ নেই।"""
     try:
         mid = str(d.get("movie_id") or "")
-        lang = "en" if str(d.get("lang") or "bn").lower().startswith("en") else "bn"
         if not mid or not ObjectId.is_valid(mid): return {"ok": False, "msg": "id"}
-        m = await db.movies.find_one({"_id": ObjectId(mid)}, {"title": 1, "year": 1, "ai_story_v2": 1})
+        m = await db.movies.find_one({"_id": ObjectId(mid)}, {"title": 1, "year": 1, "tmdb_overview": 1})
         if not m: return {"ok": False, "msg": "nomovie"}
-        cached = ((m.get("ai_story_v2") or {}).get(lang) or "")
-        if cached: return {"ok": True, "story": cached, "cached": True, "lang": lang}
-        story = await _ai_story_generate(m.get("title") or "Unknown", str(m.get("year") or ""), [], lang)
-        await db.movies.update_one({"_id": ObjectId(mid)}, {"$set": {f"ai_story_v2.{lang}": story}})
-        return {"ok": True, "story": story, "cached": False, "lang": lang}
+        ov = m.get("tmdb_overview") or {}
+        if not (ov.get("en") or ov.get("bn")):
+            ov = await _tmdb_fetch_overview(m.get("title") or "", m.get("year") or "")
+            if ov.get("en") or ov.get("bn"):
+                try: await db.movies.update_many({"title": m.get("title")}, {"$set": {"tmdb_overview": ov}})
+                except Exception: pass
+        bn = str(ov.get("bn") or "").strip()
+        en = str(ov.get("en") or "").strip()
+        if not bn and not en:
+            return {"ok": True, "bn": "", "en": "", "empty": True}
+        return {"ok": True, "bn": bn, "en": en, "empty": False}
     except Exception as e:
         print(f"movie story error: {e}")
-        return {"ok": False, "msg": "error"}
+        return {"ok": False}
 
-# 👁 ভিউ কাউন্টার (রিপোর্ট ফিক্স #1): ইউজার পোস্টটা খুললেই ভিউ কাউন্ট হয় — ডাউনলোড (clicks) থেকে সম্পূর্ণ আলাদা।
-# নিয়ম: ১ ইউজার × ১ পোস্ট × ২৪ ঘণ্টা = সর্বোচ্চ ১ ভিউ — বারবার রিফ্রেশ/খুললে ডাবল-কাউন্ট হবে না,
-# কিন্তু পরের দিন আবার খুললে নতুন ভিউ বসবে (টেলিগ্রাম-পোস্ট-ভিউয়ের মতোই স্বাভাবিক আচরণ)।
 @app.post("/api/web/view")
 async def web_view(d: MovieActionModel):
     wuid, _ = tg_user_from_init(d.initData)
