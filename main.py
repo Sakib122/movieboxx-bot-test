@@ -304,6 +304,8 @@ async def init_db():
     # ⏰ শিডিউল-সিস্টেম (মালিকের নতুন ফিচার): শিডিউল করা আপলোড — সময় হলে অটো-পাবলিশ (সিরিয়াল কিউ)
     await db.scheduled_posts.create_index([("status", 1), ("created_at", 1)])
     await db.scheduled_posts.create_index("publish_at")
+    # 🛠 ম্যানেজমেন্ট-ট্যাব + ৭-দিন অটো-ক্লিনের ইভেন্ট-ইনডেক্স
+    await db.stat_events.create_index([("kind", 1), ("at", -1)])
     # 📌 পিন করা মুভি (নতুন ফিচার): অ্যাডমিন প্যানেল থেকে পিন করলে মিনি-অ্যাপের "পিন করা মুভি" স্লাইডারে বসে (সর্বোচ্চ ৫)
     await db.pinned_movies.create_index("title", unique=True)
     # 🛡️ সার্ভার-সাইড অ্যাড গেট (PC/DevTools বাইপাস বন্ধ): গেট যাচাই + ফানেল স্ট্যাটের ইনডেক্স
@@ -727,6 +729,9 @@ async def _start_flow(message: types.Message, state: FSMContext):
                     # 💰 মালিকের ৮ম রাউন্ড: প্রতি রেফারে রেফারার +১৫ কয়েন, নতুন ইউজারও +১৫ কয়েন
                     # (দুজনেই সমান লাভ; আগের "৫ রেফার → ২৪ ঘণ্টা VIP" নিয়ম সরানো)
                     await db.users.update_one({"user_id": referrer_id}, {"$inc": {"refer_count": 1, "coins": REFER_REWARD_COINS}})
+                    # 🛠 ম্যানেজমেন্ট-রেকর্ড (মালিকের নতুন ট্যাব): কে কাকে ইনভাইট করলো + কত পয়েন্ট পেলো
+                    await stat_event("refer_join", referrer_id,
+                                     detail=f"👥 {(message.from_user.first_name or 'একজন বন্ধু')} রেফার-লিঙ্কে জয়েন করেছে", coins=REFER_REWARD_COINS)
                     # 🎯 মালিকের ৯ম রাউন্ড (স্ক্রিনশট-৪): ফ্রি-VIP প্রোগ্রাম — প্রতি ৩ রেফার সম্পন্নে
                     # অটোমেটিক ১ দিনের ফ্রি VIP (রেফারেন্স অ্যাপের মতো আইডিয়া, আমাদের স্টাইলে)
                     _ru = await db.users.find_one({"user_id": referrer_id}, {"refer_count": 1, "vip_until": 1})
@@ -2943,13 +2948,23 @@ async def _sched_publish_item(item: dict):
 
 async def schedule_worker():
     """⏰ শিডিউল-কিউ ওয়ার্কার: প্রতি ১৫ সেকেন্ডে চেক — সময় হলেই পাবলিশ (লগ/ব্রডকাস্ট যেভাবে সেট)।
-    শিডিউল DB-তে থাকে, তাই বট রিস্টার্ট হলেও কাজ চালিয়ে যায়।"""
+    শিডিউল DB-তে থাকে, তাই বট রিস্টার্ট হলেও কাজ চালিয়ে যায়।
+    🧹 মালিকের নতুন নির্দেশ (স্ক্রিনশট-২): শিডিউল করা/পাবলিশ হওয়া পোস্টের রেকর্ড **৭ দিন পর নিজে নিজে
+    অটো-ডিলিট** — লিস্টে জমাট বাঁধবে না, প্রতি ৭ দিনে ফ্রেশ হয়।"""
+    _last_clean = 0.0
     while True:
         try:
             now = datetime.datetime.utcnow()
             head = await db.scheduled_posts.find_one({"status": "waiting", "publish_at": {"$ne": None, "$lte": now}}, sort=[("created_at", 1)])
             if head:
                 await _sched_publish_item(head)
+            # 🧹 ৭-দিন অটো-ক্লিন (ঘণ্টায় একবার চেক — সার্ভারে চাপ কমাতে)
+            if time.time() - _last_clean > 3600:
+                _last_clean = time.time()
+                _old = now - datetime.timedelta(days=7)
+                _r = await db.scheduled_posts.delete_many({"created_at": {"$lt": _old}})
+                if _r.deleted_count:
+                    print(f"🧹 শিডিউল-ক্লিন: ৭ দিনের পুরনো {_r.deleted_count}টা শিডিউল-রেকর্ড অটো-ডিলিট")
         except Exception as e:
             print(f"⚠️ schedule worker error: {e}")
         await asyncio.sleep(15)
@@ -3032,74 +3047,137 @@ def _norm_req_title(t: str) -> str:
     except Exception:
         return str(t or "").lower().strip()
 
+# 🧠 মালিকের নতুন নির্দেশ (স্ক্রিনশট-১ ফিক্স — Jenny/Baahubali কেস): আগের সাবস্ট্রিং-ম্যাচে
+# "baahubalihindi2015" ↔ "baahubali...2015...hindi..." মিলত না → অ্যালার্ট যেত না।
+# এখন টোকেন-ভিত্তিক স্মার্ট-ম্যাচ: নামের শব্দগুলো ফুল-টাইটেলের শব্দের সাথে মিলবে,
+# বানান-ভুল সহনীয় (bahubali ≈ baahubali), ভাষা/কোয়ালিটি-জাতীয় শব্দ মানা হয় না।
+_REQ_SOFT_WORDS = {"hindi", "dubbed", "dub", "tamil", "telugu", "english", "bangla", "bengali", "movie",
+                   "film", "full", "hd", "hdrip", "webseries", "series", "part", "audio", "dual", "org",
+                   "print", "rip", "webrip", "webdl", "cut", "the", "and"}
+
+def _req_tokens(t: str):
+    """🔎 টাইটেল → টোকেন-লিস্ট — 'Baahubali Hindi (2015)' → ['baahubali','hindi','2015']"""
+    try:
+        return re.findall(r"[a-z0-9\u0980-\u09ff]+", str(t or "").lower())
+    except Exception:
+        return []
+
+def _tok_fuzzy(a: str, b: str) -> bool:
+    """দুই টোকেন একই শব্দ কি না — হুবহু / প্রিফিক্স / বানান-ভুল (fuzzy ≥ ০.৮৪): bahubali ≈ baahubali"""
+    if not a or not b: return False
+    if a == b: return True
+    if len(a) >= 4 and len(b) >= 4 and (a.startswith(b) or b.startswith(a)): return True
+    if min(len(a), len(b)) >= 5:
+        try: return difflib.SequenceMatcher(None, a, b).ratio() >= 0.84
+        except Exception: return False
+    return False
+
+def req_title_match(rtitle: str, ryear: str, utitle: str) -> bool:
+    """🧠 ইউজারের ছোট/ভুল-লেখা রিকোয়েস্ট-নাম আপলোড করা ফুল-টাইটেলের সাথে মিলে কি না:
+    • রিকোয়েস্টের নাম-শব্দগুলো (৪+ অক্ষর, ভাষা/মুভি-শব্দ বাদ) ফুল-টাইটেলের শব্দের সাথে মিলতে হবে
+    • প্রথম শব্দটা (মুভির নাম) যত ছোটই হোক বাধ্যতামূলক মিলবে
+    • বানান-ভুল সহনীয়; দুদিকেই সাল থাকলে সালও মিলতে হবে (Baahubali 2015 ≠ Baahubali 2 2017)"""
+    rt, ut = _req_tokens(rtitle), _req_tokens(utitle)
+    if not rt or not ut: return False
+    ry = {x for x in rt if x.isdigit() and len(x) == 4}
+    uy = {x for x in ut if x.isdigit() and len(x) == 4}
+    if ry and uy and not (ry & uy): return False
+    need = [x for i, x in enumerate(rt)
+            if not x.isdigit() and x not in _REQ_SOFT_WORDS and (len(x) >= 4 or i == 0)]
+    if not need:  # শুধু সাল/সফট-শব্দ লেখা হলে — পুরনো নরমালাইজড-সাবস্ট্রিং নিয়ম ফলব্যাক
+        n, u = _norm_req_title(rtitle), _norm_req_title(utitle)
+        return bool(n and u and (n == u or (len(n) >= 4 and n in u) or (len(u) >= 4 and u in n)))
+    return all(any(_tok_fuzzy(x, y) for y in ut) for x in need)
+
+async def find_movie_match_for_request(rtitle: str, ryear: str = ""):
+    """🧠 রিকোয়েস্ট-নামের সাথে সবচেয়ে নতুন মিলে-যাওয়া মুভি (সর্বশেষ ৪০০টার ভেতরে খোঁজা) — পেলে ফুল-ডক"""
+    try:
+        cand = await db.movies.find({}, {"title": 1, "photo_id": 1}).sort("created_at", -1).limit(400).to_list(400)
+        for m in cand:
+            if req_title_match(rtitle, ryear, m.get("title") or ""):
+                return m
+    except Exception as e:
+        print(f"⚠️ movie-match error: {e}")
+    return None
+
+async def _send_request_alert(uid: int, mdoc: dict):
+    """📩 একজন রিকোয়েস্টকারীকে মেনশন+পোস্টারসহ অ্যালার্ট — তিন জায়গা থেকেই ডাকা হয়:
+    ① মুভি আপলোড হলে ② রিকোয়েস্ট করার সময়ই মুভি আগে থেকে থাকলে (অটো-ক্যাপচার)
+    ③ অ্যাডমিন প্যানেলে রিকোয়েস্টে ডান চাপলে। মেসেজে ইউজারের @username মেনশন + সেম আপলোড করা
+    পোস্টার + ফুল-টাইটেল। 'খুলে দেখুন' চাপলে মুভি-কার্ড যাবে + এই মেসেজ ১০ সেকেন্ডে অটো-ডিলিট
+    (reqview হ্যান্ডলার); না খুললে মেসেজ চ্যাটেই থাকবে (মালিকের নির্দেশ)।"""
+    try:
+        if not uid or not mdoc: return None
+        mid = str(mdoc.get("_id") or "")
+        if not mid: return None
+        urow = None
+        try: urow = await db.users.find_one({"user_id": uid}, {"username": 1, "first_name": 1})
+        except Exception: urow = None
+        # 🏷️ @username থাকলে সেটাই মেনশন, না থাকলে tg://user?id= টেক্সট-মেনশন; <>& এস্কেপড
+        _uname = str((urow or {}).get("username") or "").strip().lstrip("@")
+        _fname = str((urow or {}).get("first_name") or "User").strip() or "User"
+        if _uname:
+            _mention = f"<b>@{html.escape(_uname)}</b>"
+        else:
+            _mention = f'<a href="tg://user?id={uid}"><b>{html.escape(_fname)}</b></a>'
+        _title_safe = html.escape(str(mdoc.get("title") or "Movie"))
+        notif = (f"🎉 {_mention}, <b>আপনি যে মুভিটা চেয়েছিলেন সেটা আপলোড করা হয়েছে!</b>\n\n"
+                 f"🎬 <b>{_title_safe}</b> অলরেডি আমাদের সার্ভারে দেওয়া হয়েছে ✅ — এখনই নিয়ে নিন!\n"
+                 f"👇 নিচের বাটনে ক্লিক করে খুলে দেখুন।")
+        kb = types.InlineKeyboardMarkup(inline_keyboard=[])
+        if APP_URL:
+            kb.inline_keyboard.append([types.InlineKeyboardButton(text="🟢 Watch Now", web_app=types.WebAppInfo(url=f"{APP_URL}?open={mid}"))])
+        else:
+            kb.inline_keyboard.append([types.InlineKeyboardButton(text="🟢 Watch Now", url=f"https://t.me/{BOT_USERNAME}?start=m_{mid}")])
+        kb.inline_keyboard.append([types.InlineKeyboardButton(text="👁️ খুলে দেখুন", callback_data=f"reqview:{mid}")])
+        kb.inline_keyboard.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=MAIN_CHANNEL_URL)])
+        if mdoc.get("photo_id"):
+            return await bot.send_photo(uid, photo=mdoc["photo_id"], caption=notif, parse_mode="HTML", reply_markup=kb)
+        return await bot.send_message(uid, notif, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+    except Exception:
+        return None
+
 async def notify_requesters_on_upload(data: dict, movie_id: str | None):
     """📩 আপলোড শেষ হলে পেন্ডিং রিকোয়েস্টগুলোর সাথে টাইটেল-ম্যাচ করে রিকোয়েস্টকারীদের খবর দেওয়া।
-    🆕 মালিকের নতুন নির্দেশ (স্ক্রিনশট-১/২): মেসেজে **ইউজারের @username মেনশন** থাকবে
-    ("আপনি যে মুভিটা চেয়েছিলেন সেটা আপলোড হয়ে গেছে") + **পোস্টার সাথে সাথে** যাবে।
-    ইউজার "👁️ খুলে দেখুন" চাপলে (অর্থাৎ খুলে দেখলে) → মুভি-কার্ড পাবে + এই নোটিফিকেশন-মেসেজটা
-    **১০ সেকেন্ড পরে অটো-ডিলিট**; না খুললে মেসেজটা ওর চ্যাটেই থাকবে।
-    যাদের বট START করা নেই তাদের বাদ (Forbidden সাইলেন্ট) — রিকোয়েস্ট 'done' মার্ক হবে।"""
+    🆕 মালিকের নতুন নির্দেশ (স্ক্রিনশট-১ ফিক্স — Jenny/Baahubali কেস):
+    • ম্যাচিং এখন টোকেন-ভিত্তিক + বানান-ভুল সহনীয় — "Baahubali Hindi (2015)" মিলবে
+      "Baahubali (2015) Hindi Dubbed Full Movie"-এর সাথে (আগের সাবস্ট্রিং-নিয়মে মিলত না → অ্যালার্ট যেত না)
+    • ম্যাচ হলে রিকোয়েস্টের ছোট-ভাঙা নাম **নিজে থেকে বদলে** আপলোড করা ফুল-টাইটেল বসে যায় —
+      মিনি-অ্যাপ লিস্টেও ফুল-নাম + সেম আপলোড করা পোস্টার দেখাবে
+    • ইউজারের @username মেনশন + পোস্টারসহ অ্যালার্ট; 'খুলে দেখুন' চাপলে ১০ সেকেন্ডে অটো-ডিলিট,
+      না খুললে মেসেজ চ্যাটেই থাকবে। বট START নেই এমন ইউজার বাদ (Forbidden সাইলেন্ট)।"""
     try:
         title = str(data.get("title") or "").strip()
         if not title: return
-        _norm = _norm_req_title(title)
-        if not _norm: return
         if not movie_id:
-            _m = await db.movies.find_one({"title": title}, {"_id": 1}, sort=[("created_at", -1)])
+            _m = await db.movies.find_one({"title": title}, {"title": 1, "photo_id": 1}, sort=[("created_at", -1)])
             if not _m: return
+            mdoc = dict(_m)
             movie_id = str(_m["_id"])
-        # পেন্ডিং রিকোয়েস্টগুলো স্ক্যান (সর্বশেষ ৩০০টা) — নরমালাইজড টাইটেল ম্যাচ
+        else:
+            mdoc = await db.movies.find_one({"_id": ObjectId(movie_id)}, {"title": 1, "photo_id": 1}) or {}
         rows = await db.movie_requests.find({"status": "pending"}).sort("created_at", -1).limit(300).to_list(300)
-        matched_ids, notified = [], 0
-        mdoc = await db.movies.find_one({"_id": ObjectId(movie_id)}, {"photo_id": 1, "title": 1})
-        for r in rows:
-            rn = _norm_req_title(r.get("title") or "")
-            if not rn: continue
-            ok = (rn == _norm) or (len(rn) >= 4 and rn in _norm) or (len(_norm) >= 4 and _norm in rn)
-            if ok: matched_ids.append(r["_id"])
+        matched_ids = [r["_id"] for r in rows if req_title_match(r.get("title") or "", r.get("year") or "", title)]
         if not matched_ids: return
         matched = await db.movie_requests.find({"_id": {"$in": matched_ids}}).to_list(len(matched_ids))
-        seen_uids = set()
+        # 🏷️ ফুল-টাইটেল অটো-বদল (মালিকের নির্দেশ: "নিজে থেকে চেঞ্জ হয়ে পুরাটা চলে আসবে"):
+        # রিকোয়েস্টের ছোট-নাম → আপলোড করা পুরো টাইটেল; সাল টাইটেলে এমনিতে থাকলে সাল-ফিল্ড খালি
+        _full = str(mdoc.get("title") or title)
+        for r in matched:
+            upd = {"title": _full, "status": "done", "replied": True,
+                   "replied_at": datetime.datetime.utcnow(), "movie_id": movie_id}
+            _yr = str(r.get("year") or "")
+            if _yr and _yr in _full: upd["year"] = ""
+            try: await db.movie_requests.update_one({"_id": r["_id"]}, {"$set": upd})
+            except Exception: pass
+        seen_uids, notified = set(), 0
         for r in matched:
             uid = r.get("uid")
             if not uid or uid in seen_uids: continue
             seen_uids.add(uid)
-            # 🏷️ ইউজার-মেনশন: @username থাকলে সেটাই, না থাকলে tg://user?id= টেক্সট-মেনশন (ক্লিক করলে প্রোফাইল খোলে)
-            # 🛡️ HTML-escape: নামে <>& থাকলেও ক্যাপশন ভাঙবে না
-            urow = None
-            try: urow = await db.users.find_one({"user_id": uid}, {"username": 1, "first_name": 1})
-            except Exception: urow = None
-            _uname = str((urow or {}).get("username") or "").strip().lstrip("@")
-            _fname = str((urow or {}).get("first_name") or r.get("name") or "User").strip() or "User"
-            if _uname:
-                _mention = f"<b>@{html.escape(_uname)}</b>"
-            else:
-                _mention = f'<a href="tg://user?id={uid}"><b>{html.escape(_fname)}</b></a>'
-            _title_safe = html.escape(str(mdoc.get('title') or title))
-            notif = (f"🎉 {_mention}, <b>আপনি যে মুভিটা চেয়েছিলেন সেটা আপলোড করা হয়েছে!</b>\n\n"
-                     f"🎬 <b>{_title_safe}</b> অলরেডি আমাদের সার্ভারে দেওয়া হয়েছে ✅ — এখনই নিয়ে নিন!\n"
-                     f"👇 নিচের বাটনে ক্লিক করে খুলে দেখুন।")
-            kb = types.InlineKeyboardMarkup(inline_keyboard=[])
-            # 🟢 Watch Now → মিনি-অ্যাপে সরাসরি এই মুভির ডাউনলোড পেজ (web_app); APP_URL না থাকলে ডিপ-লিঙ্ক ফলব্যাক
-            if APP_URL:
-                kb.inline_keyboard.append([types.InlineKeyboardButton(text="🟢 Watch Now", web_app=types.WebAppInfo(url=f"{APP_URL}?open={movie_id}"))])
-            else:
-                kb.inline_keyboard.append([types.InlineKeyboardButton(text="🟢 Watch Now", url=f"https://t.me/{BOT_USERNAME}?start=m_{movie_id}")])
-            # 👁️ "খুলে দেখুন" — এই বাটনে ট্যাপ = ইউজার নোটিফিকেশনটা খুলে দেখলো → মুভি-কার্ড যাবে +
-            # এই নোটিফিকেশন-মেসেজ দশ সেকেন্ড পরে অটো-ডিলিট (হ্যান্ডলারে c.message থেকেই chat_id+msg_id মিলবে)
-            kb.inline_keyboard.append([types.InlineKeyboardButton(text="👁️ খুলে দেখুন", callback_data=f"reqview:{movie_id}")])
-            kb.inline_keyboard.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=MAIN_CHANNEL_URL)])
-            try:
-                sent_msg = None
-                if mdoc and mdoc.get("photo_id"):
-                    sent_msg = await bot.send_photo(uid, photo=mdoc["photo_id"], caption=notif, parse_mode="HTML", reply_markup=kb)
-                else:
-                    sent_msg = await bot.send_message(uid, notif, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
-                notified += 1
-            except Exception: pass
+            if await _send_request_alert(uid, mdoc): notified += 1
             await asyncio.sleep(0.05)
-        await db.movie_requests.update_many({"_id": {"$in": matched_ids}}, {"$set": {"status": "done", "replied": True, "replied_at": datetime.datetime.utcnow(), "movie_id": movie_id}})
-        print(f"📩 রিকোয়েস্ট-নোটিফায়ার: '{title}' → {len(matched_ids)} রিকোয়েস্ট ম্যাচ, {notified} জনকে খবর গেছে")
+        print(f"📩 রিকোয়েস্ট-নোটিফায়ার: '{title}' → {len(matched_ids)} রিকোয়েস্ট ম্যাচ, {notified} জনকে খবর গেছে (ফুল-টাইটেল অটো-বদল)")
     except Exception as e:
         print(f"⚠️ notify_requesters_on_upload error: {e}")
 
@@ -3336,12 +3414,13 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             <div class="brand"><i class="fa-solid fa-clapperboard"></i> Movie Box <small>ADMIN v2</small></div>
             <div class="tabs">
                 <button class="tab-btn active" data-tab="overview" onclick="showTab('overview', this)"><i class="fa-solid fa-chart-pie"></i> ওভারভিউ</button>
+                <button class="tab-btn" data-tab="live" onclick="showTab('live', this)"><i class="fa-solid fa-signal"></i> লাইভ স্ট্যাট</button>
+                <button class="tab-btn" data-tab="manage" onclick="showTab('manage', this)"><i class="fa-solid fa-users-gear"></i> ম্যানেজমেন্ট</button>
                 <button class="tab-btn" data-tab="ads" onclick="showTab('ads', this)"><i class="fa-solid fa-bullhorn"></i> অ্যাডস ম্যানেজার</button>
                 <button class="tab-btn" data-tab="gate" onclick="showTab('gate', this)"><i class="fa-solid fa-shield-halved"></i> গেট সেটিংস</button>
                 <button class="tab-btn" data-tab="schedule" onclick="showTab('schedule', this)"><i class="fa-solid fa-clock"></i> শিডিউল</button>
                 <button class="tab-btn" data-tab="movies" onclick="showTab('movies', this)"><i class="fa-solid fa-film"></i> মুভি</button>
                 <button class="tab-btn" data-tab="requests" onclick="showTab('requests', this)"><i class="fa-solid fa-envelope-open-text"></i> রিকোয়েস্ট</button>
-                <button class="tab-btn" data-tab="live" onclick="showTab('live', this)"><i class="fa-solid fa-signal"></i> লাইভ স্ট্যাট</button>
             </div>
         </div>
         <main>
@@ -3374,8 +3453,22 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     <div class="note">💡 <b>কীভাবে পড়বেন:</b> এখানে শুধু <b>এই বটের</b> গেট-কাউন্ট দেখানো হয় (অ্যাপ/অন্য-জায়গার কাউন্ট মেশে না)। "গেট খুলেছে" = অ্যাড লিংক ওপেন হয়েছে (এটাই আপনার ইম্প্রেশনের সুযোগ)। "ভেরিফাই" = পুরো সময় অ্যাড পেজে ছিল (রিয়েল ইম্প্রেশন)। খুলেছে অনেক কিন্তু ভেরিফাই কম = ইউজার আগেই ফিরে আসছে (লিংক লোড ধীর বা কনটেন্ট দুর্বল)। খুলেছেই কম = গেটে পৌঁছানোর আগেই ইউজার ঝেড়ে যাচ্ছে। <b>🧹 ডাটা ৭ দিনের — প্রতি ৭ দিনে নিজে নিজে মুছে ফ্রেশ শুরু হয়।</b></div>
                 </div>
 
-                <!-- 🆕 মালিকের ১১শ রাউন্ড + ১৪শ রাউন্ড (স্ক্রিনশট-৯): টপ-ভিউয়ার — **১ দিন + ৭ দিন** দুই ট্যাব,
-                     ফুল-নেম + @username (ইউজারনেম না থাকলে Unknown — অ্যানোনিমাস বাদ), নাম/ইউজারনেম/আইডি কপি-যোগ্য -->
+                <h2 class="sec-title"><i class="fa-solid fa-link"></i> লিংক পারফরম্যান্স (শেষ ৭ দিন)</h2>
+                <div class="tbl-wrap"><table><thead><tr><th>লিংক</th><th>টাইপ</th><th>খোলা হয়েছে</th><th>ভেরিফাই</th><th>রেট</th></tr></thead>
+                <tbody id="linkTable"><tr><td colspan="5" class="empty">লোড হচ্ছে...</td></tr></tbody></table></div>
+            </section>
+
+            <!-- ═══════════════ 🛠 MANAGEMENT (মালিকের নতুন নির্দেশ — ইউজার-অ্যাক্টিভিটি রেকর্ড) ═══════════════
+                 ওভারভিউ থেকে শিফট করা টপ-ভিউয়ার + রেফার/কয়েন-খরচ/VIP/অ্যাড-কয়েন/ডেইলি-বোনাস — সব আলাদা লেআউটে;
+                 ১ দিনের রেকর্ড প্রতি দিন ফ্রেশ, ৭ দিনের রেকর্ড ৭ দিন পর অটো-ক্লিন হয়ে নতুন করে জমা হয় -->
+            <section id="sec-manage" class="sec">
+                <h2 class="sec-title"><i class="fa-solid fa-users-gear"></i> ম্যানেজমেন্ট — ইউজার-অ্যাক্টিভিটি রেকর্ড</h2>
+                <div style="display:flex; gap:8px; margin:0 0 12px 0; flex-wrap:wrap;">
+                    <button id="mATab1" class="btn btn-ghost" style="padding:6px 16px; font-weight:800;" onclick="actSwitch('1')">📅 ১ দিন</button>
+                    <button id="mATab7" class="btn btn-ghost" style="padding:6px 16px; font-weight:800; background:linear-gradient(135deg,#6366F1,#8B5CF6); color:#fff;" onclick="actSwitch('7')">🗓️ ৭ দিন</button>
+                </div>
+                <div class="note" style="margin-bottom:14px;">🧹 <b>নিয়ম (মালিকের নির্দেশ):</b> <b>১ দিনের</b> রেকর্ড প্রতি দিন নতুন করে শুরু হয়; <b>৭ দিনের</b> রেকর্ড ৭ দিন পর নিজে নিজে অটো-ডিলিট হয়ে নতুন করে জমা হয়। কে কাকে ইনভাইট করলো ও কত পয়েন্ট পেলো, কে কোন মুভির কোয়ালিটিতে কয়েন খরচ করলো, কে VIP কিনলো, কে অ্যাড দেখে ৫-৫ কয়েন পেলো, কে ডেইলি-চেক-ইন দিলো — সব ইউজারের ফুল-নেম + @username সহ এখানে।</div>
+
                 <h2 class="sec-title"><i class="fa-solid fa-user-clock"></i> কে কতটা অ্যাডেস দেখলো — টপ-ভিউয়ার</h2>
                 <div style="display:flex; gap:8px; margin:0 0 10px 0;">
                     <button id="vTab1" class="btn btn-ghost" style="padding:6px 16px; font-weight:800;" onclick="viewerSwitch('1')">📅 ১ দিন</button>
@@ -3386,9 +3479,56 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     <tbody id="viewerTableBody"><tr><td colspan="5" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
                 </div>
 
-                <h2 class="sec-title"><i class="fa-solid fa-link"></i> লিংক পারফরম্যান্স (শেষ ৭ দিন)</h2>
-                <div class="tbl-wrap"><table><thead><tr><th>লিংক</th><th>টাইপ</th><th>খোলা হয়েছে</th><th>ভেরিফাই</th><th>রেট</th></tr></thead>
-                <tbody id="linkTable"><tr><td colspan="5" class="empty">লোড হচ্ছে...</td></tr></tbody></table></div>
+                <div id="actWrap">
+                <div class="grid g2" style="margin-bottom:14px;">
+                    <div class="card">
+                        <h3><i class="fa-solid fa-user-plus" style="color:#4ADE80"></i> 👥 রেফার-রেকর্ড (কে কাকে ইনভাইট করলো + পয়েন্ট)</h3>
+                        <div class="tbl-wrap" style="box-shadow:none; border:none;">
+                            <table><thead><tr><th>ইউজার</th><th>নতুন বন্ধু</th><th>পয়েন্ট</th><th>সময়</th></tr></thead>
+                            <tbody id="actReferBody"><tr><td colspan="4" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                        </div>
+                    </div>
+                    <div class="card">
+                        <h3><i class="fa-solid fa-coins" style="color:#FBBF24"></i> 🪙 কয়েন-খরচ (কোন মুভির কোয়ালিটি আনলক)</h3>
+                        <div class="tbl-wrap" style="box-shadow:none; border:none;">
+                            <table><thead><tr><th>ইউজার</th><th>মুভি</th><th>খরচ</th><th>সময়</th></tr></thead>
+                            <tbody id="actCoinBody"><tr><td colspan="4" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                        </div>
+                    </div>
+                </div>
+                <div class="grid g2" style="margin-bottom:14px;">
+                    <div class="card">
+                        <h3><i class="fa-solid fa-crown" style="color:#F59E0B"></i> 👑 VIP কে কিনলো</h3>
+                        <div class="tbl-wrap" style="box-shadow:none; border:none;">
+                            <table><thead><tr><th>ইউজার</th><th>প্ল্যান</th><th>খরচ</th><th>সময়</th></tr></thead>
+                            <tbody id="actVipBody"><tr><td colspan="4" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                        </div>
+                    </div>
+                    <div class="card">
+                        <h3><i class="fa-solid fa-tv" style="color:#D946EF"></i> 📺 অ্যাড দেখে কয়েন (৫-৫ পয়েন্ট)</h3>
+                        <div class="tbl-wrap" style="box-shadow:none; border:none;">
+                            <table><thead><tr><th>ইউজার</th><th>পয়েন্ট</th><th>সময়</th></tr></thead>
+                            <tbody id="actAdcoinBody"><tr><td colspan="3" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                        </div>
+                    </div>
+                </div>
+                <div class="grid g2">
+                    <div class="card">
+                        <h3><i class="fa-solid fa-gift" style="color:#60A5FA"></i> 📅 ডেইলি চেক-ইন (বোনাস নিল)</h3>
+                        <div class="tbl-wrap" style="box-shadow:none; border:none;">
+                            <table><thead><tr><th>ইউজার</th><th>পয়েন্ট</th><th>সময়</th></tr></thead>
+                            <tbody id="actBonusBody"><tr><td colspan="3" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                        </div>
+                    </div>
+                    <div class="card">
+                        <h3><i class="fa-solid fa-film" style="color:#34D399"></i> 🎬 অ্যাড দেখে মুভি আনলক (৪-অ্যাড নিয়ম)</h3>
+                        <div class="tbl-wrap" style="box-shadow:none; border:none;">
+                            <table><thead><tr><th>ইউজার</th><th>মুভি</th><th>সময়</th></tr></thead>
+                            <tbody id="actAdUnlockBody"><tr><td colspan="3" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                        </div>
+                    </div>
+                </div>
+                </div>
             </section>
 
             <!-- ═══════════════ 📢 ADS MANAGER ═══════════════ -->
@@ -3410,9 +3550,6 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                             <button class="btn btn-grad" onclick="addLink('adult')"><i class="fa-solid fa-plus"></i> যোগ</button>
                         </div>
                         <div id="adultPool"><div class="empty">লোড হচ্ছে...</div></div>
-                    </div>
-                                        <!-- 🚫 মালিকের ১২শ রাউন্ড: ব্যানার-অ্যাড কার্ড বাদ — ওয়েবসাইটে আর কোনো ব্যানার-অ্যাড দেওয়া হবে না -->
-                        <div class="note" style="margin-top:14px;">⚠️ টেলিগ্রামের ইন-অ্যাপ ব্রাউজারে ব্যানার প্রায়ই ব্লক হয় — অনেক সময় লোডই হয় না (ডেড রিকোয়েস্ট → CPM পড়ে যায়)। ব্যানারের বদলে গেটের ডাইরেক্ট লিংকই আসল ইনকাম। <b>সাজেস্টেড: OFF</b> রেখে ২-৩ দিন ফানেল দেখুন — কমপ্লিট রেট বাড়লে প্যানেল থেকেই ফিরে ON করতে পারবেন।</div>
                     </div>
                 </div>
                 <!-- ═══ 🆕 মালিকের ১১শ রাউন্ড (স্ক্রিনশট-৬): দুই আলাদা অ্যাড-গেট — মনিটেক আর ডাইরেক্ট লিঙ্ক ═══ -->
@@ -3695,6 +3832,70 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 if (name === 'requests') loadRequests();  // 📩 রিকোয়েস্ট ট্যাব খুললেই লোড (নতুন)
                 if (name === 'schedule') loadSchedule();  // ⏰ শিডিউল ট্যাব খুললেই লোড (মালিকের নতুন শিডিউল-সিস্টেম)
                 if (name === 'live') loadLiveStats();  // 📊 ১১শ রাউন্ড: লাইভ-স্ট্যাট ট্যাব
+                if (name === 'manage') { fetchFunnel(); loadActivity(); }  // 🛠 ম্যানেজমেন্ট: ভিউয়ার + অ্যাক্টিভিটি-রেকর্ড
+            }
+
+            /* ═══ 🛠 ম্যানেজমেন্ট — ইউজার-অ্যাক্টিভিটি রেকর্ড (মালিকের নতুন নির্দেশ) ═══
+               ১ দিন / ৭ দিন উইন্ডো; রেফার, কয়েন-খরচ, VIP, অ্যাড-কয়েন, ডেইলি-বোনাস, অ্যাড-আনলক —
+               সব রেকর্ডে ফুল-নেম + @username + কপি-বাটন (টপ-ভিউয়ারের স্টাইলেই) */
+            let _actCur = '7'; let _actData = null;
+            function actSwitch(which) {
+                _actCur = which;
+                const t1 = document.getElementById('mATab1'), t7 = document.getElementById('mATab7');
+                if (t1 && t7) {
+                    t7.style.background = _actCur === '7' ? 'linear-gradient(135deg,#6366F1,#8B5CF6)' : '';
+                    t7.style.color = _actCur === '7' ? '#fff' : '';
+                    t1.style.background = _actCur === '1' ? 'linear-gradient(135deg,#6366F1,#8B5CF6)' : '';
+                    t1.style.color = _actCur === '1' ? '#fff' : '';
+                }
+                if (_actData) _renderActivity(_actData); else loadActivity();
+            }
+            function _actUserCell(e) {
+                const nm = (e.name || '').trim() || 'Unknown';
+                const un = (e.username || '').trim();
+                const unHtml = un
+                    ? '<span style="color:#7DD3FC; font-weight:800;">@' + _escAdmin(un) + '</span> <button class="btn btn-ghost btn-mini" onclick="copyViewerUser(\'' + _escAdmin(un) + '\')" title="ইউজারনেম কপি করুন" style="padding:2px 8px;"><i class="fa-regular fa-copy"></i></button>'
+                    : '<span style="color:var(--mut);">Unknown</span>';
+                return '<b style="color:#fff;">' + _escAdmin(nm) + '</b>' +
+                    '<div style="font-size:11px; margin-top:2px;">' + unHtml + '</div>' +
+                    '<div style="font-size:10.5px; color:#64748b; margin-top:2px; display:flex; align-items:center; gap:6px;">ID: ' + e.uid +
+                    ' <button class="btn btn-ghost btn-mini" onclick="copyViewerId(' + e.uid + ')" title="ID কপি করুন" style="padding:2px 8px;"><i class="fa-regular fa-copy"></i></button></div>';
+            }
+            function _actAgo(at) {
+                if (!at) return '';
+                const d = new Date(at); if (isNaN(d.getTime())) return '';
+                const s = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+                if (s < 60) return 'এইমাত্র';
+                if (s < 3600) return Math.floor(s / 60) + ' মিনিট আগে';
+                if (s < 86400) return Math.floor(s / 3600) + ' ঘণ্টা আগে';
+                return Math.floor(s / 86400) + ' দিন আগে';
+            }
+            function _actRows(arr, cellFn, cols) {
+                if (!arr || !arr.length) return '<tr><td colspan="' + cols + '" class="empty">এই উইন্ডোতে কোনো রেকর্ড নেই</td></tr>';
+                return arr.map(function(e, i) {
+                    return '<tr><td>' + (i + 1) + '</td><td>' + _actUserCell(e) + '</td>' + cellFn(e) + '<td style="white-space:nowrap; color:var(--mut); font-size:11.5px;">' + _actAgo(e.at) + '</td></tr>';
+                }).join('');
+            }
+            function _renderActivity(d) {
+                const g = d.groups || {};
+                const r1 = document.getElementById('actReferBody'), r2 = document.getElementById('actCoinBody'),
+                      r3 = document.getElementById('actVipBody'), r4 = document.getElementById('actAdcoinBody'),
+                      r5 = document.getElementById('actBonusBody'), r6 = document.getElementById('actAdUnlockBody');
+                if (r1) r1.innerHTML = _actRows(g.refer, function(e) { return '<td style="font-size:12px;">' + _escAdmin(e.detail || '') + '</td><td><b style="color:var(--ok)">+' + (e.coins || 0) + '</b></td>'; }, 4);
+                if (r2) r2.innerHTML = _actRows(g.coin, function(e) { return '<td style="font-size:12px;">' + _escAdmin(e.detail || '') + '</td><td><b style="color:#F87171">-' + (e.coins || 0) + ' 🪙</b></td>'; }, 4);
+                if (r3) r3.innerHTML = _actRows(g.vip, function(e) { return '<td style="font-size:12px;">' + _escAdmin(e.detail || '') + '</td><td><b style="color:#F59E0B">-' + (e.coins || 0) + ' 🪙</b></td>'; }, 4);
+                if (r4) r4.innerHTML = _actRows(g.adcoin, function(e) { return '<td><b style="color:var(--ok)">+' + (e.coins || 0) + '</b></td>'; }, 3);
+                if (r5) r5.innerHTML = _actRows(g.bonus, function(e) { return '<td><b style="color:var(--ok)">+' + (e.coins || 0) + '</b></td>'; }, 3);
+                if (r6) r6.innerHTML = _actRows(g.adunlock, function(e) { return '<td style="font-size:12px;">' + _escAdmin(e.detail || '') + '</td>'; }, 3);
+            }
+            async function loadActivity() {
+                try {
+                    const res = await fetch('/api/admin/activity?w=' + _actCur);
+                    const d = await res.json();
+                    if (!d.ok) { showToast('❌ অ্যাক্টিভিটি লোড ব্যর্থ', false); return; }
+                    _actData = d;
+                    _renderActivity(d);
+                } catch(e) { showToast('❌ অ্যাক্টিভিটি লোড ব্যর্থ', false); }
             }
 
             /* ═══ 📊 STATS + FUNNEL ═══ */
@@ -8856,7 +9057,9 @@ async def web_ui(request: Request):
                         // 🛠 ফিক্স (মালিকের রিপোর্ট: "সারফিরা-তে পোস্টার নাই"): /api/poster/ এন্ডপয়েন্ট আসলে নেই —
                         // সঠিক এন্ডপয়েন্ট /api/image/<photo_id>; এরজন্যই পোস্টার লুকিয়ে যাচ্ছিল। এখন ছোট পোস্টার দেখাবে,
                         // যে কোনো ইউজার পোস্টারে ক্লিক করেই মুভিটা খুলে দেখতে পারবে।
-                        const _ph = (r.photo_id && r.photo_id !== 'null') ? '<img src="/api/image/' + escHtml(r.photo_id) + '" onerror="this.style.display=&quot;none&quot;" style="width:40px; height:54px; border-radius:9px; object-fit:cover; background:#0b0b0f; flex-shrink:0;">' : '';
+                        // 🆕 মালিকের নতুন নির্দেশ (স্ক্রিনশট-১): পোস্টার এখন **ল্যান্ডস্কেপ-মোডে** — সেম আপলোড করা
+                        // পোস্টার, চওড়া কার্ডে; ইউজার আরামসে দেখে বুঝবে কোন মুভি, ক্লিক করেই খুলবে
+                        const _ph = (r.photo_id && r.photo_id !== 'null') ? '<img src="/api/image/' + escHtml(r.photo_id) + '" onerror="this.style.display=&quot;none&quot;" style="width:92px; height:56px; border-radius:11px; object-fit:cover; object-position:center; background:#0b0b0f; flex-shrink:0; box-shadow:0 3px 10px rgba(0,0,0,.45);">' : '';
                         return '<div class="rq-item"' + (r.movie_id ? ' style="display:flex; gap:10px; align-items:center; cursor:pointer;" onclick="openReqMovie(\\'' + escHtml(r.movie_id) + '\\')"' : '') + '>' +
                             _ph +
                             '<div style="flex:1; min-width:0;">' +
@@ -9186,6 +9389,8 @@ async def api_coins_bonus(d: CoinsAuthModel):
             {"$inc": {"coins": DAILY_BONUS_COINS}, "$set": {"last_bonus": now}})
         if res.modified_count == 1:
             u = await db.users.find_one({"user_id": uid})
+            # 🛠 ম্যানেজমেন্ট-রেকর্ড (মালিকের নতুন ট্যাব): কে ডেইলি-চেক-ইন দিলো + কত পয়েন্ট
+            await stat_event("daily_bonus", uid, coins=DAILY_BONUS_COINS)
             return {"ok": True, "won": DAILY_BONUS_COINS, "coins": u.get("coins", 0) if u else DAILY_BONUS_COINS}
         # কুলডাউন চলছে — বাকি সময় জানিয়ে দিই
         u = await db.users.find_one({"user_id": uid}) or {}
@@ -9258,6 +9463,8 @@ async def api_vip_buy(d: CoinsAuthModel):
                                         {"$inc": {"coins": -price}, "$set": {"vip_until": new_vip_until, "vip_plan": plan}})
         if res.modified_count != 1: return {"ok": False, "msg": "coins"}
         u2 = await db.users.find_one({"user_id": uid})
+        # 🛠 ম্যানেজমেন্ট-রেকর্ড (মালিকের নতুন ট্যাব): কে কোন VIP-প্ল্যান কিনলো + কত কয়েন খরচ
+        await stat_event("vip_buy", uid, detail=f"👑 {days} দিনের VIP প্ল্যান", coins=price)
         return {"ok": True, "days": days, "coins": u2.get("coins", 0), "vip_until": new_vip_until.isoformat(), "vip_plan": plan}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
@@ -10293,7 +10500,7 @@ async def unlock_ad(d: MovieActionModel):
     try:
         wuid, _ = tg_user_from_init(d.initData)
         if not wuid or not validate_tg_data(d.initData): return {"ok": False, "msg": "auth"}
-        m = await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"ads_required": 1})
+        m = await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"ads_required": 1, "title": 1})
         if not m: return {"ok": False, "msg": "nomovie"}
         u = await db.users.find_one({"user_id": wuid}) or {}
         is_vip = bool(u.get("vip_until") and u.get("vip_until") > datetime.datetime.utcnow())
@@ -10325,7 +10532,8 @@ async def unlock_ad(d: MovieActionModel):
         upd: dict = {"$set": {f"ad_watch.{d.movie_id}": {"n": new_n, "last": now}}}
         await db.users.update_one({"user_id": wuid}, upd)
         if unlocked: await unlock_save(wuid, "movie", d.movie_id)  # 🔓 আনলক ২৪ ঘণ্টা
-        await stat_event("unlock_ad", wuid)  # 📊 ১১শ রাউন্ড লাইভ-স্ট্যাট
+        # 🛠 ম্যানেজমেন্ট-রেকর্ড: কে কোন মুভিতে কত-তম অ্যাড দেখলো (৪/৪ হলে সম্পন্ন-মার্ক)
+        await stat_event("unlock_ad", wuid, detail=f"{(m.get('title') or '')} — অ্যাড {new_n}/{target}" + (" ✅ আনলক সম্পন্ন" if unlocked else ""))  # 📊 ১১শ রাউন্ড লাইভ-স্ট্যাট
         return {"ok": True, "n": new_n, "target": target, "unlocked": unlocked}
     except Exception as e:
         print(f"unlock ad error: {e}")
@@ -10354,7 +10562,8 @@ async def unlock_coins(d: MovieActionModel):
         if res.modified_count != 1: return {"ok": False, "msg": "coins", "price": _price}
         await unlock_save(wuid, "movie", d.movie_id)  # 🔓 আনলক ২৪ ঘণ্টা
         u2 = await db.users.find_one({"user_id": wuid})
-        await stat_event("coin_unlock_all", wuid)
+        # 🛠 ম্যানেজমেন্ট-রেকর্ড: কে কোন মুভির কোয়ালিটি-আনলকে কত কয়েন খরচ করলো
+        await stat_event("coin_unlock_all", wuid, detail=f"{(m.get('title') or '')} ({max(1, qcount)} কোয়ালিটি)", coins=_price)
         return {"ok": True, "coins": u2.get("coins", 0), "price": _price}
     except Exception as e:
         print(f"unlock coins error: {e}")
@@ -10372,14 +10581,26 @@ async def unlock_coins(d: MovieActionModel):
 # ==========================================
 
 _stat_cleanup_ts = 0.0
-async def stat_event(kind: str, uid: int = 0):
+async def stat_event(kind: str, uid: int = 0, detail: str = "", coins: int = 0):
     """📊 লাইভ-স্ট্যাট ইভেন্ট (adcoin / coin_unlock_file / coin_unlock_all / unlock_ad /
     file_unlock_ad / share_unlock)। day-key ডক → ডেইলি বক্স আজকের, সাপ্তাহিক বক্স শেষ ৭ দিনের
-    যোগফল; ৭ দিন পার হলে ডকুমেন্ট অটো-ক্লিন — স্ট্যাট নিজে নিজে ফ্রেশ হয়।"""
+    যোগফল; ৭ দিন পর হলে ডকুমেন্ট অটো-ক্লিন — স্ট্যাট নিজে নিজে ফ্রেশ হয়।
+    🛠 মালিকের নতুন ম্যানেজমেন্ট-ট্যাবের জন্য: ইভেন্টে এখন **detail** (কোন মুভি/প্ল্যান/বন্ধু),
+    **coins** (কত কয়েন পেলো/খরচ করলো) আর ইউজারের নাম+ইউজারনেমের স্ন্যাপশট-ও সেভ হয় —
+    প্যানেলের 'ম্যানেজমেন্ট' ট্যাবে ১ দিন / ৭ দিন রেকর্ড এখান থেকেই আসে (কাউন্ট আগের মতোই)।"""
     global _stat_cleanup_ts
     try:
         now = datetime.datetime.utcnow()
-        await db.stat_events.insert_one({"kind": kind, "uid": uid, "day": now.strftime("%Y-%m-%d"), "at": now})
+        doc = {"kind": kind, "uid": uid, "detail": str(detail or ""), "coins": int(coins or 0),
+               "day": now.strftime("%Y-%m-%d"), "at": now}
+        if uid:
+            try:
+                _u = await db.users.find_one({"user_id": int(uid)}, {"first_name": 1, "username": 1})
+                doc["name"] = str((_u or {}).get("first_name") or "").strip() or "User"
+                doc["username"] = str((_u or {}).get("username") or "").strip()
+            except Exception:
+                doc["name"], doc["username"] = "User", ""
+        await db.stat_events.insert_one(doc)
         ts = now.timestamp()
         if ts - _stat_cleanup_ts > 3600:
             _stat_cleanup_ts = ts
@@ -10461,7 +10682,8 @@ async def unlock_file_coins(d: MovieActionModel):
     try:
         wuid, _ = tg_user_from_init(d.initData)
         if not wuid or not validate_tg_data(d.initData): return {"ok": False, "msg": "auth"}
-        if not await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"_id": 1}): return {"ok": False, "msg": "nomovie"}
+        _fm = await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"title": 1})
+        if not _fm: return {"ok": False, "msg": "nomovie"}
         u = await db.users.find_one({"user_id": wuid}) or {}
         _af, _am = _active_unlocks(u)  # 🔓 ২৪-ঘণ্টা নিয়ম
         if bool(u.get("vip_until") and u.get("vip_until") > datetime.datetime.utcnow()):
@@ -10473,7 +10695,8 @@ async def unlock_file_coins(d: MovieActionModel):
         if res.modified_count != 1: return {"ok": False, "msg": "coins", "price": cq}
         await unlock_save(wuid, "file", d.movie_id)  # 🔓 আনলক ২৪ ঘণ্টা
         u2 = await db.users.find_one({"user_id": wuid})
-        await stat_event("coin_unlock_file", wuid)
+        # 🛠 ম্যানেজমেন্ট-রেকর্ড: প্রতি-কোয়ালিটি কয়েন-খরচেও মুভি + খরচ সেভ হবে
+        await stat_event("coin_unlock_file", wuid, detail=str(_fm.get("title") or ""), coins=cq)
         return {"ok": True, "coins": u2.get("coins", 0), "price": cq}
     except Exception as e:
         print(f"unlock file coins error: {e}"); return {"ok": False, "msg": "error"}
@@ -10488,7 +10711,8 @@ async def unlock_file_ad(d: FileAdModel):
     try:
         wuid, _ = tg_user_from_init(d.initData)
         if not wuid or not validate_tg_data(d.initData): return {"ok": False, "msg": "auth"}
-        if not await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"_id": 1}): return {"ok": False, "msg": "nomovie"}
+        _fm = await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"title": 1})
+        if not _fm: return {"ok": False, "msg": "nomovie"}
         u = await db.users.find_one({"user_id": wuid}) or {}
         _af, _am = _active_unlocks(u)  # 🔓 ২৪-ঘণ্টা নিয়ম
         if d.movie_id in _af or d.movie_id in _am: return {"ok": True, "already": True}
@@ -10510,7 +10734,7 @@ async def unlock_file_ad(d: FileAdModel):
                 except Exception: pass
         await unlock_save(wuid, "file", d.movie_id)  # 🔓 আনলক ২৪ ঘণ্টা
         await db.users.update_one({"user_id": wuid}, {"$set": {f"file_ad_watch.{d.movie_id}": now}})
-        await stat_event("file_unlock_ad", wuid)
+        await stat_event("file_unlock_ad", wuid, detail=str(_fm.get("title") or ""))
         return {"ok": True}
     except Exception as e:
         print(f"unlock file ad error: {e}"); return {"ok": False, "msg": "error"}
@@ -10645,7 +10869,8 @@ async def coins_adcollect(d: dict = Body(...)):
             if res.modified_count != 1: return {"ok": False, "msg": "cooldown", "cooldown_h": st["cooldown_h"]}
         u2 = await db.users.find_one({"user_id": wuid})
         st3 = await _adcoin_state(wuid)
-        await stat_event("adcoin", wuid)
+        # 🛠 ম্যানেজমেন্ট-রেকর্ড: অ্যাড দেখে কত কয়েন পেলো — সেটাও ইভেন্টে সেভ
+        await stat_event("adcoin", wuid, coins=st["reward"])
         return {"ok": True, "coins": u2.get("coins", 0), "reward": st["reward"],
                 "n": st3["n"], "daily": st["daily"], "can": st3["can"], "cooldown_h": st3["cooldown_h"],
                 "cd_until_ms": (st3.get("cd_until_ms") or 0)}
@@ -10711,6 +10936,34 @@ async def admin_livestats(auth: bool = Depends(verify_admin)):
         return {"ok": True, **out}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
+
+@app.get("/api/admin/activity")
+async def admin_activity(w: int = 7, auth: bool = Depends(verify_admin)):
+    """🛠 ম্যানেজমেন্ট-ট্যাবের ইউজার-অ্যাক্টিভিটি রেকর্ড (মালিকের নতুন নির্দেশ):
+    ?w=1 → শেষ ২৪ ঘণ্টা (প্রতি দিন ফ্রেশ), ?w=7 → শেষ ৭ দিন (৭ দিন পর stat_events অটো-ক্লিন)।
+    গ্রুপ: refer (কে কাকে ইনভাইট + পয়েন্ট), coin (কোন মুভির কোয়ালিটিতে কয়েন-খরচ),
+    vip (VIP-কেনা), adcoin (অ্যাড দেখে কয়েন), bonus (ডেইলি-চেক-ইন), adunlock (অ্যাড দেখে আনলক)।
+    প্রতিটা রেকর্ডে ইউজারের ফুল-নেম + @username (ইভেন্টের সময়ের স্ন্যাপশট) থাকে।"""
+    try:
+        now = datetime.datetime.utcnow()
+        since = now - (datetime.timedelta(hours=24) if w == 1 else datetime.timedelta(days=7))
+        _map = {
+            "refer": ["refer_join"],
+            "coin": ["coin_unlock_all", "coin_unlock_file"],
+            "vip": ["vip_buy"],
+            "adcoin": ["adcoin"],
+            "bonus": ["daily_bonus"],
+            "adunlock": ["unlock_ad", "file_unlock_ad"],
+        }
+        groups = {}
+        for gk, kinds in _map.items():
+            rows = await db.stat_events.find({"kind": {"$in": kinds}, "at": {"$gte": since}}).sort("at", -1).limit(120).to_list(120)
+            groups[gk] = [{"uid": r.get("uid"), "name": r.get("name") or "User", "username": r.get("username") or "",
+                           "detail": r.get("detail") or "", "coins": r.get("coins") or 0,
+                           "at": (r.get("at").isoformat() if r.get("at") else "")} for r in rows]
+        return {"ok": True, "w": w, "groups": groups}
+    except Exception as e:
+        return {"ok": False, "msg": str(e), "groups": {}}
 
 # ==========================================
 # 📖 মালিকের ১০ম রাউন্ড — AI গল্প-রিভিউ ("গল্পটা কেমন?"):
@@ -11225,11 +11478,25 @@ async def request_create(d: MovieRequestModel):
     fname = uobj.get("first_name") or "User"
     uname = ("@" + uobj["username"]) if uobj.get("username") else ""
     try:
-        await db.movie_requests.insert_one({"uid": wuid, "name": fname, "username": uname, "title": title, "year": yr, "status": "pending", "created_at": datetime.datetime.utcnow()})
+        ins = await db.movie_requests.insert_one({"uid": wuid, "name": fname, "username": uname, "title": title, "year": yr, "status": "pending", "created_at": datetime.datetime.utcnow()})
     except Exception as e:
         print(f"request insert error: {e}")
         return {"ok": False}
     # (মালিকের নির্দেশ: রিকোয়েস্ট এখন আর বটে যায় না — সরাসরি অ্যাডমিন প্যানেলের "রিকোয়েস্ট" ট্যাবে জমা হয়)
+    # 🧠 মালিকের নতুন নির্দেশ — অটো-ক্যাপচার: ইউজার রিকোয়েস্ট করার সময়ই আমাদের মুভি-DB-তে ওই মুভি
+    # আগে থেকে থাকলে (ছোট/ভুল-লেখা নামেও স্মার্ট-ম্যাচ ধরবে) — রিকোয়েস্টের নাম **নিজে থেকে** ফুল-টাইটেল
+    # বদলে যাবে + অ্যাডমিন প্যানেলে 'ডান' হয়ে যাবে + ইউজার সাথে সাথে মেনশন+পোস্টারসহ অ্যালার্ট পাবে।
+    try:
+        _m = await find_movie_match_for_request(title, yr)
+        if _m and _m.get("_id"):
+            _full = str(_m.get("title") or title)
+            _upd = {"title": _full, "status": "done", "movie_id": str(_m["_id"])}
+            if yr and yr in _full: _upd["year"] = ""  # সাল টাইটেলে এমনিতে থাকলে ডাবল হবে না
+            await db.movie_requests.update_one({"_id": ins.inserted_id}, {"$set": _upd})
+            await _send_request_alert(wuid, _m)
+            print(f"🧠 রিকোয়েস্ট অটো-ক্যাপচার: '{title}' → ফুল-টাইটেল '{_full}' + ইউজার {wuid}-কে অ্যালার্ট গেছে")
+    except Exception as _am:
+        print(f"⚠️ request auto-capture error: {_am}")
     return {"ok": True}
 
 @app.get("/api/requests")
@@ -11259,7 +11526,9 @@ async def public_requests_list():
         # 🛠 ফিক্স (মালিকের রিপোর্ট: "সারফিরার পোস্টার দেখাচ্ছে না"): আগে শুধু টাইটেল-ম্যাচ হত —
         # নোটিফায়ারের সেভ করা movie_id থাকলে সেটিই আগে ব্যবহার হবে, না পেলে টাইটেল-ম্যাচ ফলব্যাক।
         cand = await db.movies.find({}, {"title": 1, "photo_id": 1}).sort("created_at", -1).limit(200).to_list(200)
-        _cand_norm = [(str(m["_id"]), _norm_req_title(m.get("title") or ""), str(m.get("photo_id") or "")) for m in cand]
+        # 🧠 টোকেন-ভিত্তিক স্মার্ট-ম্যাচ (মালিকের নতুন নির্দেশ) — ছোট/ভুল-লেখা রিকোয়েস্ট-নামেও
+        # আপলোড করা মুভির সেম পোস্টার লিস্টে ধরা পড়বে
+        _cand_norm = [(str(m["_id"]), str(m.get("title") or ""), str(m.get("photo_id") or "")) for m in cand]
         _req_mids = sorted({it.get("req_movie_id") for it in out if it.get("req_movie_id")})
         _req_photo_map = {}
         if _req_mids:
@@ -11274,11 +11543,11 @@ async def public_requests_list():
                     item["movie_id"] = _rmid
                     item["photo_id"] = _req_photo_map.get(_rmid, "")
                     if item.get("photo_id"): continue  # আসল পোস্টার পাওয়া গেছে — টাইটেল-ম্যাচের দরকার নেই
-                _n = _norm_req_title(item.get("title") or "")
-                if not _n: continue
+                _it_t = str(item.get("title") or "")
+                if not _it_t: continue
                 for mid, mn, ph in _cand_norm:
                     if not mn: continue
-                    if mn == _n or (len(_n) >= 4 and _n in mn) or (len(mn) >= 4 and mn in _n):
+                    if req_title_match(_it_t, str(item.get("year") or ""), mn):
                         item["movie_id"] = mid; item["photo_id"] = ph
                         break
             except Exception: pass
@@ -11307,7 +11576,30 @@ async def admin_request_update(d: RequestUpdateModel, auth: bool = Depends(verif
     if d.status in ("pending", "done"): upd["status"] = d.status
     if not upd: return {"ok": False}
     try:
+        old = await db.movie_requests.find_one({"_id": ObjectId(d.id)})
         await db.movie_requests.update_one({"_id": ObjectId(d.id)}, {"$set": upd})
+        # 🧠 মালিকের নতুন নির্দেশ: অ্যাডমিন রিকোয়েস্টে **ডান** চাপলে —
+        # ① মুভি-DB থেকে ম্যাচ খুঁজে রিকোয়েস্টের নাম নিজে থেকে ফুল-টাইটেল বদলে যাবে + পোস্টার জুড়বে
+        # ② রিকোয়েস্টকারী ইউজার @username-মেনশন + পোস্টারসহ অ্যালার্ট পাবে (আপলোড-হুক মিস করলেও ধরা পড়বে)
+        if upd.get("status") == "done" and old and old.get("status") != "done":
+            try:
+                _m = None
+                _old_mid = str(old.get("movie_id") or "")
+                if _old_mid and ObjectId.is_valid(_old_mid):
+                    _m = await db.movies.find_one({"_id": ObjectId(_old_mid)}, {"title": 1, "photo_id": 1})
+                if not _m:
+                    _m = await find_movie_match_for_request(str(old.get("title") or ""), str(old.get("year") or ""))
+                if _m and _m.get("_id"):
+                    _full = str(_m.get("title") or old.get("title") or "")
+                    _u2 = {"movie_id": str(_m["_id"])}
+                    if _full: _u2["title"] = _full
+                    _oy = str(old.get("year") or "")
+                    if _oy and _oy in _full: _u2["year"] = ""
+                    await db.movie_requests.update_one({"_id": old["_id"]}, {"$set": _u2})
+                    if old.get("uid"): await _send_request_alert(int(old.get("uid")), _m)
+                    print(f"🧠 অ্যাডমিন-ডান অটো-ক্যাপচার: '{old.get('title')}' → '{_full}' + ইউজার {old.get('uid')}-কে অ্যালার্ট")
+            except Exception as _de:
+                print(f"⚠️ admin-done auto-capture error: {_de}")
         return {"ok": True}
     except Exception:
         return {"ok": False}
