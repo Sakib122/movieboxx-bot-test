@@ -3723,6 +3723,7 @@ async def get_trending_movies():
         # এখন টাইটেল-গ্রুপ করে একবারই দেখাই (আজকের-আপলোড স্টাইল): ভিউ-টপ এন্ট্রির নাম/পোস্টার থাকে,
         # সব এন্ট্রির ভিউ/ক্লিক যোগ হয় আর কোয়ালিটি-ফাইলগুলো এক কার্ডে মার্জ হয়ে যায়
         groups, ordered = {}, []
+        _t2g = {}  # 🛠 টাইটেল → গ্রুপ ম্যাপ (EP/পার্ট-ভ্যারিয়েন্ট টাইটেলও একই গ্রুপে)
         def _trend_key(t: str) -> str:
             # 🆕 ১৬শ রাউন্ড (স্ক্রিনশট-৭/৮): "Bachelor Point S05 EP 129-134" আর "EP 135-140" আলাদা
             # এন্ট্রি হলেও ট্রেন্ডিং-এ **একই মুভি/সিরিজ একবারই** — EP/পার্ট-সফিক্স ছাঁটা কী-তে গ্রুপ
@@ -3749,7 +3750,24 @@ async def get_trending_movies():
                         g["files"].append(f); have.add(str(f.get("quality") or ""))
                 ca, cb = g.get("created_at"), m.get("created_at")
                 if cb and (not ca or cb > ca): g["created_at"] = cb
+            _t2g[str(m.get("title") or "")] = g  # 🛠 সব টাইটেল-ভ্যারিয়েন্ট একই গ্রুপে ম্যাপ
         movies = ordered
+        # 🛠 টাইটেল-ভিত্তিক ফিক্স (মালিকের রিকোয়েস্ট — "টাইটেল দিক দিয়ে দেখো"): একই মুভির 480p আগে
+        #    আপলোড, 1080p পরে হলে ৭-দিনের ফিল্টারে পুরনো এন্ট্রি বাদ পড়ে কার্ডে শুধু একটা কোয়ালিটি
+        #    (যেমন Pathaan-এ শুধু "1080p") দেখাত। এখন গ্রুপ-করা টাইটেলগুলোর **সব এন্ট্রি** ডাটাবেজ
+        #    থেকে এনে কার্ডের ফাইল-লিস্ট পূর্ণ হয় → এক কার্ডেই 480p • 720p • 1080p + সব EP।
+        #    র‍্যাংকিং আগের মতোই ৭ দিনের ভিউ-যোগফলে (কোন টাইটেল বেশি দেখা হয়েছে)।
+        try:
+            if _t2g:
+                async for _d in db.movies.find({"title": {"$in": list(_t2g.keys())}}, {"title": 1, "quality": 1}):
+                    _g = _t2g.get(str(_d.get("title") or ""))
+                    if not _g: continue
+                    _have = {str(f.get("quality") or "") for f in _g["files"]}
+                    _q = str(_d.get("quality") or "")
+                    if _q and _q not in _have:
+                        _g["files"].append({"id": str(_d["_id"]), "quality": _q}); _have.add(_q)
+        except Exception:
+            pass
         # 🛠 মার্জ-শেষে র‍্যাংকিং: একই মুভির সব এন্ট্রির মোট ভিউ/ক্লিক দিয়ে টপ ১০ বাছাই —
         #    নাহলে বড়-ভিউয়ের এন্ট্রিগুলো মার্জ হওয়ার পর লিস্টে ফাঁকা জায়গা/কম ভিউয়ের কার্ড ঢুকে পড়ত
         movies.sort(key=lambda g: ((g.get("_views") or 0), (g.get("_clicks") or 0)), reverse=True)
@@ -6209,7 +6227,7 @@ async def web_ui(request: Request):
                 const orderTxt = desc ? 'Newest first' : 'Oldest first';
                 const orderIcon = desc ? 'arrow-down-short-wide' : 'arrow-up-short-wide';
                 let btnsHtml = pageFiles.map(function(f, i) {
-                    let isFree = f.is_unlocked || isUserVip || unlockState.unlocked;
+                    let isFree = f.is_unlocked || isUserVip || unlockState.unlocked || clientUnlockedFiles.has(String(f.id));
                     let fq = (f.quality && f.quality !== 'Main') ? f.quality : 'HD';
                     let tagBadge = (st.tag && f.id === newEpId) ? `<span class="ep-tag-badge ${st.tag === 'NEW' ? 'tag-new' : 'tag-end'}">${st.tag}</span>` : '';
                     return `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" style="animation-delay:${(i * 0.05).toFixed(2)}s" onclick="handleFileClick('${f.id}', ${isFree ? 'true' : 'false'}, ${st.isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${fq}</span>${tagBadge}<i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
@@ -6243,7 +6261,7 @@ async def web_ui(request: Request):
                 // পেজিনেশনের বাইরে — যে পেজে থাকুক ইউজার কম্বাইন্ড ফাইলটা সাথে সাথে দেখতে পাবে
                 if (comboFiles.length) {
                     const comboHtml = comboFiles.map(function(f) {
-                        let isFree = f.is_unlocked || isUserVip || unlockState.unlocked;
+                        let isFree = f.is_unlocked || isUserVip || unlockState.unlocked || clientUnlockedFiles.has(String(f.id));
                         let fq = (f.quality && f.quality !== 'Main') ? f.quality : 'HD';
                         return `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" onclick="handleFileClick('${f.id}', ${isFree ? 'true' : 'false'}, ${st.isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${fq}</span><i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
                     }).join('');
@@ -6367,7 +6385,7 @@ async def web_ui(request: Request):
                     }
                     renderSeriesPage(1);
                 } else {
-                    let isFree = isUserVip || unlockState.unlocked;
+                    let isFree = isUserVip || unlockState.unlocked || clientUnlockedFiles.has(String(m._id));
                     btnsHtml = `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" onclick="handleFileClick('${m._id}', ${isFree ? 'true' : 'false'}, ${isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${quals[0]}</span><i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
                 }
 
@@ -6387,7 +6405,10 @@ async def web_ui(request: Request):
                     if (!d || !d.movie) return;
                     // গ্রুপ করা আসল ডেটা দিয়ে আপডেট (ডিপ-লিংক/ট্রেন্ডিং থেকে এলেও পার্ট লিস্ট ঠিক থাকে)
                     activeDetailMovie = Object.assign({}, d.movie, m);
-                    if (!(m.files && m.files.length) && d.movie.files && d.movie.files.length) { renderDetailsPage(activeDetailMovie); }
+                    /* 🛠 ফিক্স (মালিকের স্ক্রিনশট-১): মুভি খুললেই সার্ভারের ফ্রেশ আনলক-অবস্থা রেন্ডারে বসে —
+                       আনলক করা 480p/720p আবার ঢুকলেও এখন 🔓 দেখাবে, আনলক-মোডাল আর আসবে না */
+                    try { (d.movie.files || []).forEach(function(f) { if (f.is_unlocked) clientUnlockedFiles.add(String(f.id)); }); } catch(e2) {}
+                    renderDetailsPage(activeDetailMovie);
                     // 👁 ডিটেইলস API-র আসল ভিউ কাউন্ট দিয়ে ভিউ-লাইন আপডেট (১০ম রাউন্ডে স্ট্যাট-রো সরানো — শুধু ভিউ+কোয়ালিটি লাইন)
                     if (typeof d.views === 'number') { let vEl = document.getElementById('detailViewsNum'); if (vEl) vEl.innerText = d.views; }
                 } catch(e) {}
@@ -6563,6 +6584,15 @@ async def web_ui(request: Request):
             // 🔓 আনলক-স্টেট (মালিকের ১০ম রাউন্ড): এই মুভি/সিরিজে সব কোয়ালিটি আনলক কি না —
             // ৪টা অ্যাড (ডিফল্ট, অ্যাডমিন বদলাতে পারে) / ৩০ কয়েন / VIP — সার্ভার থেকে সিঙ্ক হয়
             let unlockState = {unlocked: false, n: 0, target: 4, vip: false, coins: 0, busy: false, ads_allowed: false, price: 10, all_price: 30, qcount: 1};
+            /* 🛠 ফিক্স (মালিকের স্ক্রিনশট-১ — "আনলক করেও আবার লক দেখায়"): সেশন-আনলক সেট —
+               এই সেশনে যে কোয়ালিটি আনলক হয়েছে (অ্যাড/কয়েন/ডেলিভারি) তার তালা সাথে সাথে খোলে;
+               পেজে ফিরে এলে সার্ভারের ফ্রেশ অবস্থাও (unlocked_files/unlocked_movies) এই সেটে বসে —
+               একবার আনলক = বাটন পারমানেন্ট 🔓, আর কখনো লক ফিরে আসবে না */
+            let clientUnlockedFiles = new Set();
+            function markFilesUnlocked(ids) {
+                (ids || []).forEach(function(i) { if (i) clientUnlockedFiles.add(String(i)); });
+                try { renderSeriesPage(seriesState.page || 1); } catch(e) {}
+            }
             function bnNum(n) { return bnDigit(n); }
             async function loadUnlockState(m) {
                 try {
@@ -6643,7 +6673,8 @@ async def web_ui(request: Request):
                         unlockState.unlocked = true; unlockState.coins = d.coins;
                         if (typeof coinState !== 'undefined' && typeof d.coins === 'number') coinState.coins = d.coins;
                         const hb = document.getElementById('hdrCoinBal'); if (hb) hb.innerText = d.coins || 0;
-                        showPulldown('🎉 ' + bnNum(d.price || 0) + ' কয়েন খরচ হয়েছে — <b>সব কোয়ালিটি আনলক</b>! এখন যেকোনো কোয়ালিটি/এপিসোড ক্লিক করলেই সব ফাইল একসাথে পাবেন।', 'ok');
+                        try { markFilesUnlocked((activeDetailMovie.files || []).map(function(f) { return f.id; })); } catch(eM) {}
+                        showPulldown('🎉 ' + bnNum(d.price || 0) + ' কয়েন খরচ হয়েছে — <b>সব কোয়ালিটি আনলক</b>! এখন যেকোনো কোয়ালিটি ক্লিক করলেই সব ফাইল একসাথে পাবেন।', 'ok');
                         renderUnlockZone();
                     } else {
                         showToast(d && d.msg === 'coins' ? '🪙 যথেষ্ট কয়েন নেই — বোনাস/রেফার করে কয়েন জমান!' : '⚠️ আনলক করা যায়নি, আবার চেষ্টা করুন', false);
@@ -6710,6 +6741,7 @@ async def web_ui(request: Request):
                প্রতি-কোয়ালিটি আনলক-মোডাল + বন্ধু-শেয়ার আনলক + বিজ্ঞাপন-দেখে-কয়েন ═══ */
             let monetagState = { enabled: false, codes: [], links: [], loaded: false };
             let qState = null; let activeQFile = null;
+            let adMonetagFlow = false;  // 🆕 মনিটেক-ফ্লো ফ্ল্যাগ: old-সতর্কতা-মোডাল → ইন-অ্যাপ অ্যাড → ফাইল
             let adGate = { timer: null, awayMs: 0, awayStart: null, gateId: '', link: '', wait: 10, cb: null, flow: 'file_unlock', movieId: '', running: false, pool: '' };
             async function loadMonetag() {
                 if (monetagState.loaded) return;
@@ -6869,6 +6901,8 @@ async def web_ui(request: Request):
             /* 🔒 প্রতি-কোয়ালিটি আনলক-মোডাল (স্ক্রিনশট-৬): অপশনগুলো কন্ডিশনাল —
                অ্যাডস (মনিটেক/ডাইরেক্ট) শুধু ৩+ কোয়ালিটি বা মালিকের সুইচে; বন্ধু-শেয়ার + কয়েন সবসময় */
             async function openQUnlock(fileId, qLabel, title, isAdult) {
+                /* 🛠 ফিক্স: আগেই আনলক হয়ে থাকলে আনলক-মোডাল নয় — সরাসরি ফাইল ডেলিভারি */
+                if (clientUnlockedFiles.has(String(fileId))) { sendFileRequest(fileId); return; }
                 activeQFile = { id: fileId, label: qLabel || 'HD', adult: !!isAdult };
                 document.getElementById('qUnlockSub').innerText = (title || '') + ' — Download ' + (qLabel || 'HD');
                 document.getElementById('qUnlockOpts').innerHTML = '<div style="text-align:center; color:#64748b; padding:18px; font-size:12.5px;">লোড হচ্ছে...</div>';
@@ -6899,6 +6933,7 @@ async def web_ui(request: Request):
                 box.innerHTML = h;
             }
             function qMarkUnlocked(msg) {
+                try { if (activeQFile && activeQFile.id) clientUnlockedFiles.add(String(activeQFile.id)); } catch(e) {}
                 closeModal('qUnlockModal');
                 showToast(msg || '🎉 কোয়ালিটি আনলক হয়ে গেছে — এখন ডাউনলোড করুন!', true);
                 try { renderSeriesPage(seriesState.page || 1); } catch(e) {}
@@ -6917,37 +6952,17 @@ async def web_ui(request: Request):
                     } else showToast(d && d.msg === 'coins' ? '🪙 যথেষ্ট কয়েন নেই — বোনাস/রেফার/বিজ্ঞাপন দেখে কয়েন জমান!' : '⚠️ আনলক করা যায়নি, আবার চেষ্টা করুন', false);
                 } catch(e) { showToast('⚠️ নেটওয়ার্ক সমস্যা', false); }
             }
-            async function qUnlockMonetag() {
-                /* 🆕 ১৭শ রাউন্ড (মালিকের হুকুম): মনিটেক-অপশনে **অ্যাডমিন-অ্যাডসের মনিটেক-অ্যাডগুলো**
-                   (SDK-কোড: rewarded-interstitial) — old-রিপোর ফ্লো হুবহু; কোড না চললে মনিটেক
-                   লিঙ্ক-পুল → তাও না হলে old-adModal ফ্লো (সতর্কতা-মোডাল) — কোথাও আটকায় না;
-                   ফিরতেই আনলক সেভ + ফাইল অটোমেটিক সেন্ড */
-                let how = null;
-                try { how = await runMonetagRewarded('file_unlock', activeQFile.id, activeQFile.adult); } catch(e) { how = null; }
-                if (how && how.how === 'code') {
-                    // 📺 অ্যাডমিন-অ্যাডসের মনিটেক-অ্যাড (SDK-কোড) সফল — প্রমিস-ই প্রমাণ → সরাসরি আনলক + ফাইল
-                    try {
-                        const res = await fetch('/api/web/unlock/file/ad', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: activeQFile.id, kind: 'monetag', gate_id: '', initData: INIT_DATA})});
-                        const d = await res.json();
-                        if (d && d.ok) { qMarkUnlocked('✅ আনলক হয়েছে — ফাইল অটোমেটিক পাঠানো হয়েছে!'); sendFileRequest(activeQFile.id, true); }
-                        else showToast(d && d.msg === 'wait' ? '⏳ একটু অপেক্ষা করুন — আবার চেষ্টা করুন' : '⚠️ আনলক করা যায়নি', false);
-                    } catch(e) { showToast('⚠️ নেটওয়ার্ক সমস্যা', false); }
-                    return;
-                }
-                if (how && how.how === 'direct') {
-                    // মনিটেক-লিঙ্ক-গেট চলেছে (verified গেট) → আনলক + ফাইল
-                    try {
-                        const res = await fetch('/api/web/unlock/file/ad', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: activeQFile.id, kind: 'direct', gate_id: how.gate_id || '', initData: INIT_DATA})});
-                        const d = await res.json();
-                        if (d && d.ok) { qMarkUnlocked('✅ আনলক হয়েছে — ফাইল অটোমেটিক পাঠানো হয়েছে!'); sendFileRequest(activeQFile.id, true); }
-                        else showToast(d && d.msg === 'wait' ? '⏳ একটু অপেক্ষা করুন — আবার চেষ্টা করুন' : '⚠️ আনলক করা যায়নি', false);
-                    } catch(e) { showToast('⚠️ নেটওয়ার্ক সমস্যা', false); }
-                    return;
-                }
-                // মনিটেক চলেনি → old-adModal ফ্লো (⚠️ সতর্কতা! মোডাল → বিজ্ঞাপন খুলুন → ফিরতেই ফাইল+আনলক)
+            /* 🆕 ১৯শ রাউন্ড (মালিকের হুকুম — মনিটেক = ডাইরেক্ট-লিঙ্কের সেম সিস্টেম):
+               অপশনে ক্লিক → old-সতর্কতা-মোডাল ("বিজ্ঞাপন দেখুন") → "📺 বিজ্ঞাপন দেখুন" ক্লিকে
+               মিনি-অ্যাপের ভিতরেই মনিটেক-অ্যাড চলবে → শেষ করে বন্ধ করলে সাথে সাথে
+               আনলক-সেভ + ফাইল ডেলিভারি — ডাউনলোড-বাটনগুলোর তালাও সাথে সাথে খুলে যাবে */
+            function qUnlockMonetag() {
                 activeFileId = String(activeQFile.id || ''); activeIsAdult = !!activeQFile.adult;
                 adGatePurpose = 'file_q';
                 resetAdModal();
+                adMonetagFlow = true;
+                document.getElementById('adStepText').innerHTML = 'নিচের বাটনে ক্লিক করলেই <b>এখানেই</b> বিজ্ঞাপন চলবে — বিজ্ঞাপন শেষ করে বন্ধ করলে সাথে সাথেই আনলক হয়ে ফাইল চলে আসবে!';
+                document.getElementById('adClickBtn').innerText = '📺 বিজ্ঞাপন দেখুন';
                 document.getElementById('adModal').style.display = 'flex';
             }
             function qUnlockDirect() {
@@ -7059,7 +7074,8 @@ async def web_ui(request: Request):
                 if (adGatePurpose !== 'file') {
                     if (typeof unlockState !== 'undefined') { unlockState.busy = false; renderUnlockZone(); }
                     adGatePurpose = 'file';
-                } else { try { openDownloadModal(); } catch(e) {} }
+                }
+                /* 🛠 ডাউনলোড-লিস্ট এখন মুভি-পেজেই — ব্যাক = শুধু মোডাল বন্ধ */
             }
             
             // 🎲 র‍্যান্ডম লিংক পিক: প্রতিবার ক্লিকে পুল থেকে র‍্যান্ডম লিংক সিলেক্ট হয় —
@@ -7196,6 +7212,37 @@ async def web_ui(request: Request):
             async function openAdLink() {
                 if (gateOpening) return; gateOpening = true;
                 document.getElementById('adClickBtn').style.display = 'none';
+                /* 🆕 মনিটেক-ফ্লো (ডাইরেক্ট-লিঙ্কের সেম সিস্টেম): সতর্কতা-মোডালের "📺 বিজ্ঞাপন দেখুন"
+                   ক্লিক → মিনি-অ্যাপের ভিতরেই মনিটেক-অ্যাড → শেষ হলে সাথে সাথে আনলক + ফাইল।
+                   মনিটেক না চললে সাধারণ "বিজ্ঞাপন খুলুন" মোডে ফিরিয়ে দেওয়া হয় — আটকায় না। */
+                if (adMonetagFlow) {
+                    adMonetagFlow = false;
+                    let how = null;
+                    try { how = await runMonetagRewarded('file_unlock', activeFileId, activeIsAdult); } catch(eM) { how = null; }
+                    if (how && (how.how === 'code' || how.how === 'direct')) {
+                        gateOpening = false;
+                        closeModal('adModal');
+                        const _kind = (how.how === 'direct') ? 'direct' : 'monetag';
+                        try {
+                            const d = await _fetchJsonRetry('/api/web/unlock/file/ad', {movie_id: activeFileId, kind: _kind, gate_id: (how.gate_id || ''), initData: INIT_DATA}, 4);
+                            if (d && d.ok) {
+                                markFilesUnlocked([activeFileId]);
+                                if (activeQFile) qMarkUnlocked('✅ আনলক হয়েছে — ফাইল অটোমেটিক পাঠানো হয়েছে!');
+                                sendFileRequest(activeFileId, true);
+                                return;
+                            }
+                        } catch(e2) {}
+                        sendFileRequest(activeFileId);  // সেভ ফেল হলেও গেট/আনলক সার্ভারে থাকলে ফাইল যাবে; না হলে সাধারণ অ্যাড-মোডাল (কোনো ভয়ের এলার্ট নেই)
+                        return;
+                    }
+                    /* মনিটেক চলেনি → মোডাল সাধারণ ডাইরেক্ট-লিঙ্ক মোডে ফিরিয়ে দাও (আরেক ক্লিক) */
+                    gateOpening = false;
+                    adGatePurpose = 'file_q';
+                    resetAdModal();
+                    document.getElementById('adClickBtn').style.display = 'block';
+                    document.getElementById('adClickBtn').innerText = 'বিজ্ঞাপন খুলুন';
+                    return;
+                }
                 try {
                     // 🛡️ লিংক + gate_id সার্ভার থেকেই আসে (র‍্যান্ডম, no-repeat) — ক্লায়েন্টে লিংক বদলানোর সুযোগ নেই
                     /* 🆕 ১৮শ রাউন্ড (মালিকের "অ্যাডস দেখা শেষে ফেল মারছে" ফিক্স): গেট-ফ্লো purpose অনুযায়ী —
@@ -7274,17 +7321,18 @@ async def web_ui(request: Request):
                         if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
                         try { localStorage.removeItem('mb_adgate_pend'); } catch(eP) {}
                         if (adGatePurpose === 'file_q') {
+                            /* 🛠 ফিক্স (মালিকের হুকুম): অ্যাড শেষ হতেই সতর্কতা-মোডাল বন্ধ → আনলক-সেভ + ফাইল
+                               সাথে সাথে — কোনো এক্সট্রা ক্লিক/আটকে-থাকা নেই (old-রিপোর হুবহু ফ্লো) */
+                            closeModal('adModal');
                             try {
-                                /* 🛠 ফিক্স: আনলক-সেভও নেটওয়ার্ক-রিট্রাইয়ে — সফল হলেই তালা খোলা + ফাইল সেন্ড (old-ফ্লো)।
-                                   ফেল হলেও ভেরিফাইড গেট ১৫ মিনিট সার্ভারে থাকে — সতর্কতা-মোডালে ফেলে রাখা হয় না */
                                 const d = await _fetchJsonRetry('/api/web/unlock/file/ad', {movie_id: activeFileId, kind: 'direct', gate_id: _gid, initData: INIT_DATA}, 4);
                                 if (d && d.ok) {
+                                    markFilesUnlocked([activeFileId]);
                                     if (activeQFile) qMarkUnlocked('✅ আনলক হয়েছে — ফাইল অটোমেটিক পাঠানো হয়েছে!');
                                     sendFileRequest(activeFileId, true);  // 📡 old-ফ্লো: ফিরতেই অটো-ফাইল
                                 } else {
-                                    hideSending();
-                                    showToast('⏳ আনলক সেভ হয়নি — কয়েক সেকেন্ডে আবার চেষ্টা হবে...', false);
-                                    setTimeout(function() { try { sendFileRequest(activeFileId, true); } catch(e3) {} }, 2500);
+                                    // সেভ ফেল হলেও ভেরিফাইড গেট সার্ভারে থাকে (১৫ মিনিট) → ফাইল যাবেই
+                                    sendFileRequest(activeFileId, true);
                                 }
                             } catch(e2) {
                                 // 🛠 নেটওয়ার্ক পুরোপুরি ফেল → চুপচাপ ফাইল-সেন্ডে ফলব্যাক (গেট ভেরিফাইড — ফাইল যাবে)
@@ -7294,26 +7342,33 @@ async def web_ui(request: Request):
                         }
                         if (adGatePurpose === 'unlock_count') {
                             hideSending();
+                            /* 🛠 ফিক্স (মালিকের স্ক্রিনশট-৪): অ্যাড দেখে ফিরতেই সতর্কতা-মোডাল **অটো-বন্ধ** —
+                               কাউন্ট সাথে সাথে বাড়ে (১/৮ → ২/৮), পরের অ্যাড-বাটন সাথে সাথে চালু।
+                               "ব্যাক — ডাউনলোড লিংকে ফিরুন" চেপে কাউন্ট দেখার দিন শেষ! */
+                            closeModal('adModal'); resetAdModal();
+                            unlockState.busy = false;
                             try {
                                 const d = await _fetchJsonRetry('/api/web/unlock/ad', {movie_id: unlockState.movieId, initData: INIT_DATA, gate_id: _gid}, 4);
                                 if (d && d.ok) {
                                     unlockState.n = d.n; unlockState.target = d.target;
                                     if (d.unlocked) {
-                                        unlockState.unlocked = true; unlockState.busy = false;
+                                        unlockState.unlocked = true;
+                                        try { markFilesUnlocked((activeDetailMovie.files || []).map(function(f) { return f.id; })); } catch(eM) {}
                                         renderUnlockZone();
-                                        showPulldown('🎉 আপনি সফলভাবে ' + bnNum(d.target) + 'টি অ্যাড সম্পন্ন করেছেন! <b>আপনার সবগুলো ফাইল আনলক হয়ে গেছে</b> — এখন যেকোনো কোয়ালিটি/এপিসোড ক্লিক করলেই সব ফাইল একসাথে পেয়ে যাবেন। ডাউনলোড করে নিন!', 'ok');
+                                        showPulldown('🎉 <b>সবগুলো ফাইল আনলক হয়ে গেছে</b> — এখন যেকোনো কোয়ালিটি ক্লিক করলেই সব ফাইল একসাথে পাবেন!', 'ok');
                                     } else {
                                         renderUnlockZone();
-                                        showPulldown('✅ অ্যাড কাউন্ট ' + bnNum(d.n) + ' সফল হয়েছে! 👉 এখন <b>অ্যাড কাউন্ট ' + bnNum(d.n + 1) + '</b> দেখুন — নিচের বিজ্ঞাপন-বাটনে ক্লিক করুন।', 'ok');
+                                        showPulldown('✅ অ্যাড কাউন্ট ' + bnNum(d.n) + ' সফল! 👉 এখন <b>অ্যাড কাউন্ট ' + bnNum(d.n + 1) + '</b> দেখুন।', 'ok');
                                     }
                                 } else {
-                                    unlockState.busy = false; renderUnlockZone();
+                                    renderUnlockZone();
                                     tg.showAlert('⚠️ অ্যাড-কাউন্ট হয়নি — আবার অ্যাড খুলে চেষ্টা করুন।');
                                 }
-                            } catch(e2) { unlockState.busy = false; renderUnlockZone(); }
+                            } catch(e2) { renderUnlockZone(); }
                             adGatePurpose = 'file'; return;
                         }
                         if (adGatePurpose === 'adcoin') {
+                            closeModal('adModal'); resetAdModal();  /* 🛠 ফিরতেই মোডাল বন্ধ — কয়েন টোস্ট সাথে সাথে দেখা যাবে */
                             try {
                                 const d = await _fetchJsonRetry('/api/web/coins/adcollect', {initData: INIT_DATA, kind: 'direct', gate_id: _gid}, 4);
                                 if (d && d.ok) {
@@ -7445,6 +7500,8 @@ async def web_ui(request: Request):
                     const data = await _fetchJsonRetry('/api/send', {userId: uid, movieId: fileId, initData: INIT_DATA}, 5);
                     sendFileRetryN = 0;
                     if (data.ok) {
+                        /* 🛠 ডেলিভারি সফল = ফাইল আনলকড — বাটনের তালা সাথে সাথে খোলা (সব-ফাইল ডেলিভারিতে সবগুলো) */
+                        try { markFilesUnlocked([String(fileId)].concat(data.all_files ? (activeDetailMovie.files || []).map(function(f) { return f.id; }) : [])); } catch(eM) {}
                         // ✅ ফাইল বট-ইনবক্সে চলে গেছে → সরাসরি বট-চ্যাটে নিয়ে যাওয়া হবে + মিনি অ্যাপ অটো-ক্লোজ।
                         // 🔗 ডিপ-লিংকে কোনো ?start= পে-লোড নেই — চ্যাটের ইনপুটে "/start f_..." কমান্ড আর দেখা যাবে না
                         // (মালিকের নির্দেশ)। ফাইল আগেই /api/send দিয়ে ডেলিভারি হয়ে গেছে — ইউজার বট-চ্যাটে
@@ -9432,6 +9489,12 @@ async def web_details(movie_id: str, uid: int = 0):
             unlocked_ids = []
             async for u in db.user_unlocks.find({"user_id": uid, "unlocked_at": {"$gt": time_limit}}):
                 unlocked_ids.append(u["movie_id"])
+            # 🛠 ফিক্স (মালিকের স্ক্রিনশট-১ — "আনলক করেও আবার লক দেখায়"): পারমানেন্ট আনলকও
+            #    (প্রতি-কোয়ালিটি unlocked_files + সব-আনলক unlocked_movies) এখানেই দেখাবে —
+            #    নাহলে আনলক করা 480p মুভি-পেজে আবার ঢুকলে লক দেখাত
+            _udoc = await db.users.find_one({"user_id": uid}, {"unlocked_files": 1, "unlocked_movies": 1}) or {}
+            unlocked_ids += [str(x) for x in (_udoc.get("unlocked_files") or [])]
+            unlocked_ids += [str(x) for x in (_udoc.get("unlocked_movies") or [])]
             for f in m["files"]: f["is_unlocked"] = f["id"] in unlocked_ids
         await attach_series_tags([m])  # 🏷️ NEW/END ট্যাগ এমবেড
         title = m["_id"]
