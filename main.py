@@ -301,6 +301,9 @@ async def init_db():
     await db.movie_alerts.create_index("title_norm")
     # 📩 মুভি রিকোয়েস্ট (নতুন ফিচার): ইউজারের চাওয়া মুভি — অ্যাডমিন প্যানেলের "রিকোয়েস্ট" ট্যাবে দেখা যায়
     await db.movie_requests.create_index([("status", 1), ("created_at", -1)])
+    # 📢 ব্রডকাস্ট-ম্যানেজার (মালিকের নতুন নির্দেশ): প্রতিটা ব্রডকাস্ট-রেকর্ড + ২৪ ঘণ্টার auto-purge ইনডেক্স
+    await db.broadcasts.create_index([("created_at", -1)])
+    await db.broadcasts.create_index("expires_at")
     # ⏰ শিডিউল-সিস্টেম (মালিকের নতুন ফিচার): শিডিউল করা আপলোড — সময় হলে অটো-পাবলিশ (সিরিয়াল কিউ)
     await db.scheduled_posts.create_index([("status", 1), ("created_at", 1)])
     await db.scheduled_posts.create_index("publish_at")
@@ -401,7 +404,10 @@ async def seed_default_ads():
                     # 🆕 মালিকের ১১শ রাউন্ড: প্রতি-কোয়ালিটি কয়েন ১০, বিজ্ঞাপন-কয়েন ৫×৩/দিন → ১২ ঘণ্টা কুলডাউন,
                     # ডাইরেক্ট-লিংক গেট চালু — সব অ্যাডমিন-প্যানেল থেকে বদলানো যায়
                     "coin_per_quality": 10, "adcoin_reward": 5, "adcoin_daily": 3, "adcoin_cooldown_h": 12,
-                    "direct_ads_enabled": True}
+                    "direct_ads_enabled": True,
+                    # 🆕 মালিকের নতুন নির্দেশ: রিকোয়েস্ট-নোটিফিকেশন "খুলে দেখুন" → মুভি-কার্ড দেখানোর পর
+                    # এই সেকেন্ড পরে নোটিফিকেশন + কার্ড দুটোই অটো-ডিলিট (প্যানেল থেকে বদলানো যায়)
+                    "req_del_sec": 15}
         for key, val in defaults.items():
             cfg = await db.settings.find_one({"id": key})
             if not cfg:
@@ -511,6 +517,19 @@ async def broadcast_queue_worker():
             print(f"Queue Worker Error: {e}")
             await asyncio.sleep(5)
 
+async def broadcast_purge_worker():
+    """🧹 মালিকের নতুন নির্দেশ (ব্রডকাস্ট-ম্যানেজার): ব্রডকাস্ট-রেকর্ড expires_at (created_at + bcast_del
+    ঘণ্টা, ডিফল্ট ২৪) পার হলে অ্যাডমিন-প্যানেলের লিস্ট থেকেও অটো-ডিলিট হবে — ইউজারের চ্যাটের মেসেজ
+    auto_delete_worker-ই মুছে দেয়, এখানে শুধু রেকর্ড পার্জ। bcast_del=0 (অফ) হলে expires_at নাই —
+    রেকর্ড চিরতরে থাকবে (মালিক চাইলে প্যানেল থেকে ম্যানুয়ালি মুছবেন)।"""
+    while True:
+        try:
+            now = datetime.datetime.utcnow()
+            await db.broadcasts.delete_many({"expires_at": {"$ne": None, "$lte": now}})
+        except Exception:
+            pass
+        await asyncio.sleep(600)  # ১০ মিনিট পরপর চেক
+
 # স্টার্টআপ ইভেন্ট
 @app.on_event("startup")
 async def on_startup():
@@ -537,6 +556,7 @@ async def on_startup():
             print(f"Menu button set failed: {e}")
     asyncio.create_task(auto_delete_worker())
     asyncio.create_task(broadcast_queue_worker())
+    asyncio.create_task(broadcast_purge_worker())  # 📢 ব্রডকাস্ট-রেকর্ড ২৪ ঘণ্টা পর auto-purge (মালিকের নতুন নির্দেশ)
     asyncio.create_task(auto_lock_worker())
     asyncio.create_task(schedule_worker())  # ⏰ শিডিউল-কিউ ওয়ার্কার (মালিকের নতুন শিডিউল-সিস্টেম)
     asyncio.create_task(self_pinger()) # ✅ এই লাইনটা যোগ করো
@@ -2971,6 +2991,10 @@ async def schedule_worker():
 
 async def run_movie_broadcast(data, selected_cats, admin_id, movie_id=None):
     bcast_success = 0
+    # 📢 মালিকের নতুন নির্দেশ (ব্রডকাস্ট-ম্যানেজার): কোন ইউজারের চ্যাটে কোন মেসেজ গেল — রেকর্ড হবে,
+    # যাতে অ্যাডমিন প্যানেলের "ব্রডকাস্ট" ট্যাব থেকে এডিট/ডিলিট করলে সব ইউজারের চ্যাটেও হয়
+    bcast_delivered = []
+    bcast_attempted = 0
     tg_cfg = await db.settings.find_one({"id": "tg_link"})
     tg_link = tg_cfg.get("url", "https://t.me/addlist/MwbWNafSFK4yZjhl") if tg_cfg else "https://t.me/addlist/MwbWNafSFK4yZjhl"
     link_18 = "https://t.me/+W5V9-mn08jMyYTE1"
@@ -3008,12 +3032,15 @@ async def run_movie_broadcast(data, selected_cats, admin_id, movie_id=None):
 
     async for u in db.users.find():
         try:
+            bcast_attempted += 1
             if has_poster:
                 sent_msg = await bot.send_photo(u['user_id'], photo=data["photo_id"], caption=bcast_text, reply_markup=bcast_markup, parse_mode="HTML")
             else:
                 sent_msg = await bot.send_message(u['user_id'], bcast_text, reply_markup=bcast_markup, parse_mode="HTML")
             if delete_at:
                 await db.auto_delete.insert_one({"chat_id": u['user_id'], "message_id": sent_msg.message_id, "delete_at": delete_at})
+            if getattr(sent_msg, "message_id", None):
+                bcast_delivered.append({"u": u['user_id'], "m": sent_msg.message_id})
             bcast_success += 1
             await asyncio.sleep(0.05) # ১ লাখ ইউজারের জন্য স্পিড বাড়ানো হয়েছে
         except TelegramRetryAfter as e:
@@ -3026,6 +3053,8 @@ async def run_movie_broadcast(data, selected_cats, admin_id, movie_id=None):
                     sent_msg = await bot.send_message(u['user_id'], bcast_text, reply_markup=bcast_markup, parse_mode="HTML")
                 if delete_at:
                     await db.auto_delete.insert_one({"chat_id": u['user_id'], "message_id": sent_msg.message_id, "delete_at": delete_at})
+                if getattr(sent_msg, "message_id", None):
+                    bcast_delivered.append({"u": u['user_id'], "m": sent_msg.message_id})
                 bcast_success += 1
             except: pass
         except: pass
@@ -3034,6 +3063,20 @@ async def run_movie_broadcast(data, selected_cats, admin_id, movie_id=None):
         del_note = f"\n⏳ নোটিফিকেশনগুলো <b>{bcast_hours} ঘণ্টা</b> পর অটো-ডিলিট হবে।" if bcast_hours > 0 else ""
         await bot.send_message(admin_id, f"✅ <b>{data['title']}</b> এর ব্রডকাস্ট শেষ!\n\nসফলভাবে পাঠানো হয়েছে: <b>{bcast_success}</b> জনকে।{del_note}", parse_mode="HTML")
     except: pass
+
+    # 📢 মালিকের নতুন নির্দেশ (ব্রডকাস্ট-ম্যানেজার): প্রতিটা ব্রডকাস্ট রেকর্ড হবে —
+    # অ্যাডমিন প্যানেলের "ব্রডকাস্ট" ট্যাব থেকে দেখা / এডিট / সব-ইউজার-থেকে-ডিলিট করা যাবে।
+    # • যে ইউজারের কাছে পোস্ট যায়নি (ব্লক/বন্ধ) তার কপি-রেকর্ড থাকবে না → প্যানেলের লিস্টেও থাকবে না
+    # • bcast_del ঘণ্টা (ডিফল্ট ২৪) পর ইউজারের চ্যাট থেকে মেসেজ অটো-ডিলিট হলে রেকর্ডও auto-purge হবে
+    try:
+        await db.broadcasts.insert_one({
+            "created_at": now, "admin_id": admin_id, "btype": "movie",
+            "title": str(data.get("title") or ""), "content_type": "photo" if has_poster else "text",
+            "file_id": (data.get("photo_id") if has_poster else None), "caption": bcast_text,
+            "total": bcast_attempted, "success": bcast_success, "failed": max(0, bcast_attempted - bcast_success),
+            "delivered": bcast_delivered, "expires_at": delete_at})
+    except Exception as _be:
+        print(f"⚠️ broadcast record error: {_be}")
 
     # 🎉 মালিকের ১১শ রাউন্ড (স্ক্রিনশট-৮): রিকোয়েস্ট-ম্যাচিং + নোটিফায়ার —
     # ইউজার মুভি রিকোয়েস্ট করেছিল, সেটা এখন আপলোড হয়ে গেলে রিকোয়েস্টকারীরা অটোমেটিকই
@@ -3104,8 +3147,9 @@ async def _send_request_alert(uid: int, mdoc: dict):
     """📩 একজন রিকোয়েস্টকারীকে মেনশন+পোস্টারসহ অ্যালার্ট — তিন জায়গা থেকেই ডাকা হয়:
     ① মুভি আপলোড হলে ② রিকোয়েস্ট করার সময়ই মুভি আগে থেকে থাকলে (অটো-ক্যাপচার)
     ③ অ্যাডমিন প্যানেলে রিকোয়েস্টে ডান চাপলে। মেসেজে ইউজারের @username মেনশন + সেম আপলোড করা
-    পোস্টার + ফুল-টাইটেল। 'খুলে দেখুন' চাপলে মুভি-কার্ড যাবে + এই মেসেজ ১০ সেকেন্ডে অটো-ডিলিট
-    (reqview হ্যান্ডলার); না খুললে মেসেজ চ্যাটেই থাকবে (মালিকের নির্দেশ)।"""
+    পোস্টার + ফুল-টাইটেল। 'খুলে দেখুন' চাপলে মুভি-কার্ড যাবে + নোটিফিকেশন ও মুভি-কার্ড দুটোই
+    অ্যাডমিন-প্যানেলে সেট করা সেকেন্ড পরে অটো-ডিলিট (req_del_sec, ডিফল্ট ১৫ — reqview হ্যান্ডলার);
+    না খুললে মেসেজ চ্যাটেই থাকবে (মালিকের নির্দেশ)।"""
     try:
         if not uid or not mdoc: return None
         mid = str(mdoc.get("_id") or "")
@@ -3125,10 +3169,9 @@ async def _send_request_alert(uid: int, mdoc: dict):
                  f"🎬 <b>{_title_safe}</b> অলরেডি আমাদের সার্ভারে দেওয়া হয়েছে ✅ — এখনই নিয়ে নিন!\n"
                  f"👇 নিচের বাটনে ক্লিক করে খুলে দেখুন।")
         kb = types.InlineKeyboardMarkup(inline_keyboard=[])
-        if APP_URL:
-            kb.inline_keyboard.append([types.InlineKeyboardButton(text="🟢 Watch Now", web_app=types.WebAppInfo(url=f"{APP_URL}?open={mid}"))])
-        else:
-            kb.inline_keyboard.append([types.InlineKeyboardButton(text="🟢 Watch Now", url=f"https://t.me/{BOT_USERNAME}?start=m_{mid}")])
+        # 🆕 মালিকের নতুন নির্দেশ: রিকোয়েস্ট-নোটিফিকেশনে সরাসরি "🟢 Watch Now" বাটন **থাকবে না** —
+        # শুধু "👁️ খুলে দেখুন" (চোখের আইকন) চাপলেই মুভি-কার্ড (পোস্টার + Watch Now) চলে আসবে;
+        # ইউজার না খুললে কিছুই অটো-ডিলিট হবে না।
         kb.inline_keyboard.append([types.InlineKeyboardButton(text="👁️ খুলে দেখুন", callback_data=f"reqview:{mid}")])
         kb.inline_keyboard.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=MAIN_CHANNEL_URL)])
         if mdoc.get("photo_id"):
@@ -3181,8 +3224,10 @@ async def notify_requesters_on_upload(data: dict, movie_id: str | None):
     except Exception as e:
         print(f"⚠️ notify_requesters_on_upload error: {e}")
 
-# 👁️ রিকোয়েস্ট-নোটিফিকেশনের "খুলে দেখুন": ইউজার খুলে দেখলো → মুভি-কার্ড সাথে সাথে + নোটিফিকেশন
-# মেসেজটা ১০ সেকেন্ড পরে অটো-ডিলিট (না খুললে মেসেজটা চ্যাটেই থেকে যাবে — মালিকের নির্দেশ)
+# 👁️ রিকোয়েস্ট-নোটিফিকেশনের "খুলে দেখুন" (মালিকের নতুন নির্দেশ): ইউজার খুলে দেখলেই মুভি-কার্ড সাথে সাথে
+# চলে আসবে, আর সেই মুহূর্ত থেকে টাইমার চালু — অ্যাডমিন-প্যানেলে সেট করা সেকেন্ড (req_del_sec, ডিফল্ট ১৫)
+# পরে **নোটিফিকেশন + মুভি-কার্ড দুটোই** অটো-ডিলিট হয়ে চ্যাট একদম ক্লিন থাকবে।
+# ইউজার যতক্ষণ না খুলে দেখবে, কোনো টাইমার চলবে না — নোটিফিকেশন চ্যাটেই থাকবে।
 @dp.callback_query(F.data.startswith("reqview:"))
 async def reqview_open_cb(c: types.CallbackQuery):
     movie_id = (c.data or "").split(":", 1)[1].strip()
@@ -3192,8 +3237,17 @@ async def reqview_open_cb(c: types.CallbackQuery):
         return await c.answer("⚠️ মেসেজটা খুঁজে পাওয়া যাচ্ছে না।", show_alert=True)
     uid = c.message.chat.id
     mid = c.message.message_id
-    await c.answer("✅ খুলে দেখা হয়েছে! এই মেসেজটা ১০ সেকেন্ড পরে অটো-ডিলিট হবে।", show_alert=True)
+    # ⏱️ অটো-ডিলিট সময় অ্যাডমিন-প্যানেলের "গেট সেটিংস → সিস্টেম টাইমার" থেকে কন্ট্রোলযোগ্য
+    # (req_del_sec — ৫ সেকেন্ড / ১০ / ১৫ / ৩০ / ১ মিনিট বা নিজের মতো; ডিফল্ট ১৫ সেকেন্ড)
+    try:
+        del_sec = int(await get_setting("req_del_sec", 15))
+    except Exception:
+        del_sec = 15
+    del_sec = max(5, min(600, del_sec))
+    _sec_bn = str(del_sec).translate(str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯"))
+    await c.answer(f"✅ খুলে দেখা হয়েছে! এখন {_sec_bn} সেকেন্ড পরে নোটিফিকেশন ও মুভি-কার্ড — দুটোই অটো-ডিলিট হবে।", show_alert=True)
     # 🎬 মুভি-কার্ড (পোস্টার + Watch Now) — ইউজার "দেখে ফেলছে", এরপর নোটিফিকেশনটার দরকার নেই
+    card_msg_id = None
     try:
         mdoc = await db.movies.find_one({"_id": ObjectId(movie_id)})
         if mdoc:
@@ -3210,16 +3264,23 @@ async def reqview_open_cb(c: types.CallbackQuery):
             card_kb.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=MAIN_CHANNEL_URL)])
             card_markup = types.InlineKeyboardMarkup(inline_keyboard=card_kb)
             if mdoc.get("photo_id"):
-                await bot.send_photo(uid, photo=mdoc["photo_id"], caption=card_text, parse_mode="HTML", reply_markup=card_markup)
+                _card_sent = await bot.send_photo(uid, photo=mdoc["photo_id"], caption=card_text, parse_mode="HTML", reply_markup=card_markup)
             else:
-                await bot.send_message(uid, card_text, parse_mode="HTML", reply_markup=card_markup, disable_web_page_preview=True)
+                _card_sent = await bot.send_message(uid, card_text, parse_mode="HTML", reply_markup=card_markup, disable_web_page_preview=True)
+            if getattr(_card_sent, "message_id", None):
+                card_msg_id = _card_sent.message_id
             await db.movies.update_one({"_id": ObjectId(movie_id)}, {"$inc": {"clicks": 1}})
     except Exception as _ce:
         print(f"⚠️ reqview card error: {_ce}")
-    # 🧹 নোটিফিকেশন-মেসেজ খুলে দেখা হয়েছে → বাটন সরিয়ে ১০ সেকেন্ড পরে অটো-ডিলিট
+    # 🧹 নোটিফিকেশন + মুভি-কার্ড — দুটোই del_sec সেকেন্ড পরে অটো-ডিলিট (মালিকের নতুন নির্দেশ)
     try:
         await bot.edit_message_reply_markup(chat_id=uid, message_id=mid, reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[]))
-        await _track_auto_delete(uid, mid, seconds=10)
+    except Exception:
+        pass
+    try:
+        await _track_auto_delete(uid, mid, seconds=del_sec)
+        if card_msg_id:
+            await _track_auto_delete(uid, card_msg_id, seconds=del_sec)
     except Exception:
         pass
 
@@ -3244,10 +3305,27 @@ async def execute_broadcast(m: types.Message, state: FSMContext):
     
     asyncio.create_task(run_manual_broadcast(m, prog_msg, m.from_user.id))
 
+def _bcast_file_id(m):
+    """📢 ব্রডকাস্ট-মেসেজের মিডিয়া file_id বের করা (প্যানেলের ব্রডকাস্ট-রেকর্ডে রাখার জন্য)"""
+    try:
+        t = m.content_type
+        if t == "photo": return m.photo[-1].file_id
+        if t == "video": return m.video.file_id
+        if t == "animation": return m.animation.file_id
+        if t == "document": return m.document.file_id
+        if t == "audio": return m.audio.file_id
+        if t == "video_note": return m.video_note.file_id
+        if t == "voice": return m.voice.file_id
+    except Exception:
+        pass
+    return None
+
 async def run_manual_broadcast(m, prog_msg, admin_id):
     total_users = await db.users.count_documents({})
     success = 0
     blocked = 0
+    # 📢 মালিকের নতুন নির্দেশ (ব্রডকাস্ট-ম্যানেজার): কোন ইউজারের চ্যাটে কোন কপি গেল — রেকর্ড হবে
+    _delivered = []
     # ⏳ মালিকের ৭ম রাউন্ড: ম্যানুয়াল ব্রডকাস্টও ব্যবহারকারীর চ্যাটে চিরতরে থাকবে না —
     # প্রতিটা কপি-মেসেজ auto_delete-এ রেকর্ড হবে (ডিফল্ট ২৪ ঘণ্টা, /setbcastdel দিয়ে কন্ট্রোলযোগ্য) —
     # auto_delete_worker সময় হলেই মুছে দেবে, ইউজারের বট-চ্যাট সবসময় ক্লিন থাকবে।
@@ -3260,10 +3338,24 @@ async def run_manual_broadcast(m, prog_msg, admin_id):
             # 📝 copy_to MessageId ফেরত দেয় — ওই message_id-টাই ২৪ ঘণ্টা পরে ডিলিট হবে
             if _del_at and getattr(_copied, "message_id", None):
                 await db.auto_delete.insert_one({"chat_id": u['user_id'], "message_id": _copied.message_id, "delete_at": _del_at})
+            if getattr(_copied, "message_id", None):
+                _delivered.append({"u": u['user_id'], "m": _copied.message_id})
             success += 1
             await asyncio.sleep(0.05)
         except:
             blocked += 1
+
+    # 📢 মালিকের নতুন নির্দেশ: ম্যানুয়াল ব্রডকাস্টও রেকর্ড হবে — অ্যাডমিন প্যানেলের "ব্রডকাস্ট" ট্যাব থেকে
+    # এডিট / সব-ইউজার-থেকে-ডিলিট করা যাবে। যে ইউজারের কাছে যায়নি তার কপি-রেকর্ড থাকবে না।
+    try:
+        await db.broadcasts.insert_one({
+            "created_at": datetime.datetime.utcnow(), "admin_id": admin_id, "btype": "manual",
+            "title": "📢 ম্যানুয়াল ব্রডকাস্ট", "content_type": str(m.content_type or "text"),
+            "file_id": _bcast_file_id(m), "caption": (m.caption or m.text or ""),
+            "total": total_users, "success": success, "failed": blocked,
+            "delivered": _delivered, "expires_at": _del_at})
+    except Exception as _be:
+        print(f"⚠️ broadcast record error: {_be}")
 
     stats_text = f"✅ <b>Broadcast Complete!</b>\n\n👥 Total Users: <b>{total_users}</b>\n✅ Successful: <b>{success}</b>\n🚫 Blocked Users: <b>{blocked}</b>"
     if bcast_hours > 0:
@@ -3421,6 +3513,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 <button class="tab-btn" data-tab="schedule" onclick="showTab('schedule', this)"><i class="fa-solid fa-clock"></i> শিডিউল</button>
                 <button class="tab-btn" data-tab="movies" onclick="showTab('movies', this)"><i class="fa-solid fa-film"></i> মুভি</button>
                 <button class="tab-btn" data-tab="requests" onclick="showTab('requests', this)"><i class="fa-solid fa-envelope-open-text"></i> রিকোয়েস্ট</button>
+                <button class="tab-btn" data-tab="broadcast" onclick="showTab('broadcast', this)"><i class="fa-solid fa-bullhorn"></i> ব্রডকাস্ট</button>
             </div>
         </div>
         <main>
@@ -3711,6 +3804,22 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                         </div>
                         <div class="sub" style="margin-top:8px;">লগ-চ্যানেলের Watch Now চাপলে ইউজার বটে START + পোস্টার-কার্ড পায় — সেই কার্ড (পুরনো ইউজারে /start-বাবলসহ) কত সেকেন্ড পরে অটো-ডিলিট হবে (৫ সেকেন্ড / ১০ সেকেন্ড / ৩০ সেকেন্ড / ১ মিনিট / ১০ মিনিট)।</div>
                     </div>
+                    <div class="card">
+                        <h3><i class="fa-solid fa-envelope-open-text" style="color:var(--acc2)"></i> রিকোয়েস্ট 'খুলে দেখুন' অটো-ডিলিট</h3>
+                        <div class="row" style="margin-top:6px; gap:10px;">
+                            <select id="reqDelSelect" style="padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.05); color:#fff; font-weight:700;" onchange="if(this.value!=='custom'){document.getElementById('reqDelInput').value=this.value;}">
+                                <option value="5">৫ সেকেন্ড</option>
+                                <option value="10">১০ সেকেন্ড</option>
+                                <option value="15">১৫ সেকেন্ড</option>
+                                <option value="30">৩০ সেকেন্ড</option>
+                                <option value="60">১ মিনিট</option>
+                                <option value="600">১০ মিনিট</option>
+                                <option value="custom">✍️ নিজের মতো</option>
+                            </select>
+                            <input type="number" id="reqDelInput" min="5" max="600" value="15" style="width:90px; padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.05); color:#fff; font-weight:700; text-align:center;"> <span style="font-weight:700;">সেকেন্ড</span>
+                        </div>
+                        <div class="sub" style="margin-top:8px;">রিকোয়েস্ট-নোটিফিকেশনে ইউজার <b>👁️ খুলে দেখুন</b> চাপলেই মুভি-কার্ড দেখানো হয় — সেই মুহূর্ত থেকে এই সময় গুনে <b>নোটিফিকেশন + মুভি-কার্ড দুটোই</b> অটো-ডিলিট হয়ে চ্যাট একদম ক্লিন থাকবে (৫/১০/১৫/৩০ সেকেন্ড — যা খুশি সেট করুন, ডিফল্ট ১৫)। ইউজার খুলে না দেখলে কিছুই ডিলিট হবে না।</div>
+                    </div>
                 </div>
                 <div class="row" style="margin-top:14px;">
                     <button class="btn btn-grad" onclick="saveTimers()"><i class="fa-solid fa-floppy-disk"></i> টাইমার সেটিংস সেভ করুন</button>
@@ -3774,10 +3883,35 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 <h2 class="sec-title"><i class="fa-solid fa-envelope-open-text"></i> মুভি রিকোয়েস্ট</h2>
                 <div style="padding:12px 15px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
                     <span style="font-size:12.5px; color:var(--mut);">ইউজাররা মিনি-অ্যাপের <b style="color:var(--acc)">📩 Request</b> বাটন থেকে যা চেয়েছে সব এখানে জমা হয় — নতুন রিকোয়েস্টে বটে মেসেজও যাবে।</span>
-                    <button class="btn btn-grad" onclick="loadRequests()"><i class="fa-solid fa-rotate"></i> রিফ্রেশ</button>
+                    <div class="row">
+                        <!-- 🗑 মালিকের নতুন নির্দেশ: রিফ্রেশের আগে "সব ডিলিট" — এক ক্লিকে সব রিকোয়েস্ট মুছে যাবে -->
+                        <button class="btn btn-del" onclick="reqDeleteAll()"><i class="fa-solid fa-trash-can"></i> সব ডিলিট</button>
+                        <button class="btn btn-grad" onclick="loadRequests()"><i class="fa-solid fa-rotate"></i> রিফ্রেশ</button>
+                    </div>
                 </div>
                 <div class="tbl-wrap"><table><thead><tr><th>মুভি</th><th>রিকোয়েস্টার</th><th>সময়</th><th>স্ট্যাটাস</th><th>অ্যাকশন</th></tr></thead>
                 <tbody id="reqTableBody"><tr><td colspan="5" class="empty">লোড হচ্ছে...</td></tr></tbody></table></div>
+            </section>
+
+            <!-- ═══════════════ 📢 BROADCAST MANAGER (মালিকের নতুন নির্দেশ — আলাদা লেআউট) ═══════════════
+                 বট থেকে যা ব্রডকাস্ট করা হয় (মুভি-পোস্ট বা /cast ম্যানুয়াল মেসেজ) সব এখানে জমা হয়:
+                 • ✏️ এডিট → রেকর্ড + সব ইউজারের চ্যাটের মেসেজও নতুন টেক্সটে বদলে যাবে
+                 • 🗑 ডিলিট → সব ইউজারের চ্যাট থেকে মেসেজ মুছে যাবে + রেকর্ড মুছবে
+                 • 🗑 সব ডিলিট → এক ক্লিকে সব ব্রডকাস্ট সব ইউজারের চ্যাট থেকে মুছে যাবে
+                 • যে ইউজারের কাছে ব্রডকাস্ট যায়নি তার কপি লিস্টে নেই → প্যানেলেও আসবে না;
+                   bcast_del ঘণ্টা (ডিফল্ট ২৪) পর রেকর্ডও এই লিস্ট থেকে অটো-মুছে যায় -->
+            <section id="sec-broadcast" class="sec">
+                <h2 class="sec-title"><i class="fa-solid fa-bullhorn"></i> ব্রডকাস্ট ম্যানেজার</h2>
+                <div style="padding:12px 15px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <span style="font-size:12.5px; color:var(--mut);">বট থেকে যা ব্রডকাস্ট করা হয়েছে (মুভি-পোস্ট বা ম্যানুয়াল মেসেজ) সব এখানে — <b style="color:var(--acc)">এডিট</b> করলে সব ইউজারের চ্যাটে টেক্সট বদলে যাবে, <b style="color:var(--bad)">ডিলিট</b> করলে সব ইউজারের চ্যাট থেকেই মুছে যাবে।</span>
+                    <div class="row">
+                        <button class="btn btn-ghost" onclick="loadBroadcasts()"><i class="fa-solid fa-rotate"></i> রিফ্রেশ</button>
+                        <button class="btn btn-del" onclick="bcastDeleteAll()"><i class="fa-solid fa-trash-can"></i> সব ডিলিট</button>
+                    </div>
+                </div>
+                <div class="note" style="margin-bottom:12px;">🧹 <b>অটো-ক্লিন (মালিকের নির্দেশ):</b> ব্রডকাস্ট-মেসেজ ইউজারের চ্যাট থেকে "লগ/ব্রডকাস্ট মেসেজ অটো-ডিলিট" সেটিংয়ের সময়ের পর (ডিফল্ট <b>২৪ ঘণ্টা</b>) নিজে নিজে মুছে যায় — তখন এই লিস্ট থেকেও রেকর্ডটা চলে যায়। যে ইউজারের কাছে ব্রডকাস্ট পৌঁছায়নি (ব্লক/বন্ধ) তার কপি লিস্টে থাকে না, তাই ওই রেকর্ড প্যানেলে আসবেই না। চাইলে এখনই ম্যানুয়ালি এডিট/ডিলিট করতে পারেন — ডিলিট করলে সব ইউজারের চ্যাট থেকেও মুছে যাবে।</div>
+                <div class="tbl-wrap"><table><thead><tr><th>সময়</th><th>ধরন</th><th>কনটেন্ট</th><th>পৌঁছেছে / ব্যর্থ</th><th>অ্যাকশন</th></tr></thead>
+                <tbody id="bcastTableBody"><tr><td colspan="5" class="empty">লোড হচ্ছে...</td></tr></tbody></table></div>
             </section>
         </main>
 
@@ -3829,6 +3963,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 if (name === 'ads') fetchConfig();
                 if (name === 'gate') { fetchConfig(); loadSeriesPerPage(); }  // 🎬 সিরিজ পেজিনেশন সেটিং-ও লোড
                 if (name === 'gate') { loadAdminContact(); loadDisplaySettings(); }  // 🎧 অ্যাডমিন কন্টাক্ট + 🧭 ডিসপ্লে সেটিংস-ও লোড
+                if (name === 'broadcast') loadBroadcasts();  // 📢 ব্রডকাস্ট ট্যাব খুললেই লোড (মালিকের নতুন নির্দেশ)
                 if (name === 'requests') loadRequests();  // 📩 রিকোয়েস্ট ট্যাব খুললেই লোড (নতুন)
                 if (name === 'schedule') loadSchedule();  // ⏰ শিডিউল ট্যাব খুললেই লোড (মালিকের নতুন শিডিউল-সিস্টেম)
                 if (name === 'live') loadLiveStats();  // 📊 ১১শ রাউন্ড: লাইভ-স্ট্যাট ট্যাব
@@ -3983,10 +4118,11 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 document.getElementById('adcoinRewardInp').value = d.adcoin_reward || 5;
                 document.getElementById('adcoinDailyInp').value = d.adcoin_daily || 3;
                 document.getElementById('adcoinCooldownInp').value = d.adcoin_cooldown_h || 12;
-                // 🆕 সিস্টেম-টাইমার (মালিকের নতুন নির্দেশ): ফাইল-ডিলিট / ব্রডকাস্ট-ডিলিট / কার্ড-ডিলিট
+                // 🆕 সিস্টেম-টাইমার (মালিকের নতুন নির্দেশ): ফাইল-ডিলিট / ব্রডকাস্ট-ডিলিট / কার্ড-ডিলিট / রিকোয়েস্ট-খুলে-দেখুন ডিলিট
                 document.getElementById('delMinInput').value = d.del_minutes || 60;
                 document.getElementById('bcastHrInput').value = (d.bcast_hours === 0 || d.bcast_hours) ? d.bcast_hours : 24;
                 document.getElementById('startCardInput').value = d.start_card_sec || 30;
+                document.getElementById('reqDelInput').value = d.req_del_sec || 15;
                 fetchMonetag();
             } catch(e) {} }
 
@@ -3995,10 +4131,12 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 const dm = parseInt(document.getElementById('delMinInput').value) || 60;
                 const bh = parseInt(document.getElementById('bcastHrInput').value) || 0;
                 const sc = parseInt(document.getElementById('startCardInput').value) || 30;
+                const rd = parseInt(document.getElementById('reqDelInput').value) || 15;
                 if (dm < 1) { showToast('⚠️ ফাইল-ডিলিট অন্তত ১ মিনিট দিন', false); return; }
                 if (sc < 5) { showToast('⚠️ কার্ড-ডিলিট অন্তত ৫ সেকেন্ড দিন', false); return; }
+                if (rd < 5) { showToast('⚠️ রিকোয়েস্ট খুলে-দেখুন ডিলিট অন্তত ৫ সেকেন্ড দিন', false); return; }
                 try {
-                    const res = await fetch('/api/admin/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ del_minutes: dm, bcast_hours: bh, start_card_sec: sc }) });
+                    const res = await fetch('/api/admin/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ del_minutes: dm, bcast_hours: bh, start_card_sec: sc, req_del_sec: rd }) });
                     const d = await res.json();
                     if (d.ok) { showToast('✅ টাইমার সেটিংস সেভ হয়েছে! এখন থেকে নতুন সব ফাইল/পোস্ট নতুন সময়ে অটো-ডিলিট হবে', true); }
                     else showToast('❌ ' + (d.msg || 'সেভ করা যায়নি'), false);
@@ -4282,6 +4420,42 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 try { const res = await fetch('/api/admin/request/update', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id: id, title: nt.trim() }) }); const d = await res.json(); if (d.ok) { r.title = nt.trim(); renderRequests(); showToast('✅ টাইটেল বদলানো হয়েছে', true); } } catch(e) {} }
             async function reqDelete(id) { if (!confirm('এই রিকোয়েস্ট মুছবেন?')) return;
                 try { const res = await fetch('/api/admin/request/' + id, { method: 'DELETE' }); const d = await res.json(); if (d.ok) { allRequests = allRequests.filter(x => x._id !== id); renderRequests(); showToast('🗑️ মুছে ফেলা হয়েছে', true); } } catch(e) {} }
+
+            /* ═══ 📢 ব্রডকাস্ট ম্যানেজার (মালিকের নতুন নির্দেশ — আলাদা লেআউট) ═══ */
+            let allBcasts = [];
+            function _bcastTypeIcon(t) { return t === 'photo' ? '🖼️ ছবি' : (t === 'video' ? '🎥 ভিডিও' : (t === 'animation' ? '🎞 GIF' : (t === 'document' ? '📄 ফাইল' : (t === 'audio' ? '🎵 অডিও' : (t === 'video_note' ? '📹 ভিডিও-নোট' : (t === 'voice' ? '🎤 ভয়েস' : '💬 টেক্সট')))))); }
+            async function loadBroadcasts() { try { const res = await fetch('/api/admin/broadcasts'); allBcasts = await res.json(); renderBroadcasts(); } catch(e) { showToast('❌ ব্রডকাস্ট লোড ব্যর্থ', false); } }
+            function renderBroadcasts() { const tb = document.getElementById('bcastTableBody'); if (!tb) return;
+                if (!allBcasts.length) { tb.innerHTML = '<tr><td colspan="5" class="empty">এখনো কোনো ব্রডকাস্ট রেকর্ড নেই — বটে /cast দিয়ে বা মুভি আপলোড করে ব্রডকাস্ট করলে এখানে জমা হবে</td></tr>'; return; }
+                tb.innerHTML = allBcasts.map(function(b) {
+                    const cap = (b.caption || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+                    const prev = cap.length > 90 ? cap.slice(0, 90) + '…' : (cap || '(শুধু মিডিয়া-মেসেজ)');
+                    const ttl = b.btype === 'movie' ? '🎬 মুভি-পোস্ট' + (b.title ? '<br><small style="color:var(--mut)">' + b.title + '</small>' : '') : '📢 ম্যানুয়াল ব্রডকাস্ট';
+                    return '<tr>' +
+                        '<td><small style="color:var(--mut)">' + new Date(b.created_at).toLocaleString() + '</small></td>' +
+                        '<td><small>' + ttl + '</small></td>' +
+                        '<td style="max-width:320px;"><small>' + _bcastTypeIcon(b.content_type) + ' — ' + prev + '</small></td>' +
+                        '<td><span class="badge b-green">✅ ' + (b.success || 0) + '</span> <span class="badge b-red">🚫 ' + (b.failed || 0) + '</span></td>' +
+                        '<td><button class="btn btn-ghost btn-mini" onclick="bcastEdit(\'' + b._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-pen"></i> এডিট</button>' +
+                        '<button class="btn btn-del btn-mini" onclick="bcastDelete(\'' + b._id + '\')">🗑 ডিলিট</button></td></tr>'; }).join(''); }
+            // ✏️ ব্রডকাস্ট এডিট — সব ইউজারের চ্যাটের মেসেজও নতুন টেক্সটে বদলে যাবে (ম্যানুয়ালি, মালিকের নির্দেশ)
+            async function bcastEdit(id) { const b = allBcasts.find(x => x._id === id); if (!b) return;
+                const nv = prompt('✏️ ব্রডকাস্ট টেক্সট এডিট করুন (সব ইউজারের চ্যাটের মেসেজও বদলে যাবে):', b.caption || ''); if (nv === null || !nv.trim()) return;
+                try { const res = await fetch('/api/admin/broadcast/edit', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ id: id, caption: nv.trim() }) });
+                    const d = await res.json(); if (d.ok) { b.caption = nv.trim(); renderBroadcasts(); showToast('✅ এডিট হয়েছে — ' + (d.edited || 0) + ' জন ইউজারের মেসেজ আপডেট হয়েছে', true); } else showToast('❌ ' + (d.msg || 'এডিট হয়নি'), false); } catch(e) { showToast('❌ এরর', false); } }
+            // 🗑 এক ব্রডকাস্ট ডিলিট — সব ইউজারের চ্যাট থেকেও মুছে যাবে
+            async function bcastDelete(id) { if (!confirm('🗑 এই ব্রডকাস্টটি সব ইউজারের চ্যাট থেকে ডিলিট করবেন?')) return;
+                try { const res = await fetch('/api/admin/broadcast/' + id, { method: 'DELETE' }); const d = await res.json();
+                    if (d.ok) { allBcasts = allBcasts.filter(x => x._id !== id); renderBroadcasts(); showToast('🗑️ ডিলিট হচ্ছে — সব ইউজারের চ্যাট থেকেও মুছে যাবে (ব্যাকগ্রাউন্ডে)', true); } else showToast('❌ ' + (d.msg || 'ডিলিট হয়নি'), false); } catch(e) { showToast('❌ এরর', false); } }
+            // 🗑 এক ক্লিকে সব ব্রডকাস্ট ডিলিট (মালিকের নির্দেশ)
+            async function bcastDeleteAll() { if (!confirm('🗑 সব ব্রডকাস্ট এক ক্লিকে ডিলিট করবেন? সব ইউজারের চ্যাট থেকেও মুছে যাবে!')) return;
+                try { const res = await fetch('/api/admin/broadcasts', { method: 'DELETE' }); const d = await res.json();
+                    if (d.ok) { allBcasts = []; renderBroadcasts(); showToast('🗑️ ' + (d.count || 0) + 'টি ব্রডকাস্ট ডিলিট হচ্ছে — ব্যাকগ্রাউন্ডে সব ইউজারের চ্যাট থেকেও মুছে যাবে', true); } else showToast('❌ ' + (d.msg || 'ডিলিট হয়নি'), false); } catch(e) { showToast('❌ এরর', false); } }
+
+            /* ═══ 🗑 রিকোয়েস্ট "সব ডিলিট" (মালিকের নতুন নির্দেশ): এক ক্লিকে সব মুভি-রিকোয়েস্ট মুছে যাবে ═══ */
+            async function reqDeleteAll() { if (!confirm('🗑 সব মুভি রিকোয়েস্ট এক ক্লিকে ডিলিট করবেন? (আনডুন হবে না)')) return;
+                try { const res = await fetch('/api/admin/requests', { method: 'DELETE' }); const d = await res.json();
+                    if (d.ok) { allRequests = []; renderRequests(); showToast('🗑️ ' + (d.count || 0) + 'টি রিকোয়েস্ট ডিলিট হয়েছে', true); } else showToast('❌ ডিলিট হয়নি', false); } catch(e) { showToast('❌ এরর', false); } }
 
             /* ═══ BOOT ═══ */
             fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage(); loadDisplaySettings(); loadPinned(); loadAdminContact();  // 🎬 সিরিজ পেজিনেশন + 🧭 ডিসপ্লে সেটিংস + 📌 পিন লিস্ট + 🎧 অ্যাডমিন কন্টাক্ট বুটে লোড
@@ -10062,6 +10236,8 @@ async def admin_get_config(auth: bool = Depends(verify_admin)):
     _bd = await db.settings.find_one({"id": "bcast_del"})
     _bd_h = int(_bd.get("value", 24)) if _bd else 24
     _sc = int(await get_setting("start_card_del", 30))
+    # 🆕 মালিকের নতুন নির্দেশ: রিকোয়েস্ট "খুলে দেখুন" → নোটিফিকেশন+কার্ড অটো-ডিলিট সেকেন্ড (ডিফল্ট ১৫)
+    _rd = int(await get_setting("req_del_sec", 15))
     return {"ok": True, "links": links, "adult_links": alinks,
             "ad_wait": aw, "watch_wait": ww, "ad_count": ac, "banners_enabled": bool(banners),
             # 🆕 মালিকের ১১শ রাউন্ড: কয়েন-সেটিং + দুই গেটের সুইচ
@@ -10071,7 +10247,7 @@ async def admin_get_config(auth: bool = Depends(verify_admin)):
             "adcoin_cooldown_h": int(await get_setting("adcoin_cooldown_h", 12)),
             "direct_ads_enabled": bool(await get_setting("direct_ads_enabled", True)),
             # 🆕 সিস্টেম-টাইমার কন্ট্রোল — সব অ্যাডমিন প্যানেল থেকে বদলানো যায়
-            "del_minutes": _dt_m, "bcast_hours": _bd_h, "start_card_sec": _sc,
+            "del_minutes": _dt_m, "bcast_hours": _bd_h, "start_card_sec": _sc, "req_del_sec": _rd,
             "monetag": await monetag_get_cfg()}
 
 class AdminConfigModel(BaseModel):
@@ -10089,6 +10265,7 @@ class AdminConfigModel(BaseModel):
     del_minutes: int | None = None        # ইউজার পাওয়া ফাইল কত মিনিট পরে অটো-ডিলিট (/settime-এর সাথে সিঙ্ক)
     bcast_hours: int | None = None        # ব্রডকাস্ট/লগ মেসেজ কত ঘণ্টা পরে অটো-ডিলিট (/setbcastdel-এর সাথে সিঙ্ক)
     start_card_sec: int | None = None     # লগ-চ্যানেল Watch Now → স্টার্ট-কমান্ড পোস্টার-কার্ড কত সেকেন্ড পরে অটো-ডিলিট
+    req_del_sec: int | None = None        # 🆕 রিকোয়েস্ট "খুলে দেখুন" → নোটিফিকেশন+মুভি-কার্ড দুটোই কত সেকেন্ড পরে অটো-ডিলিট (ডিফল্ট ১৫)
 
 @app.post("/api/admin/config")
 async def admin_set_config(d: AdminConfigModel, auth: bool = Depends(verify_admin)):
@@ -10128,6 +10305,10 @@ async def admin_set_config(d: AdminConfigModel, auth: bool = Depends(verify_admi
         if d.start_card_sec is not None:
             v = max(5, min(600, int(d.start_card_sec)))  # ৫ সেকেন্ড – ১০ মিনিট
             await db.settings.update_one({"id": "start_card_del"}, {"$set": {"value": v}}, upsert=True)
+        # 🆕 সিস্টেম-টাইমার: রিকোয়েস্ট "খুলে দেখুন" → নোটিফিকেশন+মুভি-কার্ড ডিলিট (সেকেন্ড) — reqview_open_cb এই কী পড়ে
+        if d.req_del_sec is not None:
+            v = max(5, min(600, int(d.req_del_sec)))  # ৫ সেকেন্ড – ১০ মিনিট
+            await db.settings.update_one({"id": "req_del_sec"}, {"$set": {"value": v}}, upsert=True)
         return {"ok": True}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
@@ -11611,6 +11792,121 @@ async def admin_request_delete(rid: str, auth: bool = Depends(verify_admin)):
         return {"ok": True}
     except Exception:
         return {"ok": False}
+
+@app.delete("/api/admin/requests")
+async def admin_requests_delete_all(auth: bool = Depends(verify_admin)):
+    # 🗑 মালিকের নতুন নির্দেশ: রিকোয়েস্ট-ট্যাবে "সব ডিলিট" বাটন — এক ক্লিকে সব মুভি-রিকোয়েস্ট মুছে যাবে
+    # (একটা একটা করে মোছার ঝামেলা বাদ; একটা করে ডিলিটও আগের মতোই চলবে)
+    try:
+        res = await db.movie_requests.delete_many({})
+        return {"ok": True, "count": res.deleted_count}
+    except Exception:
+        return {"ok": False}
+
+# ==========================================
+# 📢 অ্যাডমিন-প্যানেল ব্রডকাস্ট-ম্যানেজার (মালিকের নতুন নির্দেশ — আলাদা লেআউট):
+#   GET    /api/admin/broadcasts      → সব ব্রডকাস্ট-রেকর্ড (নতুন-আগে, সর্বশেষ ১০০)
+#   POST   /api/admin/broadcast/edit  → টেক্সট/ক্যাপশন এডিট — সব ইউজারের চ্যাটের মেসেজও এডিট হবে
+#   DELETE /api/admin/broadcast/{id}  → এক ব্রডকাস্ট সব ইউজারের চ্যাট থেকে ডিলিট + রেকর্ড মুছবে
+#   DELETE /api/admin/broadcasts      → এক ক্লিকে সব ব্রডকাস্ট — সব ইউজারের চ্যাট থেকে ডিলিট
+# • যে ইউজারের কাছে ব্রডকাস্ট যায়নি (ব্লক/বন্ধ) তার কপি-রেকর্ড নেই → প্যানেলের লিস্টেও থাকবে না
+# • bcast_del ঘণ্টা (ডিফল্ট ২৪) পর রেকর্ড broadcast_purge_worker দিয়ে লিস্ট থেকেও অটো-মুছে যায়
+# ==========================================
+async def _bcast_delete_msgs(doc: dict):
+    """🗑 এক ব্রডকাস্টের সব ডেলিভার্ড-কপি ইউজারের চ্যাট থেকে মুছে দেয় + auto_delete-রেকর্ডও পরিষ্কার"""
+    delivered = doc.get("delivered") or []
+    done = 0
+    for ref in delivered:
+        try:
+            await db.auto_delete.delete_many({"chat_id": ref.get("u"), "message_id": ref.get("m")})
+        except Exception:
+            pass
+        try:
+            await bot.delete_message(chat_id=ref.get("u"), message_id=ref.get("m"))
+            done += 1
+        except Exception:
+            pass
+    print(f"🗑 ব্রডকাস্ট-ডিলিট (btype={doc.get('btype')}): {done}/{len(delivered)} ইউজারের চ্যাট থেকে মুছে ফেলা হয়েছে।")
+
+async def _bcast_edit_msgs(doc: dict, new_caption: str) -> int:
+    """✏️ এক ব্রডকাস্টের টেক্সট/ক্যাপশন সব ইউজারের চ্যাটে এডিট করে (best-effort — ব্লকড ইউজার বাদ)"""
+    delivered = doc.get("delivered") or []
+    ctype = doc.get("content_type") or "text"
+    ok = 0
+    for ref in delivered:
+        try:
+            if ctype == "text":
+                await bot.edit_message_text(chat_id=ref.get("u"), message_id=ref.get("m"), text=new_caption, parse_mode="HTML")
+            else:
+                await bot.edit_message_caption(chat_id=ref.get("u"), message_id=ref.get("m"), caption=new_caption, parse_mode="HTML")
+            ok += 1
+        except Exception:
+            pass
+    return ok
+
+@app.get("/api/admin/broadcasts")
+async def admin_get_broadcasts(auth: bool = Depends(verify_admin)):
+    # 📢 প্যানেলের "ব্রডকাস্ট" ট্যাব — সর্বশেষ ১০০টা রেকর্ড; বিশাল delivered-অ্যারে পাঠাই না
+    rows = await db.broadcasts.find({}).sort("created_at", -1).limit(100).to_list(100)
+    out = []
+    for r in rows:
+        r["_id"] = str(r["_id"])
+        r["delivered_count"] = len(r.get("delivered") or [])
+        r.pop("delivered", None)
+        out.append(r)
+    return out
+
+class BroadcastEditModel(BaseModel):
+    id: str
+    caption: str
+
+@app.post("/api/admin/broadcast/edit")
+async def admin_broadcast_edit(d: BroadcastEditModel, auth: bool = Depends(verify_admin)):
+    # ✏️ ব্রডকাস্ট এডিট: রেকর্ডের ক্যাপশন বদল + সব ইউজারের চ্যাটের মেসেজও নতুন টেক্সটে এডিট (best-effort)
+    new_cap = (d.caption or "").strip()
+    if not new_cap:
+        return {"ok": False, "msg": "খালি টেক্সট দেওয়া যাবে না"}
+    new_cap = new_cap[:4000]
+    try:
+        doc = await db.broadcasts.find_one({"_id": ObjectId(d.id)})
+        if not doc:
+            return {"ok": False, "msg": "ব্রডকাস্ট-রেকর্ড পাওয়া যায়নি"}
+        await db.broadcasts.update_one({"_id": doc["_id"]}, {"$set": {"caption": new_cap}})
+        edited = await _bcast_edit_msgs(doc, new_cap)
+        return {"ok": True, "edited": edited}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+
+@app.delete("/api/admin/broadcasts")
+async def admin_broadcast_delete_all(auth: bool = Depends(verify_admin)):
+    # 🗑 এক ক্লিকে সব ব্রডকাস্ট ডিলিট — মেসেজগুলো ব্যাকগ্রাউন্ডে সব ইউজারের চ্যাট থেকে মুছে যায়
+    try:
+        docs = await db.broadcasts.find({}).to_list(1000)
+        if not docs:
+            return {"ok": True, "count": 0, "messages": 0}
+        await db.broadcasts.delete_many({})
+        n_msgs = sum(len(d.get("delivered") or []) for d in docs)
+        asyncio.create_task(_bcast_delete_all_task(docs))
+        return {"ok": True, "count": len(docs), "messages": n_msgs}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+
+async def _bcast_delete_all_task(docs):
+    for d in docs:
+        await _bcast_delete_msgs(d)
+
+@app.delete("/api/admin/broadcast/{bid}")
+async def admin_broadcast_delete(bid: str, auth: bool = Depends(verify_admin)):
+    # 🗑 এক ব্রডকাস্ট ডিলিট: রেকর্ড সাথে সাথে মুছে যাবে, ইউজারের চ্যাটের কপিগুলো ব্যাকগ্রাউন্ডে মুছবে
+    try:
+        doc = await db.broadcasts.find_one({"_id": ObjectId(bid)})
+        if not doc:
+            return {"ok": False, "msg": "ব্রডকাস্ট-রেকর্ড পাওয়া যায়নি"}
+        await db.broadcasts.delete_one({"_id": doc["_id"]})
+        asyncio.create_task(_bcast_delete_msgs(doc))
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
 
 # ==========================================
 # ⏰ অ্যাডমিন-প্যানেল শিডিউল API (মালিকের নতুন শিডিউল-সিস্টেমের কন্ট্রোল):
