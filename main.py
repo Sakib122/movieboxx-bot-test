@@ -1148,10 +1148,11 @@ VIP_PLANS = {"1": (1, 50), "3": (3, 140), "7": (7, 310), "30": (30, 1100)}
 # • ডিফল্টে ৪টা অ্যাড (প্রতিটা ~১০ সেকেন্ড) দেখলে ওই মুভি/সিরিজের সব কোয়ালিটি আনলক (মালিক: "আমরা ৪টা অ্যাডস দেবো, ১০ সেকেন্ড করে")
 # • অ্যাডমিন মুভি-এডিটে প্রতি মুভি/সিরিজে অ্যাড-সংখ্যা ম্যানুয়ালি সেট করতে পারবেন (ads_required — একই টাইটেলের সব ডকে)
 # • ৩০ কয়েন দিলে সাথে সাথেই সব কোয়ালিটি আনলক; VIP ইউজার সবসময় আনলকড (গেট-ফ্রি)
-# • আনলক পার্মানেন্ট (user.unlocked_movies) — একবার আনলক করলে আবার অ্যাড দেখতে হবে না
+# • আনলক ২৪ ঘণ্টা পর্যন্ত (user.unlocked_movies + unlocked_movies_at) — ২৪ ঘণ্টা পর আবার লক
 DEFAULT_UNLOCK_ADS = 4
 UNLOCK_COINS_PRICE = 30
 UNLOCK_AD_MIN_GAP = 9  # ⏱️ পরপর দুই অ্যাড-কাউন্টের ন্যূনতম ফাঁক (সেকেন্ড) — ১০ সেকেন্ড নিয়মের সার্ভার-প্রহরী
+UNLOCK_TTL_HOURS = 24  # 🔓 মালিকের নিয়ম: বিজ্ঞাপন/কয়েন দিয়ে আনলক **২৪ ঘণ্টা** ফ্রি — তারপর আবার লক (VIP সবসময় আনলকড)
 # 🎁 মিষ্টি-বক্সের প্রাইজ-টেবিল (কয়েন, ওয়েট%): ৯২% সময় ৫–২০ কয়েন; ২৫ কয়েন ৬%, জ্যাকপট ৫০ মাত্র ২% —
 # মালিকের নির্দেশ: "২৫ কয়েনটা বেশিরভাগ দেওয়া যাবে না"
 _GIFT_PRIZES = [(5, 18), (8, 16), (10, 15), (12, 13), (15, 12), (18, 10), (20, 8), (25, 6), (50, 2)]
@@ -3744,10 +3745,12 @@ async def get_trending_movies():
             else:
                 g["_views"] += m.get("views") or 0
                 g["_clicks"] += m.get("clicks") or 0
-                have = {str(f.get("quality") or "") for f in g["files"]}
+                # 🛠 কোয়ালিটি-নরমালাইজ ডিডুপ: "1080p"/"1080P"/" 1080p " — একই কোয়ালিটি কার্ডে বারবার ঢুকবে না
+                have = {re.sub(r"\s+", " ", str(f.get("quality") or "").strip()).lower() for f in g["files"]}
                 for f in (m.get("files") or []):
-                    if str(f.get("quality") or "") not in have:
-                        g["files"].append(f); have.add(str(f.get("quality") or ""))
+                    _qn = re.sub(r"\s+", " ", str(f.get("quality") or "").strip()).lower()
+                    if _qn and _qn not in have:
+                        g["files"].append(f); have.add(_qn)
                 ca, cb = g.get("created_at"), m.get("created_at")
                 if cb and (not ca or cb > ca): g["created_at"] = cb
             _t2g[str(m.get("title") or "")] = g  # 🛠 সব টাইটেল-ভ্যারিয়েন্ট একই গ্রুপে ম্যাপ
@@ -3762,10 +3765,10 @@ async def get_trending_movies():
                 async for _d in db.movies.find({"title": {"$in": list(_t2g.keys())}}, {"title": 1, "quality": 1}):
                     _g = _t2g.get(str(_d.get("title") or ""))
                     if not _g: continue
-                    _have = {str(f.get("quality") or "") for f in _g["files"]}
-                    _q = str(_d.get("quality") or "")
-                    if _q and _q not in _have:
-                        _g["files"].append({"id": str(_d["_id"]), "quality": _q}); _have.add(_q)
+                    _have = {re.sub(r"\s+", " ", str(f.get("quality") or "").strip()).lower() for f in _g["files"]}
+                    _qn = re.sub(r"\s+", " ", str(_d.get("quality") or "").strip()).lower()
+                    if _qn and _qn not in _have:
+                        _g["files"].append({"id": str(_d["_id"]), "quality": str(_d.get("quality") or "").strip()}); _have.add(_qn)
         except Exception:
             pass
         # 🛠 মার্জ-শেষে র‍্যাংকিং: একই মুভির সব এন্ট্রির মোট ভিউ/ক্লিক দিয়ে টপ ১০ বাছাই —
@@ -6404,7 +6407,8 @@ async def web_ui(request: Request):
                     const d = await res.json();
                     if (!d || !d.movie) return;
                     // গ্রুপ করা আসল ডেটা দিয়ে আপডেট (ডিপ-লিংক/ট্রেন্ডিং থেকে এলেও পার্ট লিস্ট ঠিক থাকে)
-                    activeDetailMovie = Object.assign({}, d.movie, m);
+                    /* 🛠 সার্ভারের ফ্রেশ ডাটা (is_unlocked) প্রাধান্য পাবে — আনলক করা কোয়ালিটি পোস্টারে সাথে সাথে 🔓 দেখাবে */
+                    activeDetailMovie = Object.assign({}, m, d.movie);
                     /* 🛠 ফিক্স (মালিকের স্ক্রিনশট-১): মুভি খুললেই সার্ভারের ফ্রেশ আনলক-অবস্থা রেন্ডারে বসে —
                        আনলক করা 480p/720p আবার ঢুকলেও এখন 🔓 দেখাবে, আনলক-মোডাল আর আসবে না */
                     try { (d.movie.files || []).forEach(function(f) { if (f.is_unlocked) clientUnlockedFiles.add(String(f.id)); }); } catch(e2) {}
@@ -6634,7 +6638,7 @@ async def web_ui(request: Request):
                         <button class="unlock-ad-btn" id="unlockAdBtn" onclick="watchUnlockAd()" ${unlockState.busy ? 'disabled' : ''}>${unlockState.busy ? '⏳ অ্যাড দেখা চলছে...' : '▶ অ্যাড কাউন্ট ' + bnNum((unlockState.n || 0) + 1) + ' দেখুন (১০ সেকেন্ড)'}</button>
                         <button class="unlock-coin-btn" onclick="unlockWithCoins()">🪙 ${bnNum(unlockState.all_price || 30)} কয়েন সব কোয়ালিটি</button>
                     </div>
-                    <div class="unlock-sub">💎 VIP হলে সবসময় আনলকড — কোনো অ্যাড লাগবে না। আনলক একবার হলেই পারমানেন্ট!</div>
+                    <div class="unlock-sub">💎 VIP হলে সবসময় আনলকড — কোনো অ্যাড লাগবে না। আনলক ২৪ ঘণ্টা পর্যন্ত ফ্রি!</div>
                 </div>`;
             }
             // ▶ সব-আনলক অ্যাড — 🆕 ১১শ রাউন্ড (স্ক্রিনশট-৩): ব্লাইন্ড ১০-সেকেন্ড টাইমার বাদ; এখন
@@ -6645,24 +6649,50 @@ async def web_ui(request: Request):
                • কাউন্ট ২,৩,৪… = ডাইরেক্ট লিঙ্ক পুল থেকে সার্ভার-র‍্যান্ডম (রোটেশন)
                • প্রতি সফল কাউন্টে পুলডাউন: "✅ অ্যাড কাউন্ট N সফল!" → ৩ সে পরে "👉 এখন অ্যাড কাউন্ট N+১ দেখুন"
                • শেষ কাউন্টে: "🎉 সফল! সব ফাইল আনলক — যেকোনো কোয়ালিটি ক্লিক করলেই সব ফাইল একসাথে" */
+            /* 🛠 মালিকের নিয়ম (২০শ রাউন্ড): অ্যাডসে **ক্লিক করলেই কাউন্ট** — ফিরতেই "১ কাউন্ট"
+               দেখা যাবে + সাথে সাথে পরের অ্যাড। বিজ্ঞাপন = মনিটেক (in-app) অথবা ডাইরেক্ট লিঙ্ক —
+               মিক্স রোটেশন (দুটোই ঘুরে ঘুরে); 🔞 অ্যাডাল্টে শুধু অ্যাডাল্ট পুল। */
             function watchUnlockAd() {
                 if (unlockState.busy) return;
-                /* 🆕 ১৫শ রাউন্ড: হুবহু আগের (রিপো) ফ্লো — চাপলেই গেট; আগে-ফিরলে টোস্ট */
                 unlockState.busy = true; renderUnlockZone();
                 const isAdult = !!activeIsAdult;
-
-                async function runCount(n) {
-                    /* 🆕 ১৭শ রাউন্ড (মালিকের হুকুম — "লোডিং থাকে, ২-য় অ্যাডে যায় না" ফিক্স):
-                       old-রিপোর adModal ফ্লো হুবহু — মোডাল খুললেই **"বিজ্ঞাপন খুলুন" বাটন দৃশ্যমান**
-                       (কোনো লোডিং-আটকে নেই) → অ্যাড → সময় শেষে ফিরতেই সার্ভার-ভেরিফাই →
-                       কাউন্ট বাড়ে (1/4 → 2/4...) + "এখন অ্যাড কাউন্ট ২ দেখুন" প্রম্পট।
-                       ভেরিফাই-শেষের কাউন্ট-কল autoSendAfterAd-এর 'unlock_count' শাখায় (purpose)। */
-                    activeFileId = String(unlockState.movieId || ''); activeIsAdult = false;
+                (async function() {
+                    /* ১) ক্লিকেই কাউন্ট সার্ভারে বসে যায় */
+                    try {
+                        const res = await fetch('/api/web/unlock/ad', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: unlockState.movieId, initData: INIT_DATA})});
+                        const d = await res.json();
+                        if (d && d.ok) {
+                            unlockState.n = d.n; unlockState.target = d.target;
+                            if (d.unlocked) {
+                                unlockState.unlocked = true; unlockState.busy = false;
+                                try { markFilesUnlocked((activeDetailMovie.files || []).map(function(f) { return f.id; })); } catch(eM) {}
+                                renderUnlockZone();
+                                showPulldown('🎉 <b>সবগুলো ফাইল আনলক হয়ে গেছে</b> — এখন যেকোনো কোয়ালিটি ক্লিক করলেই সব ফাইল একসাথে পাবেন!', 'ok');
+                                return;
+                            }
+                            renderUnlockZone();  // কাউন্ট সাথে সাথে বাড়ে (১/৪ → ২/৪)
+                            showPulldown('✅ অ্যাড কাউন্ট ' + bnNum(d.n) + ' হয়ে গেছে! 👉 এখন <b>অ্যাড কাউন্ট ' + bnNum(d.n + 1) + '</b> এর বিজ্ঞাপন দেখুন', 'ok');
+                        } else {
+                            unlockState.busy = false; renderUnlockZone();
+                            showPulldown('⚠️ কাউন্ট হয়নি — ' + ((d && d.msg === 'wait') ? ('আবার ' + bnNum(d.remain || 0) + ' সেকেন্ড পরে চেষ্টা করুন') : 'আবার চেষ্টা করুন'), 'info');
+                            return;
+                        }
+                    } catch(e) { unlockState.busy = false; renderUnlockZone(); showPulldown('⚠️ নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন', 'info'); return; }
+                    /* ২) বিজ্ঞাপন: মনিটেক (in-app rewarded) অথবা ডাইরেক্ট লিঙ্ক — ৫০/৫০ মিক্স রোটেশন */
+                    if (!isAdult && monetagState.enabled && ((monetagState.codes || []).length || (monetagState.links || []).length) && Math.random() < 0.5) {
+                        try {
+                            await runMonetagRewarded('unlock_all', String(unlockState.movieId || ''), false);
+                            unlockState.busy = false; renderUnlockZone();
+                            showPulldown('📺 বিজ্ঞাপন দেখা শেষ! 👉 পরের কাউন্টের বিজ্ঞাপন দেখতে আবার চাপুন', 'ok');
+                            return;
+                        } catch(eM) { /* মনিটেক চলেনি → ডাইরেক্ট-লিঙ্ক গেট */ }
+                    }
+                    /* ৩) ডাইরেক্ট-লিঙ্ক গেট (old-সেম মোডাল): খুললেই "বিজ্ঞাপন খুলুন" বাটন */
+                    activeFileId = String(unlockState.movieId || ''); activeIsAdult = isAdult;
                     adGatePurpose = 'unlock_count';
                     resetAdModal();
                     document.getElementById('adModal').style.display = 'flex';
-            }
-            runCount((unlockState.n || 0) + 1);
+                })();
             }
             // 🪙 ৩০ কয়েনে সাথে সাথে সব কোয়ালিটি আনলক (অ্যাটমিক — সার্ভার কয়েন কাটে)
             async function unlockWithCoins() {
@@ -6674,8 +6704,10 @@ async def web_ui(request: Request):
                         if (typeof coinState !== 'undefined' && typeof d.coins === 'number') coinState.coins = d.coins;
                         const hb = document.getElementById('hdrCoinBal'); if (hb) hb.innerText = d.coins || 0;
                         try { markFilesUnlocked((activeDetailMovie.files || []).map(function(f) { return f.id; })); } catch(eM) {}
-                        showPulldown('🎉 ' + bnNum(d.price || 0) + ' কয়েন খরচ হয়েছে — <b>সব কোয়ালিটি আনলক</b>! এখন যেকোনো কোয়ালিটি ক্লিক করলেই সব ফাইল একসাথে পাবেন।', 'ok');
+                        showPulldown('🎉 ' + bnNum(d.price || 0) + ' কয়েন খরচ হয়েছে — <b>সব কোয়ালিটি আনলক</b>! ফাইলগুলো এখনই বটে পাঠানো হচ্ছে...', 'ok');
                         renderUnlockZone();
+                        /* 🛠 মালিকের নিয়ম: কয়েন দিতেই সাথে সাথে ফাইল — সব কোয়ালিটি সিরিয়াল ডেলিভারি */
+                        sendFileRequest(unlockState.movieId, true);
                     } else {
                         showToast(d && d.msg === 'coins' ? '🪙 যথেষ্ট কয়েন নেই — বোনাস/রেফার করে কয়েন জমান!' : '⚠️ আনলক করা যায়নি, আবার চেষ্টা করুন', false);
                     }
@@ -6946,9 +6978,10 @@ async def web_ui(request: Request):
                     if (d && d.ok) {
                         if (typeof coinState !== 'undefined' && typeof d.coins === 'number') coinState.coins = d.coins;
                         const hb = document.getElementById('hdrCoinBal'); if (hb) hb.innerText = d.coins || 0;
-                        /* 🆕 ১৪শ রাউন্ড (স্ক্রিনশট-৫): কয়েন দিয়ে আনলক করলেই **তালাটা খুলে যাবে** —
-                           ইউজার সাথে সাথে বুঝবে লক খোলা; তারপর কোয়ালিটিতে ক্লিক করলেই ফাইল চলে আসবে */
-                        qMarkUnlocked('🎉 ' + bnNum(d.price || qState.price) + ' কয়েন খরচ হয়েছে — কোয়ালিটি আনলক! এখন কোয়ালিটিতে ক্লিক করলেই ফাইল চলে আসবে।');
+                        /* 🛠 মালিকের নিয়ম (২০শ রাউন্ড): কয়েন দিতেই **সাথে সাথে** সফল-মেসেজ + তালা খোলা +
+                           "Sending File..." — ফাইল অটোমেটিক বটে চলে যাবে (আবার ক্লিক করতে হবে না) */
+                        qMarkUnlocked('✅ আপনি সফলভাবে কোয়ালিটি আনলক করেছেন! ফাইল পাঠানো হচ্ছে...');
+                        sendFileRequest(activeQFile.id, true);
                     } else showToast(d && d.msg === 'coins' ? '🪙 যথেষ্ট কয়েন নেই — বোনাস/রেফার/বিজ্ঞাপন দেখে কয়েন জমান!' : '⚠️ আনলক করা যায়নি, আবার চেষ্টা করুন', false);
                 } catch(e) { showToast('⚠️ নেটওয়ার্ক সমস্যা', false); }
             }
@@ -6961,7 +6994,7 @@ async def web_ui(request: Request):
                 adGatePurpose = 'file_q';
                 resetAdModal();
                 adMonetagFlow = true;
-                document.getElementById('adStepText').innerHTML = 'নিচের বাটনে ক্লিক করলেই <b>এখানেই</b> বিজ্ঞাপন চলবে — বিজ্ঞাপন শেষ করে বন্ধ করলে সাথে সাথেই আনলক হয়ে ফাইল চলে আসবে!';
+                document.getElementById('adStepText').innerHTML = 'নিচের বাটনে ক্লিক করলেই <b>এখানেই</b> বিজ্ঞাপন চলবে — বিজ্ঞাপন শেষ করে বন্ধ করলে সাথে সাথেই <b>আনলক + ফাইল</b> পেয়ে যাবেন!';
                 document.getElementById('adClickBtn').innerText = '📺 বিজ্ঞাপন দেখুন';
                 document.getElementById('adModal').style.display = 'flex';
             }
@@ -7026,6 +7059,28 @@ async def web_ui(request: Request):
                 };
                 _tick(); adcoinCdTimer = setInterval(_tick, 1000);
             }
+            /* 💰 কয়েন-কালেক্ট UI: +৫ টোস্ট + ব্যালেন্স আপডেট + (আর বাকি থাকলে) সাথে সাথে পরের অ্যাড */
+            function adcoinCollectedUI(d) {
+                closeModal('adModal'); resetAdModal();
+                showToast('🎁 +' + bnNum(d.reward) + ' কয়েন কালেক্ট হয়েছে! (' + bnNum(d.n) + '/' + bnNum(d.daily) + ')' + (d.n >= d.daily ? ' — ১২ ঘণ্টা পর আবার!' : ''), true);
+                if (typeof coinState !== 'undefined' && typeof d.coins === 'number') coinState.coins = d.coins;
+                const hb = document.getElementById('hdrCoinBal'); if (hb) hb.innerText = d.coins || 0;
+                if (adcoinState) { adcoinState.n = d.n; adcoinState.daily = d.daily; adcoinState.can = !!d.can; adcoinState.cooldown_h = d.cooldown_h || 0; adcoinState.cd_until_ms = d.cd_until_ms || null; }
+                renderAdcoinRow();
+                if (d.can) {
+                    /* 🛠 মালিকের নিয়ম: +৫ এর সাথে সাথেই পরের অ্যাড (২ নম্বর, ৩ নম্বর) — আলতু-ফালতু ক্লিক/লোডিং নেই */
+                    activeFileId = ''; activeIsAdult = false;
+                    adGatePurpose = 'adcoin';
+                    resetAdModal();
+                    const _st = document.getElementById('adStepText');
+                    if (_st) _st.innerHTML = '✅ <b>+' + bnNum(d.reward) + ' কয়েন</b> যোগ হয়েছে (আজ ' + bnNum(d.n) + '/' + bnNum(d.daily) + ')! এবার <b>অ্যাড কাউন্ট ' + bnNum(d.n + 1) + '</b> — নিচের বাটনে ক্লিক করে পরের বিজ্ঞাপন দেখুন।';
+                    const _ob = document.getElementById('adClickBtn');
+                    _ob.innerText = '📺 বিজ্ঞাপন ' + bnNum(d.n + 1) + '/' + bnNum(d.daily) + ' খুলুন';
+                    document.getElementById('adModal').style.display = 'flex';
+                } else {
+                    loadAdcoin();  /* ৩টা শেষ → ১২ ঘণ্টার কুলডাউন-টাইমার চলবে */
+                }
+            }
             async function collectAdcoin() {
                 if (!adcoinState || !adcoinState.can) return;
                 /* 🆕 ১৫শ রাউন্ড: হুবহু আগের (রিপো) ফ্লো — চাপলেই গেট; আগে-ফিরলে টোস্ট */
@@ -7052,7 +7107,7 @@ async def web_ui(request: Request):
             
             // 💰 অ্যাড রাউন্ড সিস্টেম: ad_count সেটিং অনুযায়ী ১টির বেশি অ্যাড দেখানো যায় + লিংক রোটেশন (Adsterra ↔ Monetag)
             function resetAdModal() {
-                adStartTime = 0; adRound = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false; gateOpening = false; adAutoTriggered = false;
+                adStartTime = 0; adRound = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false; gateOpening = false; adAutoTriggered = false; adMonetagFlow = false;  /* 🛠 মনিটেক-ফ্ল্যাগও রিসেট — পুরনো ফ্লো পরের গেটে ভুল চালু হবে না */
                 clearGateLS();  // 🔧 রিকভারি-রেকর্ডও বাতিল
                 // 🛡️ চলমান সার্ভার-গেট বাতিল (TRY AGAIN / BACK চাপলে পুরনো গেট আর গোনা হবে না)
                 if (currentGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} currentGateId = null; }
@@ -7192,13 +7247,10 @@ async def web_ui(request: Request):
                                 try { loadUnlockState(activeDetailMovie); } catch(e4) {}
                             } else showPulldown('⚠️ আনলক হয়নি — আবার চেষ্টা করুন', 'info');
                         } else if (rec.f === 'unlock_all' && rec.m) {
-                            const r2 = await fetch('/api/web/unlock/ad', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({movie_id: rec.m, initData: INIT_DATA, gate_id: rec.g})});
-                            const d2 = await r2.json();
-                            if (d2 && d2.ok) {
-                                unlockState.movieId = rec.m; unlockState.n = d2.n; unlockState.target = d2.target;
-                                if (d2.unlocked) { unlockState.unlocked = true; renderUnlockZone(); showPulldown('🎉 সবগুলো ফাইল আনলক হয়ে গেছে — যেকোনো কোয়ালিটি ক্লিক করলেই সব একসাথে!', 'ok'); }
-                                else { renderUnlockZone(); showPulldown('✅ অ্যাড কাউন্ট ' + bnNum(d2.n) + ' সফল! 👉 এখন অ্যাড কাউন্ট ' + bnNum(d2.n + 1) + ' দেখুন', 'ok'); }
-                            } else showPulldown('⚠️ যাচাই হয়নি — আবার চেষ্টা করুন', 'info');
+                            /* 🛠 মালিকের নিয়ম: কাউন্ট ক্লিকেই হয়ে গেছে — রিলোড-রিকভারিতে ডাবল-কাউন্ট নেই */
+                            try { loadUnlockState(activeDetailMovie); } catch(e3) {}
+                            renderUnlockZone();
+                            showPulldown('✅ বিজ্ঞাপন দেখা শেষ — পরের কাউন্টের বিজ্ঞাপন দেখুন', 'ok');
                         } else if (rec.f === 'download' && rec.m) {
                             sendFileRequest(rec.m, true);
                         }
@@ -7215,32 +7267,53 @@ async def web_ui(request: Request):
                 /* 🆕 মনিটেক-ফ্লো (ডাইরেক্ট-লিঙ্কের সেম সিস্টেম): সতর্কতা-মোডালের "📺 বিজ্ঞাপন দেখুন"
                    ক্লিক → মিনি-অ্যাপের ভিতরেই মনিটেক-অ্যাড → শেষ হলে সাথে সাথে আনলক + ফাইল।
                    মনিটেক না চললে সাধারণ "বিজ্ঞাপন খুলুন" মোডে ফিরিয়ে দেওয়া হয় — আটকায় না। */
-                if (adMonetagFlow) {
+                const _mixMt = (adGatePurpose === 'adcoin' || adGatePurpose === 'unlock_count') &&
+                               !activeIsAdult && monetagState.enabled &&
+                               (((monetagState.codes || []).length || (monetagState.links || []).length) > 0);
+                if (adMonetagFlow || (_mixMt && Math.random() < 0.5)) {
                     adMonetagFlow = false;
+                    const _mflow = (adGatePurpose === 'adcoin') ? 'adcoin' : ((adGatePurpose === 'unlock_count') ? 'unlock_all' : 'file_unlock');
                     let how = null;
-                    try { how = await runMonetagRewarded('file_unlock', activeFileId, activeIsAdult); } catch(eM) { how = null; }
+                    try { how = await runMonetagRewarded(_mflow, activeFileId, activeIsAdult); } catch(eM) { how = null; }
                     if (how && (how.how === 'code' || how.how === 'direct')) {
                         gateOpening = false;
                         closeModal('adModal');
                         const _kind = (how.how === 'direct') ? 'direct' : 'monetag';
+                        if (adGatePurpose === 'adcoin') {
+                            /* 💰 কয়েন: অ্যাড শেষ হতেই সাথে সাথে +৫ — কোনো অপেক্ষা নেই */
+                            try {
+                                const d = await _fetchJsonRetry('/api/web/coins/adcollect', {initData: INIT_DATA, kind: _kind, gate_id: (how.gate_id || '')}, 4);
+                                if (d && d.ok) { adcoinCollectedUI(d); return; }
+                                closeModal('adModal'); resetAdModal();
+                                if (d && d.msg === 'cooldown') showToast('⏳ আজকের ' + bnNum(d.daily) + ' বার শেষ — ১২ ঘণ্টা পর আবার বিজ্ঞাপন দেখুন!', false);
+                                else showToast('⚠️ কালেক্ট করা যায়নি — আবার চেষ্টা করুন', false);
+                                loadAdcoin(); return;
+                            } catch(e2) { closeModal('adModal'); resetAdModal(); showToast('⚠️ নেটওয়ার্ক সমস্যা', false); return; }
+                        }
+                        if (adGatePurpose === 'unlock_count') {
+                            /* কাউন্ট ক্লিকেই হয়ে গেছে — ফিরতেই পরের অ্যাডের বাটন */
+                            closeModal('adModal'); resetAdModal();
+                            unlockState.busy = false; renderUnlockZone();
+                            showPulldown('📺 বিজ্ঞাপন দেখা শেষ! 👉 পরের কাউন্টের বিজ্ঞাপন দেখতে আবার চাপুন', 'ok');
+                            adGatePurpose = 'file'; return;
+                        }
+                        /* প্রতি-কোয়ালিটি আনলক (file_q): অ্যাড শেষ = আনলক + ফাইল সাথে সাথে */
                         try {
                             const d = await _fetchJsonRetry('/api/web/unlock/file/ad', {movie_id: activeFileId, kind: _kind, gate_id: (how.gate_id || ''), initData: INIT_DATA}, 4);
                             if (d && d.ok) {
                                 markFilesUnlocked([activeFileId]);
-                                if (activeQFile) qMarkUnlocked('✅ আনলক হয়েছে — ফাইল অটোমেটিক পাঠানো হয়েছে!');
+                                if (activeQFile) qMarkUnlocked('✅ আপনি সফলভাবে কোয়ালিটি আনলক করেছেন — ফাইল পাঠানো হচ্ছে!');
                                 sendFileRequest(activeFileId, true);
                                 return;
                             }
                         } catch(e2) {}
-                        sendFileRequest(activeFileId);  // সেভ ফেল হলেও গেট/আনলক সার্ভারে থাকলে ফাইল যাবে; না হলে সাধারণ অ্যাড-মোডাল (কোনো ভয়ের এলার্ট নেই)
+                        sendFileRequest(activeFileId, true);  // সেভ ফেল হলেও গেট/আনলক সার্ভারে থাকলে ফাইল যাবে
                         return;
                     }
                     /* মনিটেক চলেনি → মোডাল সাধারণ ডাইরেক্ট-লিঙ্ক মোডে ফিরিয়ে দাও (আরেক ক্লিক) */
                     gateOpening = false;
-                    adGatePurpose = 'file_q';
                     resetAdModal();
                     document.getElementById('adClickBtn').style.display = 'block';
-                    document.getElementById('adClickBtn').innerText = 'বিজ্ঞাপন খুলুন';
                     return;
                 }
                 try {
@@ -7342,44 +7415,25 @@ async def web_ui(request: Request):
                         }
                         if (adGatePurpose === 'unlock_count') {
                             hideSending();
-                            /* 🛠 ফিক্স (মালিকের স্ক্রিনশট-৪): অ্যাড দেখে ফিরতেই সতর্কতা-মোডাল **অটো-বন্ধ** —
-                               কাউন্ট সাথে সাথে বাড়ে (১/৮ → ২/৮), পরের অ্যাড-বাটন সাথে সাথে চালু।
-                               "ব্যাক — ডাউনলোড লিংকে ফিরুন" চেপে কাউন্ট দেখার দিন শেষ! */
+                            /* 🛠 মালিকের নিয়ম: কাউন্ট এখন **ক্লিকেই** হয়ে গেছে — ফিরতে শুধু মোডাল বন্ধ +
+                               আপডেটেড কাউন্ট + পরের অ্যাড-বাটন সাথে সাথে (কোনো ডাবল-কাউন্ট/আটকে-থাকা নেই)। */
                             closeModal('adModal'); resetAdModal();
                             unlockState.busy = false;
-                            try {
-                                const d = await _fetchJsonRetry('/api/web/unlock/ad', {movie_id: unlockState.movieId, initData: INIT_DATA, gate_id: _gid}, 4);
-                                if (d && d.ok) {
-                                    unlockState.n = d.n; unlockState.target = d.target;
-                                    if (d.unlocked) {
-                                        unlockState.unlocked = true;
-                                        try { markFilesUnlocked((activeDetailMovie.files || []).map(function(f) { return f.id; })); } catch(eM) {}
-                                        renderUnlockZone();
-                                        showPulldown('🎉 <b>সবগুলো ফাইল আনলক হয়ে গেছে</b> — এখন যেকোনো কোয়ালিটি ক্লিক করলেই সব ফাইল একসাথে পাবেন!', 'ok');
-                                    } else {
-                                        renderUnlockZone();
-                                        showPulldown('✅ অ্যাড কাউন্ট ' + bnNum(d.n) + ' সফল! 👉 এখন <b>অ্যাড কাউন্ট ' + bnNum(d.n + 1) + '</b> দেখুন।', 'ok');
-                                    }
-                                } else {
-                                    renderUnlockZone();
-                                    tg.showAlert('⚠️ অ্যাড-কাউন্ট হয়নি — আবার অ্যাড খুলে চেষ্টা করুন।');
-                                }
-                            } catch(e2) { renderUnlockZone(); }
+                            try { loadUnlockState(activeDetailMovie); } catch(e2) {}
+                            renderUnlockZone();
+                            showPulldown('✅ বিজ্ঞাপন দেখা শেষ! 👉 পরের কাউন্টের বিজ্ঞাপন দেখতে আবার চাপুন', 'ok');
                             adGatePurpose = 'file'; return;
                         }
                         if (adGatePurpose === 'adcoin') {
-                            closeModal('adModal'); resetAdModal();  /* 🛠 ফিরতেই মোডাল বন্ধ — কয়েন টোস্ট সাথে সাথে দেখা যাবে */
+                            /* 💰 ফিরতেই সাথে সাথে +৫ কয়েন + পরের অ্যাড (adcoinCollectedUI সব সামলায়) */
                             try {
                                 const d = await _fetchJsonRetry('/api/web/coins/adcollect', {initData: INIT_DATA, kind: 'direct', gate_id: _gid}, 4);
-                                if (d && d.ok) {
-                                    showToast('🎁 +' + bnNum(d.reward) + ' কয়েন কালেক্ট হয়েছে! (' + bnNum(d.n) + '/' + bnNum(d.daily) + ')' + (d.n >= d.daily ? ' — ১২ ঘণ্টা পর আবার!' : ''), true);
-                                    if (typeof coinState !== 'undefined' && typeof d.coins === 'number') coinState.coins = d.coins;
-                                    const hb = document.getElementById('hdrCoinBal'); if (hb) hb.innerText = d.coins || 0;
-                                    if (adcoinState) { adcoinState.n = d.n; adcoinState.daily = d.daily; adcoinState.can = !!d.can; adcoinState.cooldown_h = d.cooldown_h || 0; adcoinState.cd_until_ms = d.cd_until_ms || null; }
-                                    renderAdcoinRow(); loadAdcoin();
-                                } else if (d && d.msg === 'cooldown') { showToast('⏳ আজকের ' + bnNum(d.daily) + ' বার শেষ — ১২ ঘণ্টা পর আবার বিজ্ঞাপন দেখুন!', false); loadAdcoin(); }
+                                if (d && d.ok) { adcoinCollectedUI(d); adGatePurpose = 'file'; return; }
+                                closeModal('adModal'); resetAdModal();
+                                if (d && d.msg === 'cooldown') showToast('⏳ আজকের ' + bnNum(d.daily) + ' বার শেষ — ১২ ঘণ্টা পর আবার বিজ্ঞাপন দেখুন!', false);
                                 else showToast('⚠️ কালেক্ট করা যায়নি — আবার চেষ্টা করুন', false);
-                            } catch(e2) { showToast('⚠️ নেটওয়ার্ক সমস্যা', false); }
+                                loadAdcoin();
+                            } catch(e2) { closeModal('adModal'); resetAdModal(); showToast('⚠️ নেটওয়ার্ক সমস্যা', false); }
                             adGatePurpose = 'file'; return;
                         }
                         adRound++;
@@ -7415,6 +7469,25 @@ async def web_ui(request: Request):
                     setTimeout(function() { autoSendAfterAd(); }, 3000);
                 }
             }
+
+            /* 🛠 মালিকের সমস্যার মূল-ফিক্স (২০শ রাউন্ড): অনেক মোবাইলে অ্যাড থেকে ফিরলে visibilitychange
+               ইভেন্ট আসেই না — তাই ১০ সেকেন্ড পুরো দেখে ফিরেও "Sending File..."/কয়েন/আনলক অনেকক্ষণ
+               পরে বা চাপ দিলে চালু হত। এখন visibility + focus + ট্যাপ (pointerdown/touchstart) — যেকোনো
+               একটাতেই সময় পূর্ণ হয়ে থাকলে সাথে সাথে অটো-ফ্লো চালু (ফাইল/কয়েন/আনলক — সার্ভার যাচাইসহ)। */
+            function adReturnTrigger() {
+                if (adAutoTriggered || adStartTime === 0 || !currentGateId) return;
+                if (document.hidden) return;
+                const remain = Math.max(0, Math.ceil((adSettings.ad_wait * 1000 - (Date.now() - adStartTime)) / 1000));
+                if (remain <= 0) {
+                    adWasHidden = true; adAwayStart = null;
+                    if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
+                    try { autoSendAfterAd(); } catch(e) {}
+                }
+            }
+            document.addEventListener('visibilitychange', function() { if (document.visibilityState === 'visible') adReturnTrigger(); });
+            window.addEventListener('focus', adReturnTrigger);
+            window.addEventListener('pointerdown', adReturnTrigger);
+            window.addEventListener('touchstart', adReturnTrigger, {passive: true});
 
             function finishAdRounds() {
                 adStartTime = 0; adAwayMs = 0; adAwayStart = null; gateOpening = false;
@@ -8673,9 +8746,15 @@ async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home
     # 📄 মালিকের নির্দেশ: হোম পেজে কম কমে ৪০টা মুভি দেখাবে — তারপর Page 2-তে যাবে (আগে ২০ ছিল)
     limit = 40
     unlocked_ids = []
+    _list_vip = False
     if uid != 0:
         time_limit = datetime.datetime.utcnow() - datetime.timedelta(hours=24)
         async for u in db.user_unlocks.find({"user_id": uid, "unlocked_at": {"$gt": time_limit}}): unlocked_ids.append(u["movie_id"])
+        # 🔓 ২৪-ঘণ্টা নিয়ম + 👑 VIP: পোস্টার-লিস্টেও আসল আনলক-অবস্থা যাবে
+        _udoc = await db.users.find_one({"user_id": uid}, {"unlocked_files": 1, "unlocked_movies": 1, "unlocked_files_at": 1, "unlocked_movies_at": 1, "vip_until": 1}) or {}
+        _af, _am = _active_unlocks(_udoc)
+        unlocked_ids += list(_af) + list(_am)
+        _list_vip = bool(_udoc.get("vip_until") and _udoc.get("vip_until") > datetime.datetime.utcnow())
     match_stage = {}
     if q: match_stage["title"] = {"$regex": q, "$options": "i"}
     if cat == "Adult Content":
@@ -8704,9 +8783,9 @@ async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home
         m["files"] = sort_series_files(m["files"])  # 🎬 এপিসোড ন্যাচারাল সর্ট (EP 1,2,...10) — শুধু দেখানোর ক্রম
         m["auto_new_first"] = _auto_new_first(m.pop("new_ep_at", None))  # 🎞 নতুন EP-তে ২৪ ঘণ্টার অটো-উল্টানো ফ্ল্যাগ
         # নিচের লাইনে movie_id কনভার্সন করা হয়েছে, এটি ঠিক আছে কিন্তু চেক করে দেখুন
-        for f in m["files"]: 
-            # ফাইল আনলক চেক
-            f["is_unlocked"] = f["id"] in unlocked_ids
+        for f in m["files"]:
+            # ফাইল আনলক চেক (👑 VIP = সব আনলকড; 🔓 ২৪-ঘণ্টা নিয়ম)
+            f["is_unlocked"] = True if _list_vip else (f["id"] in unlocked_ids)
     await attach_series_tags(movies)  # 🏷️ NEW/END ট্যাগ রেসপন্সেই এমবেড (অতিরিক্ত রিকোয়েস্ট নেই)
     return {"movies": movies, "total_pages": total_pages}
 
@@ -8731,16 +8810,17 @@ async def get_single_movie(movie_id: str, uid: int = 0):
     try:
         unlocked_ids = []
         is_new = False
+        _single_vip = False
         if uid != 0:
             time_limit = datetime.datetime.utcnow() - datetime.timedelta(hours=24)
             async for u in db.user_unlocks.find({"user_id": uid, "unlocked_at": {"$gt": time_limit}}):
                 unlocked_ids.append(u["movie_id"])
             is_new = (await db.user_unlocks.find_one({"user_id": uid}) is None)
-            # 🆕 মালিকের ১১শ রাউন্ড: প্রতি-কোয়ালিটি পারমানেন্ট আনলক (unlocked_files) + সব-আনলক (unlocked_movies)
-            # — এই ফাইলগুলো ডাউনলোড-লিস্টে আনলকড (🔓) দেখাবে
-            _udoc = await db.users.find_one({"user_id": uid}, {"unlocked_files": 1, "unlocked_movies": 1}) or {}
-            unlocked_ids += [str(x) for x in (_udoc.get("unlocked_files") or [])]
-            unlocked_ids += [str(x) for x in (_udoc.get("unlocked_movies") or [])]
+            # 🔓 ২৪-ঘণ্টা নিয়ম + 👑 VIP: এই ফাইলগুলো ডাউনলোড-লিস্টে আনলকড (🔓) দেখাবে
+            _udoc = await db.users.find_one({"user_id": uid}, {"unlocked_files": 1, "unlocked_movies": 1, "unlocked_files_at": 1, "unlocked_movies_at": 1, "vip_until": 1}) or {}
+            _af, _am = _active_unlocks(_udoc)
+            unlocked_ids += list(_af) + list(_am)
+            _single_vip = bool(_udoc.get("vip_until") and _udoc.get("vip_until") > datetime.datetime.utcnow())
         movie = await db.movies.find_one({"_id": ObjectId(movie_id)})
         if not movie: return {"movie": None, "is_new": False}
         # একই টাইটেলের সব ফাইল একত্র করা (লিস্ট API-এর গ্রুপ ফরম্যাটেই)
@@ -8753,7 +8833,7 @@ async def get_single_movie(movie_id: str, uid: int = 0):
         m = movies[0]; m["title"] = m["_id"]; m["is_adult"] = is_adult_movie(m)
         m["files"] = sort_series_files(m["files"])  # 🎬 এপিসোড ন্যাচারাল সর্ট (ডিপ-লিংকেও ঠিক ক্রম)
         m["auto_new_first"] = _auto_new_first(m.pop("new_ep_at", None))  # 🎞 নতুন EP-তে ২৪ ঘণ্টার অটো-উল্টানো ফ্ল্যাগ
-        for f in m["files"]: f["is_unlocked"] = f["id"] in unlocked_ids
+        for f in m["files"]: f["is_unlocked"] = True if _single_vip else (f["id"] in unlocked_ids)
         await attach_series_tags([m])  # 🏷️ NEW/END ট্যাগ এমবেড
         return {"movie": m, "is_new": is_new}
     except Exception as e:
@@ -9078,9 +9158,10 @@ async def gate_check_and_consume(uid: int, movie_id: str, is_vip: bool):
     # সব কোয়ালিটি সরাসরি ডেলিভারি — আনলক পারমানেন্ট (user.unlocked_movies)
     # 🆕 মালিকের ১১শ রাউন্ড: প্রতি-কোয়ালিটি আনলকও (unlocked_files) গেট-ফ্রি — শুধু আনলকড ফাইলটাই
     try:
-        _u_unl = await db.users.find_one({"user_id": uid}, {"unlocked_movies": 1, "unlocked_files": 1})
-        if _u_unl and movie_id in (_u_unl.get("unlocked_movies") or []): return True, 0, 0
-        if _u_unl and movie_id in (_u_unl.get("unlocked_files") or []): return True, 0, 0
+        _u_unl = await db.users.find_one({"user_id": uid}, {"unlocked_movies": 1, "unlocked_files": 1, "unlocked_files_at": 1, "unlocked_movies_at": 1})
+        if _u_unl:
+            _af, _am = _active_unlocks(_u_unl)  # 🔓 ২৪-ঘণ্টা নিয়ম: মেয়াদ-উত্তীর্ণ আনলক আর গোনা হয় না
+            if movie_id in _am or movie_id in _af: return True, 0, 0
     except Exception: pass
     _, ac = await gate_get_settings()
     since = datetime.datetime.utcnow() - datetime.timedelta(minutes=15)
@@ -9361,8 +9442,8 @@ async def send_file(d: SendRequestModel):
             # যেকোনো **একটা** কোয়ালিটি/এপিসোডে ক্লিক করলেই ওই টাইটেলের **সব ফাইল সিরিয়াল** ডেলিভারি —
             # একটা একটা করে ক্লিক করার বিরক্তি নেই (EP 129→130→131… ক্রমানুসারে)।
             # ৬০-মিনিট অটো-ডিলিট নিয়ম প্রতিটা ফাইলেই থাকবে (deliver_movie_file-ই সামলায়)।
-            _u_all = user_data.get("unlocked_movies") or []
-            if is_vip or (d.movieId in _u_all):
+            _af_s, _am_s = _active_unlocks(user_data)  # 🔓 ২৪-ঘণ্টা নিয়ম: মেয়াদ-শেষ আনলকে সব-ফাইল ডেলিভারি নয়
+            if is_vip or (d.movieId in _am_s):
                 sib_docs = await db.movies.find({"title": m["title"]}).to_list(300)
                 if len(sib_docs) > 1:
                     _files = [{"id": str(x["_id"]), "quality": x.get("quality", ""), "doc": x} for x in sib_docs]
@@ -9492,10 +9573,16 @@ async def web_details(movie_id: str, uid: int = 0):
             # 🛠 ফিক্স (মালিকের স্ক্রিনশট-১ — "আনলক করেও আবার লক দেখায়"): পারমানেন্ট আনলকও
             #    (প্রতি-কোয়ালিটি unlocked_files + সব-আনলক unlocked_movies) এখানেই দেখাবে —
             #    নাহলে আনলক করা 480p মুভি-পেজে আবার ঢুকলে লক দেখাত
-            _udoc = await db.users.find_one({"user_id": uid}, {"unlocked_files": 1, "unlocked_movies": 1}) or {}
-            unlocked_ids += [str(x) for x in (_udoc.get("unlocked_files") or [])]
-            unlocked_ids += [str(x) for x in (_udoc.get("unlocked_movies") or [])]
-            for f in m["files"]: f["is_unlocked"] = f["id"] in unlocked_ids
+            # 🛠 ফিক্স: প্রতি-কোয়ালিটি (unlocked_files) + সব-আনলক (unlocked_movies) এখানেই দেখাবে —
+            #    🔓 ২৪-ঘণ্টা নিয়ম: মেয়াদ-উত্তীর্ণ আনলক আর দেখাবে না (আবার লক)
+            _udoc = await db.users.find_one({"user_id": uid}, {"unlocked_files": 1, "unlocked_movies": 1, "unlocked_files_at": 1, "unlocked_movies_at": 1, "vip_until": 1}) or {}
+            _af, _am = _active_unlocks(_udoc)
+            unlocked_ids += list(_af) + list(_am)
+            # 👑 VIP = সব কোয়ালিটি সবসময় আনলকড (মেয়াদ শেষ হলে নিজে থেকেই আবার লক)
+            if bool(_udoc.get("vip_until") and _udoc.get("vip_until") > datetime.datetime.utcnow()):
+                for f in m["files"]: f["is_unlocked"] = True
+            else:
+                for f in m["files"]: f["is_unlocked"] = f["id"] in unlocked_ids
         await attach_series_tags([m])  # 🏷️ NEW/END ট্যাগ এমবেড
         title = m["_id"]
         ldoc = await db.movie_likes.find_one({"key": title})
@@ -9521,6 +9608,36 @@ class MovieActionModel(BaseModel):
 # প্রতি মুভি/সিরিজে "৪টা অ্যাড দেখে সব কোয়ালিটি আনলক (X/৪)" বা "৩০ কয়েন সব কোয়ালিটি";
 # VIP সবসময় আনলকড; আনলক পারমানেন্ট (user.unlocked_movies — আবার অ্যাড দেখতে হবে না)
 # ==========================================
+def _active_unlocks(u: dict):
+    """🔓 ২৪-ঘণ্টা আনলক-নিয়ম (মালিকের হুকুম): বিজ্ঞাপন/কয়েন/শেয়ার দিয়ে আনলক করা কোয়ালিটি
+    ২৪ ঘণ্টা পর্যন্ত ফ্রি — ২৪ ঘণ্টা পর আবার লক। রিটার্ন: (active_files, active_movies) সেট।
+    টাইমস্ট্যাম্পহীন পুরনো এন্ট্রি অ্যাক্টিভ ধরা হয় (worker পরের চেকে টাইমস্ট্যাম্প বসিয়ে দেয়)।"""
+    now = datetime.datetime.utcnow()
+    def _fresh(ids, at_map):
+        out = set()
+        for x in (ids or []):
+            k = str(x)
+            ts = (at_map or {}).get(k)
+            if ts is None:
+                out.add(k); continue
+            try:
+                if now - ts < datetime.timedelta(hours=UNLOCK_TTL_HOURS): out.add(k)
+            except Exception:
+                out.add(k)
+        return out
+    return _fresh(u.get("unlocked_files"), u.get("unlocked_files_at")), _fresh(u.get("unlocked_movies"), u.get("unlocked_movies_at"))
+
+async def unlock_save(user_id: int, kind: str, movie_id: str):
+    """🔓 আনলক-সেভ (২৪ ঘণ্টা নিয়ম): kind='file' → প্রতি-কোয়ালিটি, 'movie' → সব-কোয়ালিটি।
+    unlocked_* অ্যারে + unlocked_*_at টাইমস্ট্যাম্প দুটোই সেভ — পড়ার সময় ২৪ ঘণ্টার ভিতরেরটাই গোনা হয়।"""
+    try:
+        arr = "unlocked_files" if kind == "file" else "unlocked_movies"
+        at = "unlocked_files_at" if kind == "file" else "unlocked_movies_at"
+        await db.users.update_one({"user_id": user_id},
+                                  {"$addToSet": {arr: movie_id}, "$set": {f"{at}.{movie_id}": datetime.datetime.utcnow()}}, upsert=True)
+    except Exception as e:
+        print(f"unlock_save error: {e}")
+
 def _unlock_target(m) -> int:
     """এই মুভি/সিরিজে সব-কোয়ালিটি-আনলকে কতটা অ্যাড লাগবে — অ্যাডমিন-সেট ads_required, না থাকলে ডিফল্ট ৪"""
     try: return max(1, int(m.get("ads_required") or 0) or DEFAULT_UNLOCK_ADS)
@@ -9538,7 +9655,18 @@ async def unlock_status(d: MovieActionModel):
         is_vip = bool(u.get("vip_until") and u.get("vip_until") > datetime.datetime.utcnow())
         target = _unlock_target(m)
         aw = (u.get("ad_watch") or {}).get(str(d.movie_id)) or {}
-        unlocked = bool(d.movie_id in (u.get("unlocked_movies") or []))
+        _af, _am = _active_unlocks(u)  # 🔓 ২৪-ঘণ্টা নিয়ম
+        unlocked = bool(d.movie_id in _am)
+        # 🔓 মেয়াদ-উত্তীর্ণ (২৪ ঘণ্টা পার) আনলকের প্রগ্রেসও অটো-রিসেট — আবার অ্যাড দেখে আনলক
+        if not unlocked and not is_vip and int(aw.get("n", 0) or 0) >= target:
+            try:
+                await db.users.update_one({"user_id": wuid, f"ad_watch.{d.movie_id}.n": {"$gte": target}},
+                                          {"$set": {f"ad_watch.{d.movie_id}": {"n": 0, "last": datetime.datetime.utcnow()}},
+                                           "$pull": {"unlocked_movies": d.movie_id},
+                                           "$unset": {f"unlocked_movies_at.{d.movie_id}": ""}})
+                aw = {"n": 0}
+            except Exception:
+                pass
         # 🆕 মালিকের ১১শ রাউন্ড: আনলক-কার্ড কন্ডিশনাল রেন্ডারের ডাটা — ৩+ কোয়ালিটিতে অ্যাডস-অপশন অটো,
         # ১-২ তে শুধু প্রতি-কোয়ালিটি কয়েন (ads_unlock সুইচ থাকলে ম্যানুয়াল নিয়ম ফাইনাল)
         qcount = await db.movies.count_documents({"title": m.get("title")})
@@ -9564,12 +9692,12 @@ async def unlock_ad(d: MovieActionModel):
         u = await db.users.find_one({"user_id": wuid}) or {}
         is_vip = bool(u.get("vip_until") and u.get("vip_until") > datetime.datetime.utcnow())
         target = _unlock_target(m)
-        if is_vip or (d.movie_id in (u.get("unlocked_movies") or [])):
+        _af, _am = _active_unlocks(u)  # 🔓 ২৪-ঘণ্টা নিয়ম
+        if is_vip or (d.movie_id in _am):
             return {"ok": True, "unlocked": True, "n": target, "target": target}
         now = datetime.datetime.utcnow()
-        # 🆕 মালিকের ১১শ রাউন্ড (স্ক্রিনশট-৩): সব-আনলক অ্যাডে সার্ভার-গেট যাচাই — JS এখন
-        # /api/ad/start (flow=unlock_all) চালিয়ে ১০ সেকেন্ড আসল away-টাইম ভেরিফাই করে আসে;
-        # ভেরিফাইড গেট ছাড়া কাউন্ট নয় (টাইমার-চালাকি/আগে-ফিরে-এসে বাইপাস বন্ধ)।
+        # 🛠 মালিকের নতুন নিয়ম (২০শ রাউন্ড): **অ্যাডসে ক্লিক করলেই কাউন্ট** — gate_id পাঠালে
+        # গেট-যাচাইও হবে, না পাঠালে (ক্লিক-কাউন্ট ফ্লো) সরাসরি কাউন্ট। দুই ফ্লোই সাপোর্টেড।
         if d.gate_id:
             try: _gid = ObjectId(d.gate_id)
             except Exception: return {"ok": False, "msg": "gate"}
@@ -9587,8 +9715,8 @@ async def unlock_ad(d: MovieActionModel):
         new_n = int(aw.get("n", 0) or 0) + 1
         unlocked = new_n >= target
         upd: dict = {"$set": {f"ad_watch.{d.movie_id}": {"n": new_n, "last": now}}}
-        if unlocked: upd["$addToSet"] = {"unlocked_movies": d.movie_id}
         await db.users.update_one({"user_id": wuid}, upd)
+        if unlocked: await unlock_save(wuid, "movie", d.movie_id)  # 🔓 আনলক ২৪ ঘণ্টা
         await stat_event("unlock_ad", wuid)  # 📊 ১১শ রাউন্ড লাইভ-স্ট্যাট
         return {"ok": True, "n": new_n, "target": target, "unlocked": unlocked}
     except Exception as e:
@@ -9605,14 +9733,18 @@ async def unlock_coins(d: MovieActionModel):
         m = await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"title": 1})
         if not m: return {"ok": False, "msg": "nomovie"}
         u = await db.users.find_one({"user_id": wuid}) or {}
-        if d.movie_id in (u.get("unlocked_movies") or []): return {"ok": True, "coins": u.get("coins", 0), "already": True}
+        _af, _am = _active_unlocks(u)  # 🔓 ২৪-ঘণ্টা নিয়ম
+        if bool(u.get("vip_until") and u.get("vip_until") > datetime.datetime.utcnow()):
+            return {"ok": True, "coins": u.get("coins", 0), "already": True, "vip": True}  # 👑 VIP = সব আনলকড, কয়েন কাটবে না
+        if d.movie_id in _am: return {"ok": True, "coins": u.get("coins", 0), "already": True}
         # 💳 অ্যাটমিক কাট: কয়েন যথেষ্ট না থাকলে আনলকও হবে না (রেস-প্রুফ)
         qcount = await db.movies.count_documents({"title": m.get("title")})
         cq = int(await get_setting("coin_per_quality", 10))
         _price = cq * max(1, qcount)
         res = await db.users.update_one({"user_id": wuid, "coins": {"$gte": _price}},
-                                        {"$inc": {"coins": -_price}, "$addToSet": {"unlocked_movies": d.movie_id}})
+                                        {"$inc": {"coins": -_price}})
         if res.modified_count != 1: return {"ok": False, "msg": "coins", "price": _price}
+        await unlock_save(wuid, "movie", d.movie_id)  # 🔓 আনলক ২৪ ঘণ্টা
         u2 = await db.users.find_one({"user_id": wuid})
         await stat_event("coin_unlock_all", wuid)
         return {"ok": True, "coins": u2.get("coins", 0), "price": _price}
@@ -9686,9 +9818,10 @@ async def _unlock_ctx(movie_id: str, uid: int):
     aw = (u.get("ad_watch") or {}).get(str(movie_id)) or {}
     mt = await monetag_get_cfg()
     _entries = mt.get("entries") or []
+    _af, _am = _active_unlocks(u)  # 🔓 ২৪-ঘণ্টা নিয়ম
     return {
-        "file_unlocked": bool(movie_id in (u.get("unlocked_files") or [])),
-        "all_unlocked": bool(movie_id in (u.get("unlocked_movies") or [])),
+        "file_unlocked": bool(movie_id in _af),
+        "all_unlocked": bool(movie_id in _am),
         "vip": is_vip, "coins": int(u.get("coins", 0) or 0),
         "price": cq, "all_price": cq * max(1, qcount), "qcount": max(1, qcount),
         "ads_allowed": _ads_allowed_for(m, qcount),
@@ -9722,11 +9855,15 @@ async def unlock_file_coins(d: MovieActionModel):
         if not wuid or not validate_tg_data(d.initData): return {"ok": False, "msg": "auth"}
         if not await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"_id": 1}): return {"ok": False, "msg": "nomovie"}
         u = await db.users.find_one({"user_id": wuid}) or {}
-        if d.movie_id in (u.get("unlocked_files") or []): return {"ok": True, "coins": u.get("coins", 0), "already": True}
+        _af, _am = _active_unlocks(u)  # 🔓 ২৪-ঘণ্টা নিয়ম
+        if bool(u.get("vip_until") and u.get("vip_until") > datetime.datetime.utcnow()):
+            return {"ok": True, "coins": u.get("coins", 0), "already": True, "vip": True}  # 👑 VIP = সব আনলকড
+        if d.movie_id in _af or d.movie_id in _am: return {"ok": True, "coins": u.get("coins", 0), "already": True}
         cq = int(await get_setting("coin_per_quality", 10))
         res = await db.users.update_one({"user_id": wuid, "coins": {"$gte": cq}},
-                                        {"$inc": {"coins": -cq}, "$addToSet": {"unlocked_files": d.movie_id}})
+                                        {"$inc": {"coins": -cq}})
         if res.modified_count != 1: return {"ok": False, "msg": "coins", "price": cq}
+        await unlock_save(wuid, "file", d.movie_id)  # 🔓 আনলক ২৪ ঘণ্টা
         u2 = await db.users.find_one({"user_id": wuid})
         await stat_event("coin_unlock_file", wuid)
         return {"ok": True, "coins": u2.get("coins", 0), "price": cq}
@@ -9745,7 +9882,8 @@ async def unlock_file_ad(d: FileAdModel):
         if not wuid or not validate_tg_data(d.initData): return {"ok": False, "msg": "auth"}
         if not await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"_id": 1}): return {"ok": False, "msg": "nomovie"}
         u = await db.users.find_one({"user_id": wuid}) or {}
-        if d.movie_id in (u.get("unlocked_files") or []): return {"ok": True, "already": True}
+        _af, _am = _active_unlocks(u)  # 🔓 ২৪-ঘণ্টা নিয়ম
+        if d.movie_id in _af or d.movie_id in _am: return {"ok": True, "already": True}
         now = datetime.datetime.utcnow()
         if str(d.kind) == "direct":
             try: gid = ObjectId(d.gate_id)
@@ -9762,8 +9900,8 @@ async def unlock_file_ad(d: FileAdModel):
                     gap = (now - last).total_seconds()
                     if gap < 8: return {"ok": False, "msg": "wait", "remain": int(8 - gap) + 1}
                 except Exception: pass
-        await db.users.update_one({"user_id": wuid}, {"$addToSet": {"unlocked_files": d.movie_id},
-                                                      "$set": {f"file_ad_watch.{d.movie_id}": now}})
+        await unlock_save(wuid, "file", d.movie_id)  # 🔓 আনলক ২৪ ঘণ্টা
+        await db.users.update_one({"user_id": wuid}, {"$set": {f"file_ad_watch.{d.movie_id}": now}})
         await stat_event("file_unlock_ad", wuid)
         return {"ok": True}
     except Exception as e:
@@ -9800,7 +9938,7 @@ async def unlock_share_claim(d: MovieActionModel):
         if not doc: return {"ok": True, "claimed": False}
         inviter = int(doc.get("inviter") or 0)
         if inviter and inviter != wuid:
-            await db.users.update_one({"user_id": inviter}, {"$addToSet": {"unlocked_files": d.movie_id}})
+            await unlock_save(inviter, "file", d.movie_id)  # 🔓 আনলক ২৪ ঘণ্টা
             await stat_event("share_unlock", inviter)
             m = await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"title": 1, "quality": 1})
             try:
