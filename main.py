@@ -3708,11 +3708,15 @@ async def get_trending_movies():
         # গত ৭ দিনে সবচেয়ে বেশি দেখা মুভি (Top 10) — 🔞 অ্যাডাল্ট বাদ।
         # ৭ দিনেও যথেষ্ট মুভি না জমলে ফলব্যাক নিচে — তাই ট্রেন্ডিং স্লাইডার কখনো খালি দেখাবে না।
         since = now - datetime.timedelta(days=7)
-        movies = await db.movies.find({"created_at": {"$gte": since}, "$nor": ADULT_MATCH_OR}).sort("views", -1).limit(10).to_list(10)
+        # 🛠 ফিক্স (মালিকের স্ক্রিনশট-২): আগে top-10 বাছাইয়ের পরে ডিডুপ-মার্জ হত — একই মুভির 480p/720p
+        #    এন্ট্রি ভিউ কম থাকায় top-10-এ ঢুকত না → কার্ডে শুধু "1080p" (বা শুধু শেষ EP) দেখাত,
+        #    বাকি কোয়ালিটি/এপিসোড হারিয়ে যেত। এখন ৪০টা ক্যান্ডিডেট এনে মার্জ → মার্জ-শেষে মোট ভিউ
+        #    অনুযায়ী টপ ১০ — এক কার্ডেই সব কোয়ালিটি (480p • 720p • 1080p) + সব এপিসোড (EP 129-140)।
+        movies = await db.movies.find({"created_at": {"$gte": since}, "$nor": ADULT_MATCH_OR}).sort("views", -1).limit(40).to_list(40)
         if len(movies) < 5:
             # 🛟 চূড়ান্ত ফলব্যাক: পুরনো অনেক মুভিতে created_at ফিল্ডই নেই — তাই তারিখ-ফিল্টার ছাড়াই
             # সর্বকালের টপ (views → clicks) দেখাই; নাহলে পুরনো ডাটাবেজে ট্রেন্ডিং কখনোই আসত না
-            movies = await db.movies.find({"$nor": ADULT_MATCH_OR}).sort([("views", -1), ("clicks", -1)]).limit(10).to_list(10)
+            movies = await db.movies.find({"$nor": ADULT_MATCH_OR}).sort([("views", -1), ("clicks", -1)]).limit(40).to_list(40)
 
         # 🛠 ডিডুপ (মালিকের রিকোয়েস্ট): একই মুভি আলাদা আলাদা কোয়ালিটি-এন্ট্রি হিসেবে আপলোড হলে
         # (যেমন 480p এক এন্ট্রি, 1080p আরেক এন্ট্রি) ট্রেন্ডিং-এ সেম মুভি ২-৩ বার দেখাত —
@@ -3746,6 +3750,10 @@ async def get_trending_movies():
                 ca, cb = g.get("created_at"), m.get("created_at")
                 if cb and (not ca or cb > ca): g["created_at"] = cb
         movies = ordered
+        # 🛠 মার্জ-শেষে র‍্যাংকিং: একই মুভির সব এন্ট্রির মোট ভিউ/ক্লিক দিয়ে টপ ১০ বাছাই —
+        #    নাহলে বড়-ভিউয়ের এন্ট্রিগুলো মার্জ হওয়ার পর লিস্টে ফাঁকা জায়গা/কম ভিউয়ের কার্ড ঢুকে পড়ত
+        movies.sort(key=lambda g: ((g.get("_views") or 0), (g.get("_clicks") or 0)), reverse=True)
+        movies = movies[:10]
         for m in movies:
             m["views"] = m.pop("_views", m.get("views") or 0)
             m["clicks"] = m.pop("_clicks", m.get("clicks") or 0)
@@ -7104,7 +7112,7 @@ async def web_ui(request: Request):
             // রিলোড হয়ে যায় — তখন চলমান গেটের gate_id JS-স্টেটের সাথে মুছে যেত → ইউজার ১০ সেকেন্ড
             // পুরো অ্যাড দেখে ফিরেও ফাইল পেত না। এখন gate_id localStorage-এ সেভ হয় — পেজ লোডে
             // সার্ভারকে জিজ্ঞেস করে: ওই গেটের সময় পুরো হয়ে থাকলে অটো-ভেরিফাই করে ফাইল ডেলিভারি!
-            function saveGateLS(gid, fid) { try { localStorage.setItem('mb_pending_gate', JSON.stringify({g: gid, f: fid, t: Date.now()})); } catch(e) {} }
+            function saveGateLS(gid, fid, purpose) { try { localStorage.setItem('mb_pending_gate', JSON.stringify({g: gid, f: fid, p: purpose || '', t: Date.now()})); } catch(e) {} }
             function clearGateLS() { try { localStorage.removeItem('mb_pending_gate'); } catch(e) {} }
             async function recoverPendingGate() {
                 let rec = null; try { rec = JSON.parse(localStorage.getItem('mb_pending_gate') || 'null'); } catch(e) {}
@@ -7114,9 +7122,22 @@ async def web_ui(request: Request):
                 // পরের পেজ-লোডে আবার চেষ্টা হয় → অ্যাড দেখা ইউজার কখনোই ফাইল হারাবে না (bug 1 চূড়ান্ত ফিক্স)
                 if (Date.now() - (rec.t || 0) > 30*60*1000) { clearGateLS(); return; }
                 try {
-                    const res = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: rec.g, initData: INIT_DATA})});
-                    const v = await res.json();
-                    if (v && v.ok && v.done && rec.f) { clearGateLS(); sendFileRequest(rec.f, true); }  // ✅ আগের অ্যাড পুরো দেখা ছিল → ফাইল অটো-ডেলিভারি
+                    const v = await _fetchJsonRetry('/api/ad/verify', {gateId: rec.g, initData: INIT_DATA}, 3);
+                    if (v && v.ok && v.done) {
+                        if (rec.p === 'watch') {
+                            // 🛠 ফিক্স: Watch Now গেট ফাইল-ডেলিভারির গেট নয় — রিলোড-রিকভারিতে আর
+                            //    ভুল "অ্যাড ভেরিফিকেশন পাওয়া যায়নি" এলার্ট/সতর্কতা-মোডালে ফেলে রাখা হবে না
+                            clearGateLS();
+                        } else if (rec.p === 'file_q' && rec.f) {
+                            // 🛠 ফিক্স: কোয়ালিটি-আনলক রিলোড-রিকভারিতেও আগে আনলক-সেভ (তালা খোলা) → তারপর ফাইল
+                            clearGateLS();
+                            try { await _fetchJsonRetry('/api/web/unlock/file/ad', {movie_id: rec.f, kind: 'direct', gate_id: rec.g, initData: INIT_DATA}, 3); } catch(e2) {}
+                            sendFileRequest(rec.f, true);
+                        } else if (rec.f) {
+                            clearGateLS();
+                            sendFileRequest(rec.f, true);  // ✅ আগের অ্যাড পুরো দেখা ছিল → ফাইল অটো-ডেলিভারি
+                        } else { clearGateLS(); }
+                    }
                     else if (v && v.ok === false && v.msg && v.msg !== 'error') { clearGateLS(); }  // গেট আর নেই (বাতিল/খরচ) → রেকর্ড বাদ
                 } catch(e) {}  // নেটওয়ার্ক সমস্যা → রেকর্ড রেখে দাও, পরে আবার হবে
             }
@@ -7189,7 +7210,7 @@ async def web_ui(request: Request):
                         gateOpening = false; finishAdRounds(); return;
                     }
                     currentGateId = g.gate_id; lastGateLink = g.link;
-                    saveGateLS(g.gate_id, String(activeFileId || ''));  // 🔧 রিলোড-রিকভারি: gate_id সেভ
+                    saveGateLS(g.gate_id, String(activeFileId || ''), adGatePurpose);  // 🔧 রিলোড-রিকভারি: gate_id + purpose সেভ
                     if (g.wait) adSettings.ad_wait = g.wait;
                     if (g.count) adSettings.ad_count = Math.max(1, g.count);
                     tg.openLink(g.link);
@@ -7215,17 +7236,36 @@ async def web_ui(request: Request):
                 }
             }
 
+            /* 🛠 নেটওয়ার্ক-রিট্রাই হেল্পার (মালিকের স্ক্রিনশট-১/৩ ফিক্স): অ্যাড থেকে ফিরে এলে অনেক মোবাইলে
+               ৪জি/নেটওয়ার্ক একটু নাড়লেই fetch ফেল করত → ইউজার "নেটওয়ার্ক সমস্যা" পপআপ খেত।
+               এখন প্রতিটা অটো-স্টেপে ৪ বার পর্যন্ত চুপচাপ রিট্রাই (১.২ সেকেন্ড ফাঁক) — ইউজার কিছুই দেখে না,
+               অ্যাড দেখা শেষ করলেই ফাইল/আনলক/কয়েন নিশ্চিত হাতে পাবে। */
+            async function _fetchJsonRetry(url, body, tries) {
+                tries = tries || 4;
+                let lastErr = null;
+                for (let i = 0; i < tries; i++) {
+                    try {
+                        const res = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+                        return await res.json();
+                    } catch(e) { lastErr = e; }
+                    if (i < tries - 1) await new Promise(function(r) { setTimeout(r, 1200); });
+                }
+                throw (lastErr || new Error('network'));
+            }
+
             // 📡 মালিকের নতুন অটো-সেন্ড ফ্লো: ১০ সেকেন্ড শেষ হয়ে অ্যাপে ফিরতেই — কোনো বাটন চাপা লাগবে না।
             // সাথে সাথে "Sending File..." দেখিয়ে সার্ভার-ভেরিফাই → সব রাউন্ড শেষ হলে ফাইল ডেলিভারি
             // (sendFileRequest নিজেই অটো-রিডাইরেক্ট + মিনি অ্যাপ ক্লোজ করে); আরও রাউন্ড বাকি থাকলে পরের অ্যাড খুলতে বলা হবে।
             async function autoSendAfterAd() {
                 if (adAutoTriggered || adStartTime === 0 || !currentGateId) return;
                 adAutoTriggered = true;
-                if (adGatePurpose === 'file') showSending();  // 📡 ফিরতেই সাথে সাথে "Sending File..." (ফাইল-মোডেই — old-সেম)
+                /* 🛠 ফিক্স: 'file' আর 'file_q' — দুই মোডেই ফিরতেই "Sending File..." স্ক্রিন
+                   (file_q-তেও অ্যাড শেষ হতেই আনলক + ফাইল দুটোই সাথে সাথে — কোনো এক্সট্রা ক্লিক নেই) */
+                if (adGatePurpose === 'file' || adGatePurpose === 'file_q') showSending();
                 try {
                     // 🛡️ সার্ভার-ভেরিফাই: আসল সময় সার্ভারের হিসাব — ক্লায়েন্ট শুধু ফল দেখায়
-                    const res = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA})});
-                    const v = await res.json();
+                    // 🛠 নেটওয়ার্ক-রিট্রাই: ৪ বার পর্যন্ত চুপচাপ চেষ্টা — "নেটওয়ার্ক সমস্যা" পপআপ আর আসবে না
+                    const v = await _fetchJsonRetry('/api/ad/verify', {gateId: currentGateId, initData: INIT_DATA}, 4);
                     if (v.ok && v.done) {
                         /* 🆕 ১৭শ রাউন্ড: purpose-ভেদে ফল — 'file' = old-রিপোর হুবহু ফাইল-ডেলিভারি;
                            'file_q' = প্রতি-কোয়ালিটি আনলক-সেভ + ফাইল; 'unlock_count' = অ্যাড-কাউন্ট; 'adcoin' = কয়েন */
@@ -7235,20 +7275,27 @@ async def web_ui(request: Request):
                         try { localStorage.removeItem('mb_adgate_pend'); } catch(eP) {}
                         if (adGatePurpose === 'file_q') {
                             try {
-                                const res = await fetch('/api/web/unlock/file/ad', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: activeFileId, kind: 'direct', gate_id: _gid, initData: INIT_DATA})});
-                                const d = await res.json();
+                                /* 🛠 ফিক্স: আনলক-সেভও নেটওয়ার্ক-রিট্রাইয়ে — সফল হলেই তালা খোলা + ফাইল সেন্ড (old-ফ্লো)।
+                                   ফেল হলেও ভেরিফাইড গেট ১৫ মিনিট সার্ভারে থাকে — সতর্কতা-মোডালে ফেলে রাখা হয় না */
+                                const d = await _fetchJsonRetry('/api/web/unlock/file/ad', {movie_id: activeFileId, kind: 'direct', gate_id: _gid, initData: INIT_DATA}, 4);
                                 if (d && d.ok) {
                                     if (activeQFile) qMarkUnlocked('✅ আনলক হয়েছে — ফাইল অটোমেটিক পাঠানো হয়েছে!');
                                     sendFileRequest(activeFileId, true);  // 📡 old-ফ্লো: ফিরতেই অটো-ফাইল
-                                } else { hideSending(); tg.showAlert('⚠️ আনলক করা গেল না — আবার চেষ্টা করুন।'); }
-                            } catch(e2) { hideSending(); tg.showAlert('⚠️ নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন।'); }
+                                } else {
+                                    hideSending();
+                                    showToast('⏳ আনলক সেভ হয়নি — কয়েক সেকেন্ডে আবার চেষ্টা হবে...', false);
+                                    setTimeout(function() { try { sendFileRequest(activeFileId, true); } catch(e3) {} }, 2500);
+                                }
+                            } catch(e2) {
+                                // 🛠 নেটওয়ার্ক পুরোপুরি ফেল → চুপচাপ ফাইল-সেন্ডে ফলব্যাক (গেট ভেরিফাইড — ফাইল যাবে)
+                                try { sendFileRequest(activeFileId, true); } catch(e3) {}
+                            }
                             adGatePurpose = 'file'; return;
                         }
                         if (adGatePurpose === 'unlock_count') {
                             hideSending();
                             try {
-                                const res = await fetch('/api/web/unlock/ad', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({movie_id: unlockState.movieId, initData: INIT_DATA, gate_id: _gid})});
-                                const d = await res.json();
+                                const d = await _fetchJsonRetry('/api/web/unlock/ad', {movie_id: unlockState.movieId, initData: INIT_DATA, gate_id: _gid}, 4);
                                 if (d && d.ok) {
                                     unlockState.n = d.n; unlockState.target = d.target;
                                     if (d.unlocked) {
@@ -7268,8 +7315,7 @@ async def web_ui(request: Request):
                         }
                         if (adGatePurpose === 'adcoin') {
                             try {
-                                const res = await fetch('/api/web/coins/adcollect', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({initData: INIT_DATA, kind: 'direct', gate_id: _gid})});
-                                const d = await res.json();
+                                const d = await _fetchJsonRetry('/api/web/coins/adcollect', {initData: INIT_DATA, kind: 'direct', gate_id: _gid}, 4);
                                 if (d && d.ok) {
                                     showToast('🎁 +' + bnNum(d.reward) + ' কয়েন কালেক্ট হয়েছে! (' + bnNum(d.n) + '/' + bnNum(d.daily) + ')' + (d.n >= d.daily ? ' — ১২ ঘণ্টা পর আবার!' : ''), true);
                                     if (typeof coinState !== 'undefined' && typeof d.coins === 'number') coinState.coins = d.coins;
@@ -7307,8 +7353,11 @@ async def web_ui(request: Request):
                         } else { resetAdModal(); }
                     }
                 } catch(e) {
-                    hideSending(); adAutoTriggered = false;
-                    tg.showAlert('⚠️ নেটওয়ার্ক সমস্যা — অ্যাপে ফিরে আবার চেষ্টা করুন।');
+                    /* 🛠 ফিক্স (মালিকের স্ক্রিনশট-৩): "নেটওয়ার্ক সমস্যা" ভয়ংকর পপআপ আর নেই —
+                       গেট সার্ভারে ভেরিফাইড থাকে (১৫ মিনিট), তাই চুপচাপ ৩ সেকেন্ড পরে আবার অটো-চেষ্টা হবে।
+                       ইউজার অ্যাড পুরো দেখে ফিরে এসেছে — ফাইল/আনলক নিশ্চিত পাবে, কোথাও আটকাবে না। */
+                    adAutoTriggered = false;
+                    setTimeout(function() { autoSendAfterAd(); }, 3000);
                 }
             }
 
@@ -7388,11 +7437,13 @@ async def web_ui(request: Request):
             function showSending() { const ov = document.getElementById('sendingOverlay'); if (!ov) return; document.getElementById('sendingOpenBtn').style.display = 'none'; document.getElementById('sendingTitle').innerText = 'Sending File...'; document.getElementById('sendingSub').innerText = 'Please wait, video is going to your bot inbox!'; ov.style.display = 'flex'; }
             function hideSending() { const ov = document.getElementById('sendingOverlay'); if (ov) ov.style.display = 'none'; }
 
+            let sendFileRetryN = 0;  // 🛠 অটো-রিট্রাই কাউন্টার (নেটওয়ার্ক-ফেলে ২ রাউন্ড পর্যন্ত)
             async function sendFileRequest(fileId, fromGate) {
                 showSending();  // 📡 অ্যাডের কাউন্টডাউন শেষ হতেই / ডাউনলোড চাপতেই সাথে সাথে "Sending File..." স্ক্রিন
                 try {
-                    const res = await fetch('/api/send', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({userId: uid, movieId: fileId, initData: INIT_DATA})});
-                    const data = await res.json();
+                    // 🛠 নেটওয়ার্ক-রিট্রাই: ৫ বার পর্যন্ত চুপচাপ চেষ্টা — নেট একটু নাড়লেই সতর্কতা-মোডালে ফেলে রাখা বন্ধ
+                    const data = await _fetchJsonRetry('/api/send', {userId: uid, movieId: fileId, initData: INIT_DATA}, 5);
+                    sendFileRetryN = 0;
                     if (data.ok) {
                         // ✅ ফাইল বট-ইনবক্সে চলে গেছে → সরাসরি বট-চ্যাটে নিয়ে যাওয়া হবে + মিনি অ্যাপ অটো-ক্লোজ।
                         // 🔗 ডিপ-লিংকে কোনো ?start= পে-লোড নেই — চ্যাটের ইনপুটে "/start f_..." কমান্ড আর দেখা যাবে না
@@ -7418,9 +7469,18 @@ async def web_ui(request: Request):
                         resetAdModal(); mountSquareSlot('adModalAdSlot', AD_300_CONF); document.getElementById('adModal').style.display = 'flex';
                     } else { hideSending(); tg.showAlert("⚠️ Failed!"); }
                 } catch(e) {
-                    /* 🔧 নেটওয়ার্ক-ফেল → অ্যাড-গেট মোডালই দেখাও, ইউজার যেন আটকে না থাকে */
-                    hideSending();
-                    resetAdModal(); try { mountSquareSlot('adModalAdSlot', AD_300_CONF); document.getElementById('adModal').style.display = 'flex'; } catch(e2) {}
+                    /* 🛠 ফিক্স (মালিকের স্ক্রিনশট-১): নেটওয়ার্ক-ফেলে আর সতর্কতা-মোডালে ফেলে রাখা হয় না —
+                       "Sending File..." স্ক্রিনেই থেকে ৪ সেকেন্ড পরে আরও ২ বার চুপচাপ চেষ্টা হবে;
+                       ভেরিফাইড গেট/আনলক সার্ভারে ১৫ মিনিট থাকে — নেট ঠিক হতেই ফাইল চলে আসবে।
+                       কোনো অবস্থাতেই ইউজারকে আবার অ্যাড দেখতে বাধ্য করা হবে না (অ্যাড দেখা শেষ = ফাইল পাওয়া নিশ্চিত) */
+                    if (sendFileRetryN < 2) {
+                        sendFileRetryN++;
+                        setTimeout(function() { try { sendFileRequest(fileId, fromGate); } catch(e2) {} }, 4000);
+                    } else {
+                        sendFileRetryN = 0;
+                        hideSending();
+                        showToast('⏳ নেটওয়ার্ক একটু ধীর — কয়েক সেকেন্ড পরে ডাউনলোডে আবার ক্লিক করুন (অ্যাড আবার দেখতে হবে না)', false);
+                    }
                 }
             }
             async function loadFavorites() { const list = document.getElementById('movieListFav'); list.innerHTML = '<div class="skeleton"></div>'; try { const res = await fetch('/api/favs/' + uid); const data = await res.json(); userFavs = data.map(function(m) { return m._id; }); favMovies = data; list.innerHTML = data.length > 0 ? data.map(function(m, index) { return createMovieCard(m, index, 'fav'); }).join('') : '<p style="text-align:center; color:#64748b; padding:30px;">কোনো ফেভারিট নেই!</p>'; } catch(e) {} loadSavedList(); }
@@ -8199,7 +8259,7 @@ async def web_ui(request: Request):
                             return;
                         }
                         gateGateId = g.gate_id;
-                        saveGateLS(g.gate_id, String(fid || ''));  // 🔧 রিলোড-রিকভারি: gate_id সেভ
+                        saveGateLS(g.gate_id, String(fid || ''), 'watch');  // 🔧 রিলোড-রিকভারি: gate_id + purpose সেভ
                         // ⏱️ Watch Now গেটের নিজের টাইমার (প্যানেলের "Watch Now গেট টাইম", ডিফল্ট ৫ সেকেন্ড) —
                         // ডাউনলোড গেটের adSettings.ad_wait আর কখনো ওভাররাইট হবে না (দুই টাইমার সম্পূর্ণ আলাদা)
                         gateWaitSec = (typeof g.wait === 'number' && g.wait > 0) ? g.wait : 5;
@@ -9627,8 +9687,10 @@ async def unlock_file_ad(d: FileAdModel):
         if str(d.kind) == "direct":
             try: gid = ObjectId(d.gate_id)
             except Exception: return {"ok": False, "msg": "gate"}
+            # 🛠 ফিক্স: verified বা consumed দুটোই মান্য — consumed মানে গেটটা ভেরিফাই হয়ে ডেলিভারিতে খরচ হয়েছে;
+            #   রিলোড/নেটওয়ার্ক-রিট্রাইয়ে ডেলিভারির পরে আনলক-সেভের কল এলেও কোয়ালিটির তালা খুলে যাবে (হারাবে না)
             g = await db.ad_gates.find_one({"_id": gid, "uid": wuid, "movie_id": d.movie_id,
-                                            "flow": "file_unlock", "status": "verified"})
+                                            "flow": "file_unlock", "status": {"$in": ["verified", "consumed"]}})
             if not g: return {"ok": False, "msg": "gate"}
         else:
             last = (u.get("file_ad_watch") or {}).get(str(d.movie_id))
