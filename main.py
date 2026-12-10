@@ -314,50 +314,45 @@ async def init_db():
         print(f"⚠️ ad_gates index warning — বট তবুও চলবে: {e}")
 
 # ==========================================
-# 👁 পুরনো মুভির ভিউ সংশোধন (মালিকের নতুন নির্দেশ: "তুমি ওভার করে ফেলছো — আগে যে সিস্টেমে ছিল সেটাই রাখো")
-#   আগের নির্দেশে ভিউ = ডাউনলোড × ২০-২৫ বসানো হয়েছিল; মালিকের হিসাবে সেটা "একটা জিরো বেশি"
-#   (১৬,০০০ ডাউনলোডের জায়গায় ১,৬০,০০০+ ভিউ)। নতুন নিয়ম — আগের পুরনো সিস্টেমের মতোই:
-#   ১) এক-বারের সংশোধন: ২৪ ঘণ্টার বেশি পুরনো পোস্টে ভিউ = ডাউনলোডের ঠিক সমান
-#      (কম থাকলে বাড়বে; ×২০-এ বেশি হয়ে থাকলে কমে আগের জায়গায় ফিরে যাবে)
-#   ২) ভিউ-ডাউনলোড দুটোই 0 এমন পুরনো পোস্টে ছোট সিড (১০-৩০) — "0 0" যেন না দেখায়
-#   ৩) নতুন আপলোড (২৪ ঘণ্টার ভেতরে) → স্পর্শ নয় — রিয়েল ভিউ (/api/web/view) নিজেই জমে
-#   ৪) সংশোধন মাত্র একবার চলে (settings-এ view_fix_v2_done ফ্ল্যাগ) — এরপর রিয়েল ভিউ
-#      বাড়তেই থাকে, আর কখনো কমে না (প্রতি রিস্টার্টে রিয়েল ভিউ মুছে ফেলার ভয় নেই)
-#   ৫) ডাউনলোড (clicks) ১০০% অক্ষত — কোথাও স্পর্শ করা হয় না
+# 👁 ভিউ-সিস্টেম — 🆕 ২১শ রাউন্ড (মালিকের হুকুম: "ভিউগুলো রিয়েল না ফেক? রিয়েল ভিউ বসাও"):
+#   ১) ১০০% রিয়েল ভিউ: ১ ইউজার × ১ পোস্ট × ১ দিন = ১ ভিউ (/api/web/view + movie_views) —
+#      পোস্টারে ক্লিক করলে আজকের ১ কাউন্ট; আবার ক্লিকে আর কাউন্ট নয়; কাল ক্লিক করলে আবার ১
+#   ২) 🛠 ফেক-সিড সম্পূর্ণ বাদ: আগে প্রতি রিস্টার্টে ০/০ পুরনো পোস্টে random ১০-৩০ ভিউ বসাত —
+#      এখন আর কোনো ভুয়া ভিউ যোগ হবে না
+#   ৩) আগের এক-বারের সংশোধন (ভিউ = ডাউনলোড সমান) view_fix_v2_done ফ্ল্যাগে একবারই চলেছে —
+#      পুরনো সংখ্যা তেমনই থাকবে, এরপর শুধু রিয়েল ভিউ জমবে
+#   ৪) ডাউনলোড (clicks) ১০০% অক্ষত — কোথাও স্পর্শ করা হয় না
 # ==========================================
 async def backfill_movie_views():
-    now = datetime.datetime.utcnow()
+    """👁 মালিকের ২১শ রাউন্ড হুকুম: ভিউ **১০০% রিয়েল** হবে —
+    • ১ ইউজার × ১ পোস্ট × ১ দিন = ১ ভিউ (movie_views কালেকশন, /api/web/view রুট) — আজ ক্লিক
+      করলে ১ কাউন্ট, আবার ক্লিক করলে আর কাউন্ট হবে না, কাল ক্লিক করলে আবার কাউন্ট হবে;
+    • 🛠 ফেক-সিড সম্পূর্ণ বাদ: আগে প্রতি রিস্টার্টে ০/০ পুরনো পোস্টে random ১০-৩০ ভিউ বসাত —
+      এটাই "ভিউ ফেক" কমপ্লেইনের উৎস। এখন আর কোনো ভুয়া ভিউ যোগ হবে না;
+    • আগের এক-বারের সংশোধন (ভিউ = ডাউনলোড সমান) একবারই চলেছে (view_fix_v2_done ফ্ল্যাগ) —
+      পুরনো সংখ্যা তেমনই থাকবে, এরপর শুধু রিয়েল ভিউ জমবে।"""
     try:
-        # এক-বারের সংশোধন আগেই হয়ে থাকলে পুরনো পোস্টে আর হাত দেওয়া হয় না — রিয়েল ভিউ নিরাপদ
         already_done = bool(await db.settings.find_one({"id": "view_fix_v2_done"}))
-        corrected = seeded = 0
-        async for m in db.movies.find({}, {"clicks": 1, "views": 1, "created_at": 1}):
-            clicks = m.get("clicks", 0) or 0
-            views = m.get("views", 0) or 0
-            created = m.get("created_at")
-            is_old = bool(created) and (now - created) > datetime.timedelta(hours=24)
-            if not is_old:
-                continue  # নতুন আপলোড — রিয়েল ভিউ নিজেই জমবে
-            if clicks > 0:
-                # ভিউ = ডাউনলোডের সমান (আগের সিস্টেম) — ×২০ ইনফ্লেশন সরানো হলো, কম থাকলে বাড়ানো হলো
-                if not already_done and views != clicks:
+        if not already_done:
+            # এক-বারের সংশোধন (যদি আগে কোনো কারণে না চলে থাকে): পুরনো পোস্টে ভিউ = ডাউনলোড সমান
+            now = datetime.datetime.utcnow()
+            corrected = 0
+            async for m in db.movies.find({}, {"clicks": 1, "views": 1, "created_at": 1}):
+                clicks = m.get("clicks", 0) or 0
+                views = m.get("views", 0) or 0
+                created = m.get("created_at")
+                if not (bool(created) and (now - created) > datetime.timedelta(hours=24)):
+                    continue  # নতুন আপলোড — রিয়েল ভিউ নিজেই জমবে
+                if clicks > 0 and views != clicks:
                     await db.movies.update_one({"_id": m["_id"]}, {"$set": {"views": clicks}})
                     corrected += 1
-            elif views <= 0:
-                # ০/০ পুরনো পোস্ট → ছোট সিড (রিয়েল ভিউ বা ডাউনলোড কখনো কমে না, শুধু খালি 0 ভরাট হয়)
-                await db.movies.update_one({"_id": m["_id"]}, {"$set": {"views": random.randint(10, 30)}})
-                seeded += 1
-        if not already_done:
             await db.settings.update_one(
                 {"id": "view_fix_v2_done"},
-                {"$set": {"done_at": now, "rule": "views=clicks (আগের সিস্টেম)"}},
+                {"$set": {"done_at": now, "rule": "views=clicks (এক-বারের সংশোধন; এরপর ১০০% রিয়েল ভিউ)"}},
                 upsert=True,
             )
-            print(f"✅ View fix (এক-বারের সংশোধন): পুরনো পোস্টে ভিউ = ডাউনলোড সমান করা হলো — corrected={corrected}, এরপর রিয়েল ভিউ নিজেই জমবে।")
-        else:
-            print("✅ View fix already done — পুরনো পোস্টের ভিউ আর বদলাবে না, রিয়েল ভিউ নিজেই জমছে।")
-        if seeded:
-            print(f"🌱 সিড: {seeded}টি 0/0 পুরনো পোস্টে ১০-৩০ ভিউ বসানো হলো।")
+            print(f"✅ View fix (এক-বারের): পুরনো পোস্টে ভিউ = ডাউনলোড সমান — corrected={corrected}।")
+        print("👁 ভিউ-সিস্টেম: ১০০% রিয়েল — ১ ইউজার × ১ পোস্ট × ১ দিন = ১ ভিউ (ফেক-সিড বাদ)।")
     except Exception as e:
         print(f"⚠️ view backfill warning — বট তবুও চলবে: {e}")
 
@@ -5573,7 +5568,42 @@ async def web_ui(request: Request):
             .pulldown.show { top:12px; }
             .pulldown.ok { border-color:rgba(16,185,129,.6); box-shadow:0 12px 34px rgba(16,185,129,.18); }
             .pulldown.info { border-color:rgba(34,211,238,.6); }
+            /* 🆕 ২১শ রাউন্ড (মালিকের স্ক্রিনশট-১/৩/৫/৬ ফিক্স): ছোট টোস্ট + বড় সাকসেস-পপআপ।
+               🛠 মূল-বাগ: showToast আর showPulldown — দুটো ফাংশনই মিনি-অ্যাপে **ডেফাইনই ছিল না**
+               (ম্যানেজ-প্যানেলে ছিল) → ৩১ জায়গায় ReferenceError → অ্যাড শেষ হওয়ার পরও কয়েন যোগ
+               দেখাত না, কয়েন দিয়ে আনলক করলেও তালা খুলত না ফাইলও যেত না, "অ্যাড কাউন্ট" ক্লিকেই
+               বাড়ত কিন্তু অ্যাড খুলতই না। এখন দুটোই + ৩-সেকেন্ড অটো-ক্লোজ সাকসেস-পপআপ যোগ হলো। */
+            .mb-toast { position:fixed; bottom:86px; left:50%; transform:translateX(-50%) translateY(20px); width:min(92%,400px);
+                        z-index:9800; background:#101a30; border:1px solid #2b3b5c; border-radius:14px; padding:12px 16px;
+                        font-weight:800; font-size:13px; color:#fff; text-align:center; line-height:1.5;
+                        opacity:0; pointer-events:none; transition:opacity .3s ease, transform .3s ease;
+                        box-shadow:0 12px 34px rgba(0,0,0,.6); }
+            .mb-toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+            .mb-toast.ok { border-color:rgba(16,185,129,.7); }
+            .mb-toast.err { border-color:rgba(244,63,94,.7); }
+            .mb-pulldown-el { }
+            #adDonePopup { display:none; position:fixed; inset:0; z-index:9900; background:rgba(2,6,23,.9); backdrop-filter:blur(5px);
+                           align-items:center; justify-content:center; padding:22px; }
+            .adDoneCard { width:min(94%,400px); background:linear-gradient(160deg,#101a30,#0b1226); border:1px solid rgba(16,185,129,.65);
+                          border-radius:20px; padding:26px 20px; text-align:center; color:#fff;
+                          box-shadow:0 18px 50px rgba(16,185,129,.22); animation:adDoneIn .28s ease both; }
+            .adDoneCard .adDoneIco { font-size:44px; line-height:1; margin-bottom:10px; }
+            .adDoneCard .adDoneTxt { font-size:14.5px; font-weight:800; line-height:1.65; }
+            .adDoneCard .adDoneBar { margin-top:14px; height:4px; border-radius:4px; background:rgba(148,163,184,.25); overflow:hidden; }
+            .adDoneCard .adDoneBar i { display:block; height:100%; width:100%; background:linear-gradient(90deg,#10B981,#34D399); animation:adDoneBar 3s linear forwards; }
+            @keyframes adDoneIn { from { opacity:0; transform:scale(.9);} to { opacity:1; transform:scale(1);} }
+            @keyframes adDoneBar { from { width:100%; } to { width:0%; } }
         </style>
+        <!-- 🆕 ২১শ রাউন্ড: টোস্ট + পুলডাউন-বার + সাকসেস-পপআপ — এলিমেন্ট তিনটা -->
+        <div class="mb-toast" id="mbToast"></div>
+        <div id="pulldown" class="pulldown"></div>
+        <div id="adDonePopup">
+            <div class="adDoneCard">
+                <div class="adDoneIco" id="adDoneIco">🎉</div>
+                <div class="adDoneTxt" id="adDoneTxt"></div>
+                <div class="adDoneBar"><i></i></div>
+            </div>
+        </div>
         <div id="qUnlockModal" class="modal">
             <div class="modal-content" style="max-width:420px;">
                 <button class="close-icon" onclick="closeModal('qUnlockModal')"><i class="fa-solid fa-xmark"></i></button>
@@ -5787,8 +5817,57 @@ async def web_ui(request: Request):
             } catch(e) {}
 
             let tg = window.Telegram.WebApp; tg.expand();
-            const DIRECT_LINKS = __DL_JSON__; const ADULT_DIRECT_LINKS = __ADL_JSON__; const INIT_DATA = tg.initData || ""; 
+            const DIRECT_LINKS = __DL_JSON__; const ADULT_DIRECT_LINKS = __ADL_JSON__; const INIT_DATA = tg.initData || "";
             const BOT_USERNAME = "__BOT_USERNAME__";
+            /* ═══ 🆕 ২১শ রাউন্ড (মালিকের স্ক্রিনশট-১/৩/৫/৬-এর সব বাগের মূল-ফিক্স) ═══
+               ছোট টোস্ট, উপর-থেকে-নামা বার্তা-বার, ৩-সেকেন্ড অটো-ক্লোজ সাকসেস-পপআপ —
+               আগে এই ফাংশনগুলো মিনি-অ্যাপে ডেফাইন ছিলই না → অ্যাড শেষ হওয়ার পর কয়েন/আনলক/
+               ফাইল/পরের-অ্যাড — সব ফ্লো ReferenceError-এ মাঝপথে মরে যেত। এখন সব কাজ করবে। */
+            let __mbToastT = null;
+            function showToast(msg, ok) {
+                try {
+                    const t = document.getElementById('mbToast');
+                    if (!t) { try { tg.showAlert(String(msg).replace(/<[^>]*>/g, '')); } catch(e2) {} return; }
+                    t.innerHTML = msg; t.className = 'mb-toast show ' + (ok ? 'ok' : 'err');
+                    if (__mbToastT) clearTimeout(__mbToastT);
+                    __mbToastT = setTimeout(function() { t.classList.remove('show'); }, 2600);
+                } catch(e) { try { console.log(msg); } catch(e2) {} }
+            }
+            let __mbPulldownT = null;
+            function showPulldown(msg, kind) {
+                try {
+                    const el = document.getElementById('pulldown');
+                    if (!el) { showToast(msg, kind === 'ok'); return; }
+                    el.innerHTML = msg; el.className = 'pulldown show ' + (kind || 'info');
+                    if (__mbPulldownT) clearTimeout(__mbPulldownT);
+                    __mbPulldownT = setTimeout(function() { el.classList.remove('show'); }, 3400);
+                } catch(e) { try { console.log(msg); } catch(e2) {} }
+            }
+            /* 🎉 সাকসেস-পপআপ (মালিকের হুকুম): অ্যাড দেখা সফল / কয়েন পেল / কোয়ালিটি আনলক /
+               সব-আনলক — বড় পপআপ, ~৩ সেকেন্ড থেকে **নিজে নিজেই বন্ধ** হয়; cb দিলে বন্ধ হওয়ার
+               পরেই cb চলবে (যেমন: পরের অ্যাড নিয়ে আসা)। */
+            let __adDoneT = null; let __adDoneCb = null;
+            function showAdDonePopup(msg, cb, ms, ico) {
+                try {
+                    const ov = document.getElementById('adDonePopup');
+                    if (!ov) { try { tg.showAlert(String(msg).replace(/<[^>]*>/g, '')); } catch(e2) {} if (cb) { try { cb(); } catch(e3) {} } return; }
+                    document.getElementById('adDoneTxt').innerHTML = msg;
+                    document.getElementById('adDoneIco').innerText = ico || '🎉';
+                    ov.style.display = 'flex';
+                    if (__adDoneT) clearTimeout(__adDoneT);
+                    __adDoneCb = cb || null;
+                    __adDoneT = setTimeout(function() { hideAdDonePopup(); }, ms || 3000);
+                } catch(e) { if (cb) { try { cb(); } catch(e2) {} } }
+            }
+            function hideAdDonePopup() {
+                try {
+                    const ov = document.getElementById('adDonePopup');
+                    if (ov) ov.style.display = 'none';
+                } catch(e) {}
+                if (__adDoneT) { clearTimeout(__adDoneT); __adDoneT = null; }
+                const _cb = __adDoneCb; __adDoneCb = null;
+                if (_cb) { try { _cb(); } catch(e) {} }
+            }
             /* 💰 ফিডের ভেতরে iframe আকারে বসানো ব্যানার কনফিগ (innerHTML দিলে <script> চলে না, তাই srcdoc iframe ব্যবহার) */
             const AD_300_CONF = __AD300_CONF__;
             const AD_320_CONF = __AD320_CONF__;
@@ -6644,55 +6723,64 @@ async def web_ui(request: Request):
             // ▶ সব-আনলক অ্যাড — 🆕 ১১শ রাউন্ড (স্ক্রিনশট-৩): ব্লাইন্ড ১০-সেকেন্ড টাইমার বাদ; এখন
             // সার্ভার-গেট (flow=unlock_all) + away-টাইম কাউন্টডাউন — আগে ফিরে এলে
             // "আপনি X সেকেন্ড দেখেছেন, পুরো ১০ সেকেন্ড দেখতে হবে" বার্তা + আবার দেখা। বাইপাস বন্ধ।
-            /* ▶ সব-আনলক অ্যাড — 🆕 ১২শ রাউন্ড: ধাপ-ভিত্তিক রোটেশন ফ্লো:
-               • কাউন্ট ১ = মনিটেক rewarded মিনি-অ্যাপ (মাস্ট — অ্যাডাল্ট হলে ডাইরেক্ট), না চললে ডাইরেক্ট-ফলব্যাক
-               • কাউন্ট ২,৩,৪… = ডাইরেক্ট লিঙ্ক পুল থেকে সার্ভার-র‍্যান্ডম (রোটেশন)
-               • প্রতি সফল কাউন্টে পুলডাউন: "✅ অ্যাড কাউন্ট N সফল!" → ৩ সে পরে "👉 এখন অ্যাড কাউন্ট N+১ দেখুন"
-               • শেষ কাউন্টে: "🎉 সফল! সব ফাইল আনলক — যেকোনো কোয়ালিটি ক্লিক করলেই সব ফাইল একসাথে" */
-            /* 🛠 মালিকের নিয়ম (২০শ রাউন্ড): অ্যাডসে **ক্লিক করলেই কাউন্ট** — ফিরতেই "১ কাউন্ট"
-               দেখা যাবে + সাথে সাথে পরের অ্যাড। বিজ্ঞাপন = মনিটেক (in-app) অথবা ডাইরেক্ট লিঙ্ক —
-               মিক্স রোটেশন (দুটোই ঘুরে ঘুরে); 🔞 অ্যাডাল্টে শুধু অ্যাডাল্ট পুল। */
+            /* ▶ সব-আনলক অ্যাড — 🆕 ২১শ রাউন্ড (মালিকের স্ক্রিনশট-৩ হুকুম — পুরনো "ক্লিকেই কাউন্ট"
+               নিয়ম বাতিল): **ক্লিক করলেই আগে বিজ্ঞাপন খুলবে** (মনিটেক অথবা ডাইরেক্ট লিঙ্ক —
+               র‍্যান্ডম রোটেশন) → অ্যাড **পুরো দেখা শেষ হলেই** কাউন্ট বাড়বে → সাথে সাথে পপআপ:
+               "✅ আপনি সফলভাবে ১ম অ্যাড কমপ্লিট করেছেন! এখন দয়া করে ২য় টা কমপ্লিট করুন।"
+               → শেষ (৪র্থ) অ্যাড শেষ হলে: "🎉 সুখবর! আপনি সবকিছু সফলভাবে করে ফেলেছেন — আমাদের
+               সব ডাউনলোড কোয়ালিটি আপনার জন্য সম্পূর্ণ ফ্রি হয়ে গেছে!" — পপআপ ~৩ সেকেন্ড থেকে
+               নিজে নিজেই বন্ধ হবে, তখনই সব কোয়ালিটির তালা খুলে যাবে। কাউন্ট এখন আর ক্লিকে
+               বাড়ে না — শুধু সত্যিকারের অ্যাড দেখা শেষ হলেই বাড়ে (সার্ভার গেট-যাচাইসহ)। */
             function watchUnlockAd() {
                 if (unlockState.busy) return;
                 unlockState.busy = true; renderUnlockZone();
                 const isAdult = !!activeIsAdult;
                 (async function() {
-                    /* ১) ক্লিকেই কাউন্ট সার্ভারে বসে যায় */
-                    try {
-                        const res = await fetch('/api/web/unlock/ad', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: unlockState.movieId, initData: INIT_DATA})});
-                        const d = await res.json();
-                        if (d && d.ok) {
-                            unlockState.n = d.n; unlockState.target = d.target;
-                            if (d.unlocked) {
-                                unlockState.unlocked = true; unlockState.busy = false;
-                                try { markFilesUnlocked((activeDetailMovie.files || []).map(function(f) { return f.id; })); } catch(eM) {}
-                                renderUnlockZone();
-                                showPulldown('🎉 <b>সবগুলো ফাইল আনলক হয়ে গেছে</b> — এখন যেকোনো কোয়ালিটি ক্লিক করলেই সব ফাইল একসাথে পাবেন!', 'ok');
-                                return;
-                            }
-                            renderUnlockZone();  // কাউন্ট সাথে সাথে বাড়ে (১/৪ → ২/৪)
-                            showPulldown('✅ অ্যাড কাউন্ট ' + bnNum(d.n) + ' হয়ে গেছে! 👉 এখন <b>অ্যাড কাউন্ট ' + bnNum(d.n + 1) + '</b> এর বিজ্ঞাপন দেখুন', 'ok');
-                        } else {
-                            unlockState.busy = false; renderUnlockZone();
-                            showPulldown('⚠️ কাউন্ট হয়নি — ' + ((d && d.msg === 'wait') ? ('আবার ' + bnNum(d.remain || 0) + ' সেকেন্ড পরে চেষ্টা করুন') : 'আবার চেষ্টা করুন'), 'info');
-                            return;
-                        }
-                    } catch(e) { unlockState.busy = false; renderUnlockZone(); showPulldown('⚠️ নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন', 'info'); return; }
-                    /* ২) বিজ্ঞাপন: মনিটেক (in-app rewarded) অথবা ডাইরেক্ট লিঙ্ক — ৫০/৫০ মিক্স রোটেশন */
+                    /* ১) বিজ্ঞাপন আগে: মনিটেক (in-app rewarded) অথবা ডাইরেক্ট লিঙ্ক — ৫০/৫০ মিক্স রোটেশন।
+                       🔞 অ্যাডাল্টে মনিটেক নেই — সবসময় অ্যাডাল্ট পুল (মালিকের কঠোর নিয়ম, অক্ষত)। */
                     if (!isAdult && monetagState.enabled && ((monetagState.codes || []).length || (monetagState.links || []).length) && Math.random() < 0.5) {
                         try {
                             await runMonetagRewarded('unlock_all', String(unlockState.movieId || ''), false);
-                            unlockState.busy = false; renderUnlockZone();
-                            showPulldown('📺 বিজ্ঞাপন দেখা শেষ! 👉 পরের কাউন্টের বিজ্ঞাপন দেখতে আবার চাপুন', 'ok');
+                            /* মনিটেক rewarded-অ্যাড পুরো চলেছে (SDK-প্রমিস) → এখনই কাউন্ট */
+                            unlockState.busy = false;
+                            await unlockAllCount(String(unlockState.movieId || ''), '');
                             return;
                         } catch(eM) { /* মনিটেক চলেনি → ডাইরেক্ট-লিঙ্ক গেট */ }
                     }
-                    /* ৩) ডাইরেক্ট-লিঙ্ক গেট (old-সেম মোডাল): খুললেই "বিজ্ঞাপন খুলুন" বাটন */
+                    /* ২) ডাইরেক্ট-লিঙ্ক গেট (old-সেম মোডাল): খুললেই "বিজ্ঞাপন খুলুন" বাটন —
+                       অ্যাড দেখা শেষ হয়ে অ্যাপে ফিরলে autoSendAfterAd/unlock_count শাখা কাউন্ট বসাবে */
                     activeFileId = String(unlockState.movieId || ''); activeIsAdult = isAdult;
                     adGatePurpose = 'unlock_count';
+                    unlockState.busy = false; renderUnlockZone();
                     resetAdModal();
                     document.getElementById('adModal').style.display = 'flex';
                 })();
+            }
+            /* 🆕 ২১শ রাউন্ড: অ্যাড-কাউন্ট এখন অ্যাড দেখা শেষ হলেই বসে — gate_id থাকলে সার্ভার
+               verified-গেট যাচাই করে (ডাইরেক্ট লিঙ্ক), মনিটেকে SDK-প্রমিস-ই প্রমাণ। প্রতি ধাপে
+               পপআপ: মাঝের ধাপ = "সফলভাবে N নম্বর কমপ্লিট — এখন N+১ কমপ্লিট করুন"; শেষ ধাপ =
+               সুখবর-পপআপ (৩ সেকেন্ড অটো-ক্লোজ) + সব কোয়ালিটির তালা খোলা। */
+            async function unlockAllCount(mId, gateId) {
+                try {
+                    const res = await fetch('/api/web/unlock/ad', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: mId || unlockState.movieId, gate_id: gateId || '', initData: INIT_DATA})});
+                    const d = await res.json();
+                    if (d && d.ok) {
+                        unlockState.n = d.n; unlockState.target = d.target;
+                        if (d.unlocked) {
+                            unlockState.unlocked = true; unlockState.busy = false;
+                            try { markFilesUnlocked((activeDetailMovie.files || []).map(function(f) { return f.id; })); } catch(eM) {}
+                            renderUnlockZone();
+                            /* 🎉 মালিকের লেখা হুবহু — পপআপ ৩ সেকেন্ড থেকে নিজে বন্ধ, তখনই সব তালা খোলা */
+                            showAdDonePopup('🎊 <b>সুখবর!</b> আপনি সবকিছু সফলভাবে করে ফেলেছেন! আমাদের সব ডাউনলোড কোয়ালিটি আপনার জন্য <b>সম্পূর্ণ ফ্রি</b> হয়ে গেছে — এখন আনলক করে ফাইল নিন!', null, 3000);
+                            return;
+                        }
+                        renderUnlockZone();  // কাউন্ট এখনই বাড়ে (১/৪ → ২/৪)
+                        showAdDonePopup('✅ আপনি সফলভাবে <b>' + bnNum(d.n) + ((d.n === 1) ? 'ম' : 'য়') + '</b> অ্যাড কমপ্লিট করেছেন! এখন দয়া করে <b>' + bnNum(d.n + 1) + ' নম্বর</b> অ্যাডটা কমপ্লিট করুন।', null, 3000);
+                    } else {
+                        unlockState.busy = false; renderUnlockZone();
+                        showPulldown('⚠️ কাউন্ট হয়নি — ' + ((d && d.msg === 'wait') ? ('আবার ' + bnNum(d.remain || 0) + ' সেকেন্ড পরে চেষ্টা করুন') : 'আবার চেষ্টা করুন'), 'info');
+                    }
+                } catch(e) { unlockState.busy = false; renderUnlockZone(); showPulldown('⚠️ নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন', 'info'); }
             }
             // 🪙 ৩০ কয়েনে সাথে সাথে সব কোয়ালিটি আনলক (অ্যাটমিক — সার্ভার কয়েন কাটে)
             async function unlockWithCoins() {
@@ -6704,7 +6792,8 @@ async def web_ui(request: Request):
                         if (typeof coinState !== 'undefined' && typeof d.coins === 'number') coinState.coins = d.coins;
                         const hb = document.getElementById('hdrCoinBal'); if (hb) hb.innerText = d.coins || 0;
                         try { markFilesUnlocked((activeDetailMovie.files || []).map(function(f) { return f.id; })); } catch(eM) {}
-                        showPulldown('🎉 ' + bnNum(d.price || 0) + ' কয়েন খরচ হয়েছে — <b>সব কোয়ালিটি আনলক</b>! ফাইলগুলো এখনই বটে পাঠানো হচ্ছে...', 'ok');
+                        /* 🆕 ২১শ রাউন্ড: বড় সাকসেস-পপআপ (৩ সে) — তালা এই মুহূর্তেই খোলা, ফাইল সাথে সাথে */
+                        showAdDonePopup('🎉 ' + bnNum(d.price || 0) + ' কয়েন খরচ হয়েছে — <b>সব কোয়ালিটি আনলক</b>!<br>ফাইলগুলো এখনই বটে পাঠানো হচ্ছে...', null, 3000);
                         renderUnlockZone();
                         /* 🛠 মালিকের নিয়ম: কয়েন দিতেই সাথে সাথে ফাইল — সব কোয়ালিটি সিরিয়াল ডেলিভারি */
                         sendFileRequest(unlockState.movieId, true);
@@ -6819,10 +6908,22 @@ async def web_ui(request: Request):
                     const codes = (monetagState.codes || []).filter(function(c) { const fn = window['show_' + c.zone]; return fn && typeof fn === 'function'; });
                     const links = (monetagState.links || []).filter(function(l) { return l && String(l).indexOf('http') === 0; });
                     let _i = 0;
+                    /* 🆕 ২১শ রাউন্ড (মালিকের স্ক্রিনশট-৩ "ক্লিক করি, কিছুই হয় না" ফিক্স): মনিটেক SDK-র
+                       show_() প্রমিস অনেক মোবাইলে **কখনোই settle করে না** (অ্যাড-ইনভেন্টরি না পেলে ফাংশনই
+                       ঝুলে থাকে) — তখন কোনো অ্যাডও আসত না, কোনো ফলব্যাকও হত না। এখন ১২ সেকেন্ডের
+                       টাইম-আউট: প্রমিস ঝুললে পরের কোড → মনিটেক লিঙ্ক → তাও না হলে সাধারণ ডাইরেক্ট
+                       গেট — ইউজার কোনো অবস্থাতেই খালি-হাতে আটকে থাকবে না। */
                     function tryCode() {
                         if (_i >= codes.length) { tryLink(); return; }
                         const fn = window['show_' + codes[_i].zone]; _i++;
-                        try { Promise.resolve(fn()).then(function() { resolve({how: 'code'}); }, function() { tryCode(); }); } catch(e) { tryCode(); }
+                        let settled = false;
+                        const _to = setTimeout(function() { if (!settled) { settled = true; tryCode(); } }, 12000);
+                        try {
+                            Promise.resolve(fn()).then(
+                                function() { if (!settled) { settled = true; clearTimeout(_to); resolve({how: 'code'}); } },
+                                function() { if (!settled) { settled = true; clearTimeout(_to); tryCode(); } }
+                            );
+                        } catch(e) { if (!settled) { settled = true; clearTimeout(_to); tryCode(); } }
                     }
                     function tryLink() {
                         if (!links.length) { reject('no_ad'); return; }
@@ -6964,12 +7065,15 @@ async def web_ui(request: Request):
                 h += '<button class="q-opt" style="background:linear-gradient(90deg,#F59E0B,#F97316);" onclick="qUnlockCoins()">🪙 ' + bnNum(qState.price || 10) + ' কয়েন দিয়ে আনলক</button>';
                 box.innerHTML = h;
             }
+            /* 🆕 ২১শ রাউন্ড (স্ক্রিনশট-৫/৬ ফিক্স): আনলক হলেই বড় পপআপ — মালিকের লেখা হুবহু:
+               "✅ আপনি সফলভাবে কোয়ালিটি আনলক করছেন..." — পপআপ ২ সেকেন্ডে নিজে বন্ধ, তালা এই
+               মুহূর্তেই খোলা (clientUnlockedFiles + রি-রেন্ডার), ফাইল সেন্ডিং সাথে সাথে চলবে। */
             function qMarkUnlocked(msg) {
                 try { if (activeQFile && activeQFile.id) clientUnlockedFiles.add(String(activeQFile.id)); } catch(e) {}
                 closeModal('qUnlockModal');
-                showToast(msg || '🎉 কোয়ালিটি আনলক হয়ে গেছে — এখন ডাউনলোড করুন!', true);
                 try { renderSeriesPage(seriesState.page || 1); } catch(e) {}
                 try { loadUnlockState(activeDetailMovie); } catch(e) {}
+                showAdDonePopup(msg || '✅ আপনি সফলভাবে কোয়ালিটি আনলক করছেন — ফাইল পাঠানো হচ্ছে!', null, 2000);
             }
             async function qUnlockCoins() {
                 try {
@@ -7059,27 +7163,34 @@ async def web_ui(request: Request):
                 };
                 _tick(); adcoinCdTimer = setInterval(_tick, 1000);
             }
-            /* 💰 কয়েন-কালেক্ট UI: +৫ টোস্ট + ব্যালেন্স আপডেট + (আর বাকি থাকলে) সাথে সাথে পরের অ্যাড */
+            /* 💰 কয়েন-কালেক্ট UI — 🆕 ২১শ রাউন্ড (মালিকের স্ক্রিনশট-১/২ হুকুম হুবহু):
+               অ্যাড দেখা শেষ হতেই **সাথে সাথে** বড় পপআপ: "🎉 আপনার অ্যাড দেখা সফল হয়েছে!
+               আপনি +৫ কয়েন পেয়েছেন" — কয়েন ব্যালেন্সও এই মুহূর্তেই আপডেট (ইনস্ট্যান্ট)।
+               পপআপ ~৩ সেকেন্ড থেকে নিজে বন্ধ হলে — আর বাকি থাকলে সাথে সাথেই পরের অ্যাডের
+               বাটন (২ নম্বর → ৩ নম্বর); ৩টা শেষ হলে ১২ ঘণ্টার চলমান কুলডাউন-টাইমার। */
             function adcoinCollectedUI(d) {
                 closeModal('adModal'); resetAdModal();
-                showToast('🎁 +' + bnNum(d.reward) + ' কয়েন কালেক্ট হয়েছে! (' + bnNum(d.n) + '/' + bnNum(d.daily) + ')' + (d.n >= d.daily ? ' — ১২ ঘণ্টা পর আবার!' : ''), true);
                 if (typeof coinState !== 'undefined' && typeof d.coins === 'number') coinState.coins = d.coins;
                 const hb = document.getElementById('hdrCoinBal'); if (hb) hb.innerText = d.coins || 0;
                 if (adcoinState) { adcoinState.n = d.n; adcoinState.daily = d.daily; adcoinState.can = !!d.can; adcoinState.cooldown_h = d.cooldown_h || 0; adcoinState.cd_until_ms = d.cd_until_ms || null; }
-                renderAdcoinRow();
-                if (d.can) {
-                    /* 🛠 মালিকের নিয়ম: +৫ এর সাথে সাথেই পরের অ্যাড (২ নম্বর, ৩ নম্বর) — আলতু-ফালতু ক্লিক/লোডিং নেই */
-                    activeFileId = ''; activeIsAdult = false;
-                    adGatePurpose = 'adcoin';
-                    resetAdModal();
-                    const _st = document.getElementById('adStepText');
-                    if (_st) _st.innerHTML = '✅ <b>+' + bnNum(d.reward) + ' কয়েন</b> যোগ হয়েছে (আজ ' + bnNum(d.n) + '/' + bnNum(d.daily) + ')! এবার <b>অ্যাড কাউন্ট ' + bnNum(d.n + 1) + '</b> — নিচের বাটনে ক্লিক করে পরের বিজ্ঞাপন দেখুন।';
-                    const _ob = document.getElementById('adClickBtn');
-                    _ob.innerText = '📺 বিজ্ঞাপন ' + bnNum(d.n + 1) + '/' + bnNum(d.daily) + ' খুলুন';
-                    document.getElementById('adModal').style.display = 'flex';
-                } else {
-                    loadAdcoin();  /* ৩টা শেষ → ১২ ঘণ্টার কুলডাউন-টাইমার চলবে */
-                }
+                renderAdcoinRow();  // ← ব্যালেন্স + প্রগ্রেস এই মুহূর্তেই বসে (অপেক্ষা নেই)
+                const _cdTxt = d.can ? '' : '<br>এখন <b>১২ ঘণ্টার কুলডাউন</b> চলবে — পরে আবার বিজ্ঞাপন দেখে কয়েন কালেক্ট করতে পারবেন!';
+                showAdDonePopup('📺 আপনার অ্যাড দেখা <b>সফল</b> হয়েছে!<br>আপনি <b>+' + bnNum(d.reward) + ' কয়েন</b> পেয়েছেন (' + bnNum(d.n) + '/' + bnNum(d.daily) + ')।' + _cdTxt,
+                    function() {  /* পপআপ বন্ধ হলেই নিচের ধাপ */
+                        if (d.can) {
+                            /* মালিকের নিয়ম: +৫ এর সাথে সাথেই পরের অ্যাড (২ নম্বর, ৩ নম্বর) */
+                            activeFileId = ''; activeIsAdult = false;
+                            adGatePurpose = 'adcoin';
+                            resetAdModal();
+                            const _st = document.getElementById('adStepText');
+                            if (_st) _st.innerHTML = '✅ <b>+' + bnNum(d.reward) + ' কয়েন</b> যোগ হয়েছে (আজ ' + bnNum(d.n) + '/' + bnNum(d.daily) + ')! এবার <b>অ্যাড কাউন্ট ' + bnNum(d.n + 1) + '</b> — নিচের বাটনে ক্লিক করে পরের বিজ্ঞাপন দেখুন।';
+                            const _ob = document.getElementById('adClickBtn');
+                            _ob.innerText = '📺 বিজ্ঞাপন ' + bnNum(d.n + 1) + '/' + bnNum(d.daily) + ' খুলুন';
+                            document.getElementById('adModal').style.display = 'flex';
+                        } else {
+                            loadAdcoin();  /* ৩টা শেষ → ১২ ঘণ্টার কুলডাউন-টাইমার চলবে */
+                        }
+                    });
             }
             async function collectAdcoin() {
                 if (!adcoinState || !adcoinState.can) return;
@@ -7233,8 +7344,8 @@ async def web_ui(request: Request):
                             const r2 = await fetch('/api/web/coins/adcollect', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({kind: 'direct', gate_id: rec.g, initData: INIT_DATA})});
                             const d2 = await r2.json();
                             if (d2 && d2.ok) {
-                                if (typeof coinState !== 'undefined' && typeof d2.coins === 'number') { coinState.coins = d2.coins; const hb = document.getElementById('hdrCoinBal'); if (hb) hb.innerText = d2.coins; }
-                                showPulldown('🎉 বিজ্ঞাপন সফল! <b>+' + bnNum((d2.reward != null ? d2.reward : 5)) + ' কয়েন</b> যোগ হয়েছে!', 'ok');
+                                /* 🆕 ২১শ রাউন্ড: হুবহু মেইন-ফ্লোর মতো — সাকসেস-পপআপ + পরের অ্যাড */
+                                adcoinCollectedUI(d2);
                             } else showPulldown('⚠️ কয়েন যোগ হয়নি — ' + ((d2 && d2.msg === 'wait') ? 'কুলডাউন চলছে, পরে চেষ্টা করুন' : 'আবার চেষ্টা করুন'), 'info');
                         } else if (rec.f === 'file_unlock' && rec.m) {
                             const r2 = await fetch('/api/web/unlock/file/ad', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({movie_id: rec.m, kind: 'direct', gate_id: rec.g, initData: INIT_DATA})});
@@ -7247,10 +7358,10 @@ async def web_ui(request: Request):
                                 try { loadUnlockState(activeDetailMovie); } catch(e4) {}
                             } else showPulldown('⚠️ আনলক হয়নি — আবার চেষ্টা করুন', 'info');
                         } else if (rec.f === 'unlock_all' && rec.m) {
-                            /* 🛠 মালিকের নিয়ম: কাউন্ট ক্লিকেই হয়ে গেছে — রিলোড-রিকভারিতে ডাবল-কাউন্ট নেই */
-                            try { loadUnlockState(activeDetailMovie); } catch(e3) {}
-                            renderUnlockZone();
-                            showPulldown('✅ বিজ্ঞাপন দেখা শেষ — পরের কাউন্টের বিজ্ঞাপন দেখুন', 'ok');
+                            /* 🆕 ২১শ রাউন্ড: কাউন্ট এখন অ্যাড দেখা শেষ হলেই বসে — রিলোড-রিকভারিতেও
+                               ভেরিফাইড গেটসহ কাউন্ট বসবে (গেট flow='unlock_all', ডাবল-কাউন্ট নেই:
+                               এক গেট = এক কাউন্ট, গেট ভেরিফাইড হয়েছেই কেবল এখানে আসা) */
+                            await unlockAllCount(rec.m, rec.g);
                         } else if (rec.f === 'download' && rec.m) {
                             sendFileRequest(rec.m, true);
                         }
@@ -7291,11 +7402,12 @@ async def web_ui(request: Request):
                             } catch(e2) { closeModal('adModal'); resetAdModal(); showToast('⚠️ নেটওয়ার্ক সমস্যা', false); return; }
                         }
                         if (adGatePurpose === 'unlock_count') {
-                            /* কাউন্ট ক্লিকেই হয়ে গেছে — ফিরতেই পরের অ্যাডের বাটন */
-                            closeModal('adModal'); resetAdModal();
-                            unlockState.busy = false; renderUnlockZone();
-                            showPulldown('📺 বিজ্ঞাপন দেখা শেষ! 👉 পরের কাউন্টের বিজ্ঞাপন দেখতে আবার চাপুন', 'ok');
-                            adGatePurpose = 'file'; return;
+                            /* 🆕 ২১শ রাউন্ড: মনিটেক-অ্যাড পুরো চলেছে → এখনই কাউন্ট বসবে + পপআপ
+                               ("সফলভাবে N নম্বর কমপ্লিট — এখন N+১ কমপ্লিট করুন")। মনিটেক-লিঙ্ক-ফলব্যাকে
+                               ভেরিফাইড গেট পাওয়া গেলে সেটাও সার্ভারে যাচাই হবে (কঠোর প্রহরী)। */
+                            adGatePurpose = 'file';
+                            await unlockAllCount(activeFileId, (how.gate_id || ''));
+                            return;
                         }
                         /* প্রতি-কোয়ালিটি আনলক (file_q): অ্যাড শেষ = আনলক + ফাইল সাথে সাথে */
                         try {
@@ -7415,14 +7527,13 @@ async def web_ui(request: Request):
                         }
                         if (adGatePurpose === 'unlock_count') {
                             hideSending();
-                            /* 🛠 মালিকের নিয়ম: কাউন্ট এখন **ক্লিকেই** হয়ে গেছে — ফিরতে শুধু মোডাল বন্ধ +
-                               আপডেটেড কাউন্ট + পরের অ্যাড-বাটন সাথে সাথে (কোনো ডাবল-কাউন্ট/আটকে-থাকা নেই)। */
+                            /* 🆕 ২১শ রাউন্ড: ডাইরেক্ট-লিঙ্ক অ্যাড পুরো দেখে ফিরেছে + গেট ভেরিফাইড →
+                               এখনই কাউন্ট বসবে (ভেরিফাইড gate_id-সহ) + পপআপ। কাউন্ট আর ক্লিকে
+                               বাড়ে না — অ্যাড দেখা শেষ হওয়াই প্রমাণ। */
                             closeModal('adModal'); resetAdModal();
-                            unlockState.busy = false;
-                            try { loadUnlockState(activeDetailMovie); } catch(e2) {}
-                            renderUnlockZone();
-                            showPulldown('✅ বিজ্ঞাপন দেখা শেষ! 👉 পরের কাউন্টের বিজ্ঞাপন দেখতে আবার চাপুন', 'ok');
-                            adGatePurpose = 'file'; return;
+                            adGatePurpose = 'file';
+                            await unlockAllCount(activeFileId, _gid);
+                            return;
                         }
                         if (adGatePurpose === 'adcoin') {
                             /* 💰 ফিরতেই সাথে সাথে +৫ কয়েন + পরের অ্যাড (adcoinCollectedUI সব সামলায়) */
@@ -7479,6 +7590,11 @@ async def web_ui(request: Request):
                 if (document.hidden) return;
                 const remain = Math.max(0, Math.ceil((adSettings.ad_wait * 1000 - (Date.now() - adStartTime)) / 1000));
                 if (remain <= 0) {
+                    /* 🆕 ২১শ রাউন্ড (স্ক্রিনশট-৫-এর ভুয়া "আগে ফিরেছেন" মেসেজের অর্ধেক ফিক্স):
+                       আগে এখানে adAwayStart = null সেট হত — কিন্তু অ্যাড-পেজে কাটানো সময় adAwayMs-এ
+                       যোগ হত না → ঠিক এরপরই চলা adUserReturned() ভুল করে "সময় বাকি" হিসাব করত।
+                       এখন সময়টা আগে adAwayMs-এ যোগ করে তারপর রিসেট — হিসাব আর ভুল হবে না। */
+                    if (adAwayStart !== null) { adAwayMs += Date.now() - adAwayStart; }
                     adWasHidden = true; adAwayStart = null;
                     if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
                     try { autoSendAfterAd(); } catch(e) {}
@@ -7502,6 +7618,12 @@ async def web_ui(request: Request):
             // পুরো wait সেকেন্ড অ্যাডে থাকলে ভেরিফাই চালু হয়, আগে ফিরলে স্পষ্ট এলার্ট + আবার শুরু থেকে অ্যাড দেখতে হবে
             function adUserReturned() {
                 if (adStartTime === 0) return;
+                /* 🆕 ২১শ রাউন্ড (স্ক্রিনশট-৫-এর ভুয়া মেসেজের মূল-ফিক্স): adReturnTrigger অটো-ডেলিভারি
+                   চালু করে দিলে (adAutoTriggered=true) — এরপর আসা focus/visibility ইভেন্টে আর
+                   "⚠️ আপনি সময়ের আগেই ফিরে এসেছেন!" এলার্ট দেখানো হবে না। আগে এই গার্ড ছিল না:
+                   ফাইল চলে যাওয়ার পরেও ভুয়া সতর্কতা পপআপ হত (মালিক: "ফাইল পেয়ে গেছে, বাট ওই
+                   মেসেজটা দেখতেছে — বিভ্রান্তকর")। অটো-ডেলিভারি = সময় পূর্ণ = কোনো সতর্কতা নয়। */
+                if (adAutoTriggered) return;
                 if (adAwayStart !== null) { adAwayMs += Date.now() - adAwayStart; adAwayStart = null; }
                 sendGateBeat('back');  // 📡 সার্ভারকে "ফিরে এসেছি" জানানো — আসল অ্যাড-টাইম জমা হলো
                 // ⏱️ কোন গেট চলছে সেই টাইমারই: Watch Now গেট → gateWaitSec (৫), ডাউনলোড গেট → ad_wait (১০)
@@ -9024,8 +9146,13 @@ async def ad_gate_start(d: GateStartModel):
         # 🆕 ১৬শ রাউন্ড (মালিকের নির্দেশ): pool খালি (সাধারণ গেট) হলেও **মনিটেক + নরমাল মিক্স র‍্যান্ডম
         # রোটেশন** — দুই পুলের লিঙ্কই ঘুরিয়ে ঘুরিয়ে যাবে (ইনকাম দুই দিক থেকেই);
         # মনিটেক পুল খালি হলে নরমাল পুলে ফলব্যাক। অ্যাডাল্ট → সবসময় অ্যাডাল্ট পুল (মনিটেক অ্যাডাল্ট দেয় না)।
+        # 🆕 ২১শ রাউন্ড (মালিকের স্ক্রিনশট-১ ফিক্স — "শুধু মনিটেক আসতেছে, ডাইরেক্ট আসতেছে না"):
+        # flow='adcoin' (বিজ্ঞাপন-দেখে-কয়েন) আর flow='unlock_all' (৪-অ্যাড সব-আনলক)-এ ক্লায়েন্ট
+        # **আগেই** মনিটেক/ডাইরেক্ট ৫০/৫০ রোল করে — এখানে আরেকবার রোল করলে ডাবল-রোল হয়ে
+        # ডাইরেক্ট লিঙ্ক মাত্র ২৫%-এ নেমে যেত (বাকি ৭৫%-ই মনিটেক-জাতীয় দেখাত)। এই দুই ফ্লোতে
+        # সার্ভার-রোল বাদ — পুল খালি এলে সরাসরি নরমাল পুল: ইউজার সত্যিকারের ৫০/৫০ রোটেশন দেখবে।
         _eff_pool = d.pool
-        if not _eff_pool and not d.adult:
+        if not _eff_pool and not d.adult and d.flow not in ("adcoin", "unlock_all"):
             # 🆕 মিক্স রোটেশন (মালিকের নির্দেশ): পুল খালি গেটে অর্ধেক সময় মনিটেক, বাকি অর্ধেক নরমাল —
             # দুই পুলের লিঙ্কই ঘুরিয়ে ঘুরিয়ে যাবে; monetag-লিঙ্ক না থাকলে পিকার নিজেই নরমালে ফলব্যাক করে
             _eff_pool = "monetag" if random.random() < 0.5 else "normal"
@@ -9696,13 +9823,15 @@ async def unlock_ad(d: MovieActionModel):
         if is_vip or (d.movie_id in _am):
             return {"ok": True, "unlocked": True, "n": target, "target": target}
         now = datetime.datetime.utcnow()
-        # 🛠 মালিকের নতুন নিয়ম (২০শ রাউন্ড): **অ্যাডসে ক্লিক করলেই কাউন্ট** — gate_id পাঠালে
-        # গেট-যাচাইও হবে, না পাঠালে (ক্লিক-কাউন্ট ফ্লো) সরাসরি কাউন্ট। দুই ফ্লোই সাপোর্টেড।
+        # 🆕 ২১শ রাউন্ড (মালিকের স্ক্রিনশট-৩ হুকুম — পুরনো "ক্লিকেই কাউন্ট" বাতিল):
+        # ক্লায়েন্ট এখন **অ্যাড পুরো দেখা শেষ হলেই** এই রুটে কাউন্ট পাঠায়।
+        # • gate_id দিলে (ডাইরেক্ট লিঙ্ক) → ভেরিফাইড গেট-যাচাই বাধ্যতামূলক — সময় পুরো না দেখে
+        #   ভুয়া কাউন্ট অসম্ভব; • gate_id না দিলে (মনিটেক rewarded SDK) → SDK-প্রমিস-ই প্রমাণ।
         if d.gate_id:
             try: _gid = ObjectId(d.gate_id)
             except Exception: return {"ok": False, "msg": "gate"}
             _g = await db.ad_gates.find_one({"_id": _gid, "uid": wuid, "movie_id": d.movie_id,
-                                             "flow": "unlock_all", "status": "verified"})
+                                             "flow": "unlock_all", "status": {"$in": ["verified", "consumed"]}})
             if not _g: return {"ok": False, "msg": "gate"}
         aw = (u.get("ad_watch") or {}).get(str(d.movie_id)) or {"n": 0}
         last = aw.get("last")
