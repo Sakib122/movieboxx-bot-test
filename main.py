@@ -255,6 +255,9 @@ class AdminStates(StatesGroup):
     waiting_for_upc_title = State()
     waiting_for_upc_date = State()
     waiting_for_photoid = State()
+    # 🆕 শিডিউল-সিস্টেম (মালিকের নতুন নির্দেশ): "শিডিউল করুন" → মিনিট নিজের মতো বসানোর ধাপ
+    waiting_for_sched_dest = State()      # মিনিট বাছাই → ব্রডকাস্ট নাকি লগ, সেই ধাপ
+    waiting_for_sched_custom = State()
 
 # ==========================================
 # 3. Database Initialization & Caching
@@ -298,6 +301,9 @@ async def init_db():
     await db.movie_alerts.create_index("title_norm")
     # 📩 মুভি রিকোয়েস্ট (নতুন ফিচার): ইউজারের চাওয়া মুভি — অ্যাডমিন প্যানেলের "রিকোয়েস্ট" ট্যাবে দেখা যায়
     await db.movie_requests.create_index([("status", 1), ("created_at", -1)])
+    # ⏰ শিডিউল-সিস্টেম (মালিকের নতুন ফিচার): শিডিউল করা আপলোড — সময় হলে অটো-পাবলিশ (সিরিয়াল কিউ)
+    await db.scheduled_posts.create_index([("status", 1), ("created_at", 1)])
+    await db.scheduled_posts.create_index("publish_at")
     # 📌 পিন করা মুভি (নতুন ফিচার): অ্যাডমিন প্যানেল থেকে পিন করলে মিনি-অ্যাপের "পিন করা মুভি" স্লাইডারে বসে (সর্বোচ্চ ৫)
     await db.pinned_movies.create_index("title", unique=True)
     # 🛡️ সার্ভার-সাইড অ্যাড গেট (PC/DevTools বাইপাস বন্ধ): গেট যাচাই + ফানেল স্ট্যাটের ইনডেক্স
@@ -530,6 +536,7 @@ async def on_startup():
     asyncio.create_task(auto_delete_worker())
     asyncio.create_task(broadcast_queue_worker())
     asyncio.create_task(auto_lock_worker())
+    asyncio.create_task(schedule_worker())  # ⏰ শিডিউল-কিউ ওয়ার্কার (মালিকের নতুন শিডিউল-সিস্টেম)
     asyncio.create_task(self_pinger()) # ✅ এই লাইনটা যোগ করো
     # 🖼️ বট-প্রোফাইলের খালি "Description" লাইনে পরিষ্কার বর্ণনা বসাই (১ বার, স্টার্টআপে)
     # 📌 নোট: "X monthly users" ব্যাজটা টেলিগ্রাম নিজেই বটের আসল মান্থলি-অ্যাক্টিভ-ইউজার দেখে অটো দেখায় —
@@ -691,12 +698,18 @@ async def _start_flow(message: types.Message, state: FSMContext):
                 #   হয়ে যায়, বট-লিস্টে দেখে না (মালিকের রিপোর্ট); শুধু মুভি-কার্ড ৩০ সেকেন্ডে ডিলিট
                 # • পুরনো (started_once — স্টার্ট একবারই কাউন্ট, দুইবার না): /start-বাবল + কার্ড
                 #   **দুটোই ৩০ সেকেন্ডে** অটো-ডিলিট (মালিকের নির্দেশ: "৩০ সেকেন্ডের জন্য রেখে দাও")
+                # 🆕 মালিকের নতুন নির্দেশ: এই পোস্টার-কার্ডের ডিলিট-টাইমার এখন **অ্যাডমিন প্যানেল থেকে কন্ট্রোলযোগ্য** —
+                # "start_card_del" সেটিং (৫ সেকেন্ড – ১০ মিনিট; ডিফল্ট ৩০ সেকেন্ড = আগের আচরণ অক্ষত)
+                _card_sec = 30
+                try: _card_sec = int(await get_setting("start_card_del", 30))
+                except Exception: _card_sec = 30
+                _card_sec = max(5, min(600, _card_sec))
                 _u_first = await db.users.find_one({"user_id": uid}, {"started_once": 1})
                 _is_first_start = not (_u_first and _u_first.get("started_once"))
                 if getattr(_sent_card, "message_id", None):
-                    await _track_auto_delete(uid, _sent_card.message_id, seconds=30)
+                    await _track_auto_delete(uid, _sent_card.message_id, seconds=_card_sec)
                 if getattr(message, "message_id", None) and not _is_first_start:
-                    await _track_auto_delete(uid, message.message_id, seconds=30)
+                    await _track_auto_delete(uid, message.message_id, seconds=_card_sec)
                 delivered = True  # কার্ড-ই উত্তর — ওয়েলকাম-টেক্সট যাবে না (সাইলেন্ট স্টার্ট)
                 await db.movies.update_one({"_id": ObjectId(movie_id)}, {"$inc": {"clicks": 1}})
             except Exception as _ce:
@@ -2421,17 +2434,21 @@ async def process_category_selection(c: types.CallbackQuery, state: FSMContext):
 
 async def _show_destination_menu(c: types.CallbackQuery, state: FSMContext):
     """🎯 আপলোডের শেষ ধাপ — আমাদের নিজের সিস্টেম: লগ/ব্রডকাস্ট/অ্যাড-অনলি (অক্ষত)।
-    মুভি-মোডে "পরবর্তীতে যান" আর সিরিজ-মোডে ক্যাটাগরি-Done — দুই পথ থেকেই এখানে আসে।"""
+    মুভি-মোডে "পরবর্তীতে যান" আর সিরিজ-মোডে ক্যাটাগরি-Done — দুই পথ থেকেই এখানে আসে।
+    🆕 মালিকের নতুন শিডিউল-সিস্টেম: ওদের বটের মতো "⏰ শিডিউল করুন" বাটনও এখানেই —
+    চাপলে কাউন্টডাউন (১০/২০/৩০ মিনিট, ১ ঘণ্টা বা নিজের মতো) বেছে নিয়ে পরে অটো-পাবলিশ হবে।"""
     builder = InlineKeyboardBuilder()
     builder.button(text="📝 Log Only (No Broadcast)", callback_data="action_log_only")
     builder.button(text="🚀 New Movie (Broadcast & Log)", callback_data="action_new_bcast")
     builder.button(text="➕ Add File Only (No Broadcast)", callback_data="action_add_file")
+    builder.button(text="⏰ শিডিউল করুন (পরে অটো-পাবলিশ)", callback_data="action_schedule")
     builder.adjust(1)
     await safe_edit(c,
         "✅ সব তথ্য নেওয়া হয়েছে!\n\n👇 এখন আপনি কি করতে চান তা নিচের যেকোনো একটি বাটনে ক্লিক করে নির্বাচন করুন:\n\n"
         "📝 <b>Log Only</b> → লগ চ্যানেলে পোস্ট হবে, ব্রডকাস্ট হবে না\n"
         "🚀 <b>Broadcast & Log</b> → লগ + সব ইউজারকে নোটিফিকেশন\n"
-        "➕ <b>Add File Only</b> → শুধু ওয়েব অ্যাপে যুক্ত হবে, লগ/ব্রডকাস্ট কিছুই হবে না",
+        "➕ <b>Add File Only</b> → শুধু ওয়েব অ্যাপে যুক্ত হবে, লগ/ব্রডকাস্ট কিছুই হবে না\n"
+        "⏰ <b>শিডিউল করুন</b> → এখনই না দিয়ে পরে (১০/২০/৩০ মিনিট, ১ ঘণ্টা বা নিজের মতো সময়) অটোমেটিক পাবলিশ হবে",
         reply_markup=builder.as_markup(), alert="🎯 এবার অ্যাকশন বাটন")
 
 @dp.callback_query(AdminStates.waiting_for_cats, F.data == "cats_done")
@@ -2670,6 +2687,11 @@ async def action_new_broadcast(c: types.CallbackQuery, state: FSMContext):
     # 🔔 মুভি অ্যালার্ট (নতুন): আপলোড শেষ হতেই যাদের "Alert" অন ছিল তাদের বটে অটো-নোটিফিকেশন চলে যায় (একবারই)
     try: await notify_alert_users(data["title"], str(movie_id) if movie_id else None)
     except Exception as _ae: print(f"alert hook error: {_ae}")
+    # 📩 রিকোয়েস্ট-অ্যালার্ট (মালিকের নতুন নির্দেশ): আপলোড হতেই **সাথে সাথে** মেনশন+পোস্টারসহ খবর যাবে —
+    # (আগে ব্রডকাস্ট-কিউ শেষ হওয়ার পরে যেত, বড় ব্রডকাস্টে ঘণ্টা-পরিমাণ দেরি হত; এখন তাৎক্ষণিক।
+    # রিকোয়েস্ট 'done' মার্ক হয়ে যায়, তাই run_movie_broadcast-এর পরের ডাকে ডুপ্লিকেট হবে না)
+    try: await notify_requesters_on_upload(data, str(movie_id) if movie_id else None)
+    except Exception as _re: print(f"requester hook error: {_re}")
 
     # 🎯 এখন লগ পোস্টের আসল ফলাফল দেখানো হয় — ব্যর্থ হলে আর ভুয়া "পোস্ট হয়েছে" বলা হবে না
     ok, err = await send_log_post(data, selected_cats, str(movie_id))
@@ -2709,6 +2731,10 @@ async def action_log_only(c: types.CallbackQuery, state: FSMContext):
     # 🔔 মুভি অ্যালার্ট (নতুন): আপলোড শেষ হতেই যাদের "Alert" অন ছিল তাদের বটে অটো-নোটিফিকেশন চলে যায় (একবারই)
     try: await notify_alert_users(data["title"], str(movie_id) if movie_id else None)
     except Exception as _ae: print(f"alert hook error: {_ae}")
+    # 📩 রিকোয়েস্ট-অ্যালার্ট (মালিকের নতুন নির্দেশ): মুভি আপলোড হলেই রিকোয়েস্টকারীরা মেনশন+পোস্টারসহ খবর পাবে —
+    # লগ-অনলি আপলোডেও এই অ্যালার্ট যাবে (আগে শুধু ব্রডকাস্ট-পথে যেত)
+    try: await notify_requesters_on_upload(data, str(movie_id) if movie_id else None)
+    except Exception as _re: print(f"requester hook error: {_re}")
 
     # 🎯 এখন লগ পোস্টের আসল ফলাফল দেখানো হয় — ব্যর্থ হলে আর ভুয়া "পোস্ট হয়েছে" বলা হবে না
     ok, err = await send_log_post(data, selected_cats, str(movie_id))
@@ -2740,8 +2766,193 @@ async def action_add_file_only(c: types.CallbackQuery, state: FSMContext):
     # 🔔 মুভি অ্যালার্ট (নতুন): শুধু ফাইল-অ্যাডেও মুভি অ্যাপে চলে আসে — তাই অ্যালার্ট ম্যাচ হলে নোটিফিকেশন যাবে
     try: await notify_alert_users(data["title"], None)
     except Exception as _ae: print(f"alert hook error: {_ae}")
+    # 📩 রিকোয়েস্ট-অ্যালার্ট: ফাইল-অ্যাড-অনলি পথেও মুভি আপলোড হলো — রিকোয়েস্টকারীরা খবর পাবে
+    try: await notify_requesters_on_upload(data, None)
+    except Exception as _re: print(f"requester hook error: {_re}")
     
     await safe_edit(c, f"✅ <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n❌ কোনো ব্রডকাস্ট বা লগ পোস্ট করা হয়নি। ফাইলটি শুধুমাত্র ওয়েব অ্যাপে যুক্ত হয়েছে।", alert="✅ ফাইল অ্যাড হয়েছে!")
+
+# ==========================================
+# ⏰ শিডিউল-সিস্টেম (মালিকের নতুন নির্দেশ — ওদের বটের "⏰ শিডিউল করুন" এর আমাদের ভার্সন):
+#   • আপলোডের শেষ ধাপে "⏰ শিডিউল করুন" বাটন → কাউন্টডাউন (১০/২০/৩০ মিনিট, ১ ঘণ্টা বা ✍️ নিজের মতো)
+#   • তারপর "কিভাবে দিতে চান?" → 🚀 ব্রডকাস্ট + লগ / 📝 শুধু লগ
+#   • সময় হলে বট নিজে থেকেই পাবলিশ করে (schedule_worker ব্যাকগ্রাউন্ডে চলে)
+#   • সিরিয়াল কিউ: মুভি ১ পাবলিশ হওয়ার পরেই মুভি ২-এর কাউন্টডাউন নতুন করে গোনা হয় (মালিকের নির্দেশ)
+#   • অ্যাডমিন প্যানেলের "শিডিউল" ট্যাব থেকে টাইম বদলানো / এখনই পাবলিশ / বাতিল — সব মালিকের হাতে
+#   • শিডিউল DB-তে থাকে — বট রিস্টার্ট হলেও চালু হয়ে যায় (FSM-মেমরি নয়)
+# ==========================================
+def _sched_minutes_kb():
+    builder = InlineKeyboardBuilder()
+    builder.button(text="⏱️ ১০ মিনিট পরে", callback_data="sched_min:10")
+    builder.button(text="⏱️ ২০ মিনিট পরে", callback_data="sched_min:20")
+    builder.button(text="⏱️ ৩০ মিনিট পরে", callback_data="sched_min:30")
+    builder.button(text="🕐 ১ ঘণ্টা পরে", callback_data="sched_min:60")
+    builder.button(text="✍️ নিজের মতো বসান (মিনিট)", callback_data="sched_min:custom")
+    builder.button(text="❌ বাতিল করুন", callback_data="sched_cancel")
+    builder.adjust(1)
+    return builder.as_markup()
+
+def _sched_dest_kb():
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🚀 ব্রডকাস্ট + লগ (সব ইউজারকে)", callback_data="sched_dest:bcast")
+    builder.button(text="📝 শুধু লগ চ্যানেলে", callback_data="sched_dest:log")
+    builder.button(text="❌ বাতিল করুন", callback_data="sched_cancel")
+    builder.adjust(1)
+    return builder.as_markup()
+
+@dp.callback_query(F.data == "action_schedule")
+async def action_schedule_cb(c: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    if not data.get("title"):
+        await state.clear()
+        return await safe_edit(c, "⚠️ <b>এই আপলোড-সেশনটি আর নেই!</b> (বট রিস্টার্ট হয়েছে বা প্রসেস বাতিল হয়েছে)\n\n📥 নতুন করে আপলোড শুরু করতে শুধু ফাইলটা আবার পাঠান।", alert="⚠️ সেশন মেয়াদ শেষ")
+    await state.set_state(AdminStates.waiting_for_sched_dest)
+    await safe_edit(c,
+        "⏰ <b>শিডিউল করুন!</b>\n\n"
+        f"🎬 <b>{data['title']} [{', '.join(_post_quals(data))}]</b>\n\n"
+        "❓ কত সময় পরে পাবলিশ হবে? নিচ থেকে বেছে নিন (বা নিজের মতো মিনিট লিখুন):",
+        reply_markup=_sched_minutes_kb(), alert="⏰ শিডিউল-কাউন্টডাউন")
+
+@dp.callback_query(AdminStates.waiting_for_sched_dest, F.data.startswith("sched_min:"))
+async def sched_minutes_cb(c: types.CallbackQuery, state: FSMContext):
+    val = (c.data or "").split(":", 1)[1]
+    if val == "custom":
+        await state.set_state(AdminStates.waiting_for_sched_custom)
+        await safe_edit(c,
+            "✍️ <b>নিজের মতো সময় বসান</b>\n\n"
+            "🔢 কত <b>মিনিট</b> পরে পাবলিশ হবে — শুধু নম্বরটা লিখে পাঠান (যেমন: <code>15</code> বা <code>45</code>)।\n"
+            "⚠️ ১ থেকে ১৪৪০ মিনিটের (২৪ ঘণ্টা) মধ্যে দিতে পারবেন।",
+            alert="✍️ নিজের মতো মিনিট")
+        return
+    try: minutes = max(1, min(1440, int(val)))
+    except Exception: return await c.answer("⚠️ সময়টা বোঝা যায়নি।", show_alert=True)
+    await state.update_data(sched_minutes=minutes)
+    await safe_edit(c,
+        f"✅ ঠিক আছে — <b>{minutes} মিনিট</b> পরে পাবলিশ হবে!\n\n"
+        "❓ এখন বলুন, শিডিউলটা <b>কিভাবে</b> দিতে চান?\n\n"
+        "🚀 <b>ব্রডকাস্ট + লগ</b> → লগ-চ্যানেলে পোস্ট + সব ইউজারকে নোটিফিকেশন\n"
+        "📝 <b>শুধু লগ</b> → শুধু লগ-চ্যানেলে পোস্ট হবে, ব্রডকাস্ট হবে না",
+        reply_markup=_sched_dest_kb(), alert="🚀 ব্রডকাস্ট নাকি লগ?")
+
+@dp.message(AdminStates.waiting_for_sched_custom, F.text)
+async def sched_custom_minutes(m: types.Message, state: FSMContext):
+    try:
+        minutes = int((m.text or "").strip())
+    except Exception:
+        return await m.answer("⚠️ শুধু <b>নম্বর</b> লিখুন (যেমন: <code>15</code>) — কত মিনিট পরে পাবলিশ হবে।", parse_mode="HTML")
+    if not (1 <= minutes <= 1440):
+        return await m.answer("⚠️ ১ থেকে ১৪৪০ মিনিটের মধ্যে দিন (২৪ ঘণ্টার মধ্যে)।", parse_mode="HTML")
+    await state.update_data(sched_minutes=minutes)
+    await state.set_state(AdminStates.waiting_for_sched_dest)
+    await m.answer(
+        f"✅ ঠিক আছে — <b>{minutes} মিনিট</b> পরে পাবলিশ হবে!\n\n"
+        "❓ এখন বলুন, শিডিউলটা <b>কিভাবে</b> দিতে চান?\n\n"
+        "🚀 <b>ব্রডকাস্ট + লগ</b> → লগ-চ্যানেলে পোস্ট + সব ইউজারকে নোটিফিকেশন\n"
+        "📝 <b>শুধু লগ</b> → শুধু লগ-চ্যানেলে পোস্ট হবে, ব্রডকাস্ট হবে না",
+        reply_markup=_sched_dest_kb(), parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_sched_custom)
+async def sched_custom_fallback(m: types.Message):
+    await m.answer("⚠️ শুধু <b>নম্বর</b> লিখুন (যেমন: <code>15</code>)। বাতিল করতে নিচের বাতিল-বাটন বা /cancel দিন।", parse_mode="HTML")
+
+@dp.callback_query(F.data == "sched_cancel")
+async def sched_cancel_cb(c: types.CallbackQuery, state: FSMContext):
+    await state.set_state(AdminStates.waiting_for_sched_dest)
+    await _show_destination_menu(c, state)
+
+@dp.callback_query(AdminStates.waiting_for_sched_dest, F.data.startswith("sched_dest:"))
+async def sched_dest_cb(c: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    # 🛡️ সেশন-গার্ড (উপরের action_new_broadcast-এর মতোই)
+    if not data.get("title"):
+        await state.clear()
+        return await safe_edit(c, "⚠️ <b>এই আপলোড-সেশনটি আর নেই!</b>\n\n📥 নতুন করে আপলোড শুরু করতে শুধু ফাইলটা আবার পাঠান।", alert="⚠️ সেশন মেয়াদ শেষ")
+    action = "bcast" if (c.data or "").endswith("bcast") else "log"
+    minutes = int(data.get("sched_minutes") or 30)
+    selected_cats = data.get("categories", [])
+    # 🎯 সিরিয়াল কিউ (মালিকের নির্দেশ): আগে থেকে কোনো শিডিউল অপেক্ষমাণ থাকলে নতুনটার কাউন্টডাউন
+    # আগেরটা পাবলিশ হওয়ার পরেই নতুন করে গোনা হবে; না হলে এখন থেকে minutes পরে পাবলিশ।
+    waiting_count = await db.scheduled_posts.count_documents({"status": "waiting"})
+    now = datetime.datetime.utcnow()
+    publish_at = (now + datetime.timedelta(minutes=minutes)) if waiting_count == 0 else None
+    doc = {
+        "data": dict(data), "selected_cats": selected_cats, "action": action,
+        "minutes": minutes, "admin_id": c.from_user.id,
+        "admin_name": (c.from_user.first_name or "Admin"),
+        "title": data["title"], "quals": _post_quals(data),
+        "status": "waiting", "created_at": now,
+        "publish_at": publish_at, "published_at": None,
+    }
+    res = await db.scheduled_posts.insert_one(doc)
+    await state.clear()
+    pos = waiting_count + 1
+    act_txt = "🚀 ব্রডকাস্ট + লগ" if action == "bcast" else "📝 শুধু লগ চ্যানেল"
+    if publish_at:
+        pub_txt = publish_at.strftime("%H:%M")
+        body = (f"⏰ <b>শিডিউল কনফার্মড!</b>\n\n🎬 <b>{data['title']} [{', '.join(_post_quals(data))}]</b>\n"
+                f"⚙️ {act_txt} • ⏱️ {minutes} মিনিট পরে (আনুমানিক <b>{pub_txt}</b>-এ অটো-পাবলিশ)\n\n"
+                "🤖 সময় হলে বট নিজে থেকেই পাবলিশ করে দেবে — অ্যাডমিন প্যানেলের <b>⏰ শিডিউল</b> ট্যাব থেকে "
+                "চাইলে টাইম বদলাতে / এখনই পাবলিশ / বাতিল করতে পারবেন।")
+    else:
+        body = (f"⏰ <b>শিডিউল কনফার্মড! (কিউতে #{pos})</b>\n\n🎬 <b>{data['title']} [{', '.join(_post_quals(data))}]</b>\n"
+                f"⚙️ {act_txt} • ⏱️ আগে শিডিউল করা মুভি পাবলিশ হওয়ার <b>{minutes} মিনিট পরে</b> এটার কাউন্টডাউন শুরু হবে "
+                "(সিরিয়াল কিউ — আগেরটা হয়ে তারপর হবে)\n\n🤖 অ্যাডমিন প্যানেলের <b>⏰ শিডিউল</b> ট্যাব থেকে সব শিডিউল দেখা ও কন্ট্রোল করা যায়।")
+    await safe_edit(c, body, alert="⏰ শিডিউল সেট হয়েছে!")
+
+# 📤 শিডিউল পাবলিশের আসল কাজ — এখনই-পাবলিশের (action_new_broadcast/action_log_only) মতোই:
+# মুভি DB-তে → রিলিজ-অ্যালার্ট + রিকোয়েস্ট-অ্যালার্ট → লগ পোস্ট → (ব্রডকাস্ট হলে) ব্রডকাস্ট-কিউ
+async def _publish_upload_session(data: dict, selected_cats: list, action: str, admin_id: int):
+    try:
+        files = _sorted_upload_files(data.get("files") or [{"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": data.get("quality") or "HD"}])
+        await _mark_new_ep_if_existing(data["title"])
+        movie_id = None
+        for f in files:
+            doc = {"title": data["title"], "quality": f.get("quality") or "HD", "photo_id": data.get("photo_id"), "file_id": f["file_id"], "file_type": f["file_type"], "year": data.get("year", "N/A"), "categories": selected_cats, "clicks": 0, "views": 0, "created_at": datetime.datetime.utcnow()}
+            mid = (await db.movies.insert_one(doc)).inserted_id
+            if movie_id is None: movie_id = mid
+        try: await notify_alert_users(data["title"], str(movie_id) if movie_id else None)
+        except Exception as _ae: print(f"alert hook error: {_ae}")
+        try: await notify_requesters_on_upload(data, str(movie_id) if movie_id else None)
+        except Exception as _re: print(f"requester hook error: {_re}")
+        ok, err = await send_log_post(data, selected_cats, str(movie_id))
+        if action == "bcast":
+            await broadcast_queue.put({"data": data, "selected_cats": selected_cats, "admin_id": admin_id, "movie_id": str(movie_id)})
+        return ok, err, (str(movie_id) if movie_id else None)
+    except Exception as e:
+        print(f"⚠️ scheduled publish error: {e}")
+        return False, str(e), None
+
+# 📤 একটা শিডিউল-আইটেম পাবলিশ (ওয়ার্কার + অ্যাডমিন-প্যানেলের "এখনই পাবলিশ" — দুই জায়গা থেকেই ডাকা হয়)।
+# পাবলিশ হলে পরের অপেক্ষমাণ আইটেমের কাউন্টডাউন নতুন করে শুরু হয় (সিরিয়াল কিউ)।
+async def _sched_publish_item(item: dict):
+    ok, err, mid = await _publish_upload_session(item.get("data") or {}, item.get("selected_cats") or [], item.get("action") or "bcast", item.get("admin_id") or OWNER_ID)
+    await db.scheduled_posts.update_one({"_id": item["_id"]}, {"$set": {"status": "published", "published_at": datetime.datetime.utcnow(), "movie_id": mid, "log_ok": bool(ok)}})
+    try:
+        note = "📝 লগ পোস্ট হয়েছে ✅" if ok else f"⚠️ লগ পোস্ট ব্যর্থ: {err}"
+        act = "🚀 ব্রডকাস্ট + লগ" if (item.get("action") or "bcast") == "bcast" else "📝 শুধু লগ"
+        await bot.send_message(int(item.get("admin_id") or OWNER_ID),
+            f"⏰ <b>শিডিউল পাবলিশ হয়েছে!</b>\n\n🎬 <b>{item.get('title')}</b>\n⚙️ {act}\n{note}", parse_mode="HTML")
+    except Exception: pass
+    # 🎯 সিরিয়াল কিউ: পরের অপেক্ষমাণ আইটেমের কাউন্টডাউন এখনই থেকে শুরু (নতুন করে গোনা)
+    try:
+        nxt = await db.scheduled_posts.find_one({"status": "waiting", "publish_at": None}, sort=[("created_at", 1)])
+        if nxt:
+            await db.scheduled_posts.update_one({"_id": nxt["_id"]}, {"$set": {"publish_at": datetime.datetime.utcnow() + datetime.timedelta(minutes=int(nxt.get("minutes") or 30))}})
+    except Exception: pass
+    return ok, err
+
+async def schedule_worker():
+    """⏰ শিডিউল-কিউ ওয়ার্কার: প্রতি ১৫ সেকেন্ডে চেক — সময় হলেই পাবলিশ (লগ/ব্রডকাস্ট যেভাবে সেট)।
+    শিডিউল DB-তে থাকে, তাই বট রিস্টার্ট হলেও কাজ চালিয়ে যায়।"""
+    while True:
+        try:
+            now = datetime.datetime.utcnow()
+            head = await db.scheduled_posts.find_one({"status": "waiting", "publish_at": {"$ne": None, "$lte": now}}, sort=[("created_at", 1)])
+            if head:
+                await _sched_publish_item(head)
+        except Exception as e:
+            print(f"⚠️ schedule worker error: {e}")
+        await asyncio.sleep(15)
 
 async def run_movie_broadcast(data, selected_cats, admin_id, movie_id=None):
     bcast_success = 0
@@ -2823,7 +3034,10 @@ def _norm_req_title(t: str) -> str:
 
 async def notify_requesters_on_upload(data: dict, movie_id: str | None):
     """📩 আপলোড শেষ হলে পেন্ডিং রিকোয়েস্টগুলোর সাথে টাইটেল-ম্যাচ করে রিকোয়েস্টকারীদের খবর দেওয়া।
-    মেসেজ: 'আপনার রিকোয়েস্ট করা মুভিটা আপলোড হয়ে গেছে' + পোস্টার + Watch Now (মুভি-পেজ)।
+    🆕 মালিকের নতুন নির্দেশ (স্ক্রিনশট-১/২): মেসেজে **ইউজারের @username মেনশন** থাকবে
+    ("আপনি যে মুভিটা চেয়েছিলেন সেটা আপলোড হয়ে গেছে") + **পোস্টার সাথে সাথে** যাবে।
+    ইউজার "👁️ খুলে দেখুন" চাপলে (অর্থাৎ খুলে দেখলে) → মুভি-কার্ড পাবে + এই নোটিফিকেশন-মেসেজটা
+    **১০ সেকেন্ড পরে অটো-ডিলিট**; না খুললে মেসেজটা ওর চ্যাটেই থাকবে।
     যাদের বট START করা নেই তাদের বাদ (Forbidden সাইলেন্ট) — রিকোয়েস্ট 'done' মার্ক হবে।"""
     try:
         title = str(data.get("title") or "").strip()
@@ -2846,23 +3060,41 @@ async def notify_requesters_on_upload(data: dict, movie_id: str | None):
         if not matched_ids: return
         matched = await db.movie_requests.find({"_id": {"$in": matched_ids}}).to_list(len(matched_ids))
         seen_uids = set()
-        card_kb = []
-        if APP_URL:
-            card_kb.append([types.InlineKeyboardButton(text="🟢 Watch Now", web_app=types.WebAppInfo(url=f"{APP_URL}?open={movie_id}"))])
-        card_kb.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=MAIN_CHANNEL_URL)])
-        kb = types.InlineKeyboardMarkup(inline_keyboard=card_kb)
         for r in matched:
             uid = r.get("uid")
             if not uid or uid in seen_uids: continue
             seen_uids.add(uid)
-            notif = (f"🎉 <b>আপনার রিকোয়েস্ট পূরণ হয়েছে!</b>\n\n"
-                     f"🎬 <b>{mdoc.get('title') or title}</b> আমাদের লাইব্রেরিতে আপলোড হয়ে গেছে ✅\n"
-                     f"👇 নিচের <b>Watch Now</b> বাটনে ক্লিক করে এখনই দেখুন!")
+            # 🏷️ ইউজার-মেনশন: @username থাকলে সেটাই, না থাকলে tg://user?id= টেক্সট-মেনশন (ক্লিক করলে প্রোফাইল খোলে)
+            # 🛡️ HTML-escape: নামে <>& থাকলেও ক্যাপশন ভাঙবে না
+            urow = None
+            try: urow = await db.users.find_one({"user_id": uid}, {"username": 1, "first_name": 1})
+            except Exception: urow = None
+            _uname = str((urow or {}).get("username") or "").strip().lstrip("@")
+            _fname = str((urow or {}).get("first_name") or r.get("name") or "User").strip() or "User"
+            if _uname:
+                _mention = f"<b>@{html.escape(_uname)}</b>"
+            else:
+                _mention = f'<a href="tg://user?id={uid}"><b>{html.escape(_fname)}</b></a>'
+            _title_safe = html.escape(str(mdoc.get('title') or title))
+            notif = (f"🎉 {_mention}, <b>আপনি যে মুভিটা চেয়েছিলেন সেটা আপলোড করা হয়েছে!</b>\n\n"
+                     f"🎬 <b>{_title_safe}</b> অলরেডি আমাদের সার্ভারে দেওয়া হয়েছে ✅ — এখনই নিয়ে নিন!\n"
+                     f"👇 নিচের বাটনে ক্লিক করে খুলে দেখুন।")
+            kb = types.InlineKeyboardMarkup(inline_keyboard=[])
+            # 🟢 Watch Now → মিনি-অ্যাপে সরাসরি এই মুভির ডাউনলোড পেজ (web_app); APP_URL না থাকলে ডিপ-লিঙ্ক ফলব্যাক
+            if APP_URL:
+                kb.inline_keyboard.append([types.InlineKeyboardButton(text="🟢 Watch Now", web_app=types.WebAppInfo(url=f"{APP_URL}?open={movie_id}"))])
+            else:
+                kb.inline_keyboard.append([types.InlineKeyboardButton(text="🟢 Watch Now", url=f"https://t.me/{BOT_USERNAME}?start=m_{movie_id}")])
+            # 👁️ "খুলে দেখুন" — এই বাটনে ট্যাপ = ইউজার নোটিফিকেশনটা খুলে দেখলো → মুভি-কার্ড যাবে +
+            # এই নোটিফিকেশন-মেসেজ দশ সেকেন্ড পরে অটো-ডিলিট (হ্যান্ডলারে c.message থেকেই chat_id+msg_id মিলবে)
+            kb.inline_keyboard.append([types.InlineKeyboardButton(text="👁️ খুলে দেখুন", callback_data=f"reqview:{movie_id}")])
+            kb.inline_keyboard.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=MAIN_CHANNEL_URL)])
             try:
+                sent_msg = None
                 if mdoc and mdoc.get("photo_id"):
-                    await bot.send_photo(uid, photo=mdoc["photo_id"], caption=notif, parse_mode="HTML", reply_markup=kb)
+                    sent_msg = await bot.send_photo(uid, photo=mdoc["photo_id"], caption=notif, parse_mode="HTML", reply_markup=kb)
                 else:
-                    await bot.send_message(uid, notif, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+                    sent_msg = await bot.send_message(uid, notif, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
                 notified += 1
             except Exception: pass
             await asyncio.sleep(0.05)
@@ -2870,6 +3102,48 @@ async def notify_requesters_on_upload(data: dict, movie_id: str | None):
         print(f"📩 রিকোয়েস্ট-নোটিফায়ার: '{title}' → {len(matched_ids)} রিকোয়েস্ট ম্যাচ, {notified} জনকে খবর গেছে")
     except Exception as e:
         print(f"⚠️ notify_requesters_on_upload error: {e}")
+
+# 👁️ রিকোয়েস্ট-নোটিফিকেশনের "খুলে দেখুন": ইউজার খুলে দেখলো → মুভি-কার্ড সাথে সাথে + নোটিফিকেশন
+# মেসেজটা ১০ সেকেন্ড পরে অটো-ডিলিট (না খুললে মেসেজটা চ্যাটেই থেকে যাবে — মালিকের নির্দেশ)
+@dp.callback_query(F.data.startswith("reqview:"))
+async def reqview_open_cb(c: types.CallbackQuery):
+    movie_id = (c.data or "").split(":", 1)[1].strip()
+    if not ObjectId.is_valid(movie_id):
+        return await c.answer("⚠️ এই নোটিফিকেশনটা আর কাজ করছে না।", show_alert=True)
+    if not c.message or not getattr(c.message, "message_id", None):
+        return await c.answer("⚠️ মেসেজটা খুঁজে পাওয়া যাচ্ছে না।", show_alert=True)
+    uid = c.message.chat.id
+    mid = c.message.message_id
+    await c.answer("✅ খুলে দেখা হয়েছে! এই মেসেজটা ১০ সেকেন্ড পরে অটো-ডিলিট হবে।", show_alert=True)
+    # 🎬 মুভি-কার্ড (পোস্টার + Watch Now) — ইউজার "দেখে ফেলছে", এরপর নোটিফিকেশনটার দরকার নেই
+    try:
+        mdoc = await db.movies.find_one({"_id": ObjectId(movie_id)})
+        if mdoc:
+            docs = await db.movies.find({"title": mdoc["title"]}).to_list(500)
+            _quals = [str(d.get("quality") or "HD") for d in docs if d.get("quality")]
+            card_text = (f"🎬 <b>{mdoc['title']}</b>\n📦 মোট ফাইল: {len(docs)}\n"
+                         + (f"🎯 কোয়ালিটি/এপিসোড: {', '.join(dict.fromkeys(_quals))}\n\n" if _quals else "\n")
+                         + f"👇 নিচের <b>Watch Now</b> বাটনে ক্লিক করে ভিডিওটি দেখুন:")
+            card_kb = []
+            if APP_URL:
+                card_kb.append([types.InlineKeyboardButton(text="🟢 Watch Now", web_app=types.WebAppInfo(url=f"{APP_URL}?open={movie_id}"))])
+            else:
+                card_kb.append([types.InlineKeyboardButton(text="🟢 Watch Now", url=f"https://t.me/{BOT_USERNAME}?startapp={movie_id}")])
+            card_kb.append([types.InlineKeyboardButton(text="🚀 Join Channel", url=MAIN_CHANNEL_URL)])
+            card_markup = types.InlineKeyboardMarkup(inline_keyboard=card_kb)
+            if mdoc.get("photo_id"):
+                await bot.send_photo(uid, photo=mdoc["photo_id"], caption=card_text, parse_mode="HTML", reply_markup=card_markup)
+            else:
+                await bot.send_message(uid, card_text, parse_mode="HTML", reply_markup=card_markup, disable_web_page_preview=True)
+            await db.movies.update_one({"_id": ObjectId(movie_id)}, {"$inc": {"clicks": 1}})
+    except Exception as _ce:
+        print(f"⚠️ reqview card error: {_ce}")
+    # 🧹 নোটিফিকেশন-মেসেজ খুলে দেখা হয়েছে → বাটন সরিয়ে ১০ সেকেন্ড পরে অটো-ডিলিট
+    try:
+        await bot.edit_message_reply_markup(chat_id=uid, message_id=mid, reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[]))
+        await _track_auto_delete(uid, mid, seconds=10)
+    except Exception:
+        pass
 
 @dp.message(Command("cast"))
 async def broadcast_prep(m: types.Message, state: FSMContext):
@@ -3064,6 +3338,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 <button class="tab-btn active" data-tab="overview" onclick="showTab('overview', this)"><i class="fa-solid fa-chart-pie"></i> ওভারভিউ</button>
                 <button class="tab-btn" data-tab="ads" onclick="showTab('ads', this)"><i class="fa-solid fa-bullhorn"></i> অ্যাডস ম্যানেজার</button>
                 <button class="tab-btn" data-tab="gate" onclick="showTab('gate', this)"><i class="fa-solid fa-shield-halved"></i> গেট সেটিংস</button>
+                <button class="tab-btn" data-tab="schedule" onclick="showTab('schedule', this)"><i class="fa-solid fa-clock"></i> শিডিউল</button>
                 <button class="tab-btn" data-tab="movies" onclick="showTab('movies', this)"><i class="fa-solid fa-film"></i> মুভি</button>
                 <button class="tab-btn" data-tab="requests" onclick="showTab('requests', this)"><i class="fa-solid fa-envelope-open-text"></i> রিকোয়েস্ট</button>
                 <button class="tab-btn" data-tab="live" onclick="showTab('live', this)"><i class="fa-solid fa-signal"></i> লাইভ স্ট্যাট</button>
@@ -3250,6 +3525,70 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     <span class="sub" style="font-size:12px; color:var(--mut);">বট কমান্ড /setcontact / /contactinfo-এর সাথে সিঙ্ক করা — নিজের টেলিগ্রাম ইউজারনেম বা লাইভ-চ্যাট বটের username দিতে পারেন</span>
                 </div>
                 <div class="note">🛡️ <b>সিস্টেমটা যেভাবে চলে (অ্যাপের মতো):</b> প্রতিটি ডাউনলোড ক্লিকে fresh গেট → সার্ভার র‍্যান্ডম লিংক দেয় → ইউজার অ্যাড পেজে থাকার সময় সার্ভারে জমা হয় (visibility + blur-বিকন, PC-তেও কাজ করে) → ফিরে এসে সার্ভার যাচাই করে → ভেরিফাইড গেট ছাড়া /api/send ফাইল দেয় না। গেটে কোনো টাইম-লিমিট নেই — যখন ভেরিফাই করবে তখনই। VIP ইউজার গেট-ফ্রি। আনলক ১৫ মিনিট valid — একবার ডেলিভারির পর গেট খরচ হয়ে যায় (রিপ্লে বন্ধ)।</div>
+
+                <!-- 🆕 সিস্টেম টাইমার (মালিকের নতুন নির্দেশ): ৩টা অটো-ডিলিট টাইমার — সব এখান থেকে কন্ট্রোল -->
+                <h2 class="sec-title" style="margin-top:24px;"><i class="fa-solid fa-stopwatch"></i> সিস্টেম টাইমার — অটো-ডিলিট কন্ট্রোল</h2>
+                <div class="grid g2">
+                    <div class="card">
+                        <h3><i class="fa-solid fa-file-circle-xmark" style="color:var(--acc)"></i> ইউজারের মুভি-ফাইল অটো-ডিলিট</h3>
+                        <div class="row" style="margin-top:6px; gap:10px;">
+                            <select id="delMinSelect" style="padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.05); color:#fff; font-weight:700;" onchange="if(this.value!=='custom'){document.getElementById('delMinInput').value=this.value;}">
+                                <option value="30">৩০ মিনিট</option>
+                                <option value="60">১ ঘন্টা (৬০ মিনিট)</option>
+                                <option value="120">২ ঘন্টা</option>
+                                <option value="360">৬ ঘন্টা</option>
+                                <option value="1440">২৪ ঘন্টা</option>
+                                <option value="custom">✍️ নিজের মতো</option>
+                            </select>
+                            <input type="number" id="delMinInput" min="1" max="4320" value="60" style="width:90px; padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.05); color:#fff; font-weight:700; text-align:center;"> <span style="font-weight:700;">মিনিট</span>
+                        </div>
+                        <div class="sub" style="margin-top:8px;">ইউজার যে মুভি-ফাইল পায় সেটা বট থেকে কত মিনিট পরে অটো-ডিলিট হবে (৩০ মিনিট / ১ ঘন্টা / ২৪ ঘন্টা — যা খুশি)। ফাইলের ক্যাপশনেও এই সময়টাই লেখা যাবে। বট-কমান্ড /settime-এর সাথে সিঙ্ক করা।</div>
+                    </div>
+                    <div class="card">
+                        <h3><i class="fa-solid fa-bullhorn" style="color:var(--warn)"></i> লগ/ব্রডকাস্ট মেসেজ অটো-ডিলিট</h3>
+                        <div class="row" style="margin-top:6px; gap:10px;">
+                            <select id="bcastHrSelect" style="padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.05); color:#fff; font-weight:700;" onchange="if(this.value!=='custom'){document.getElementById('bcastHrInput').value=this.value;}">
+                                <option value="1">১ ঘণ্টা</option>
+                                <option value="6">৬ ঘণ্টা</option>
+                                <option value="24">২৪ ঘণ্টা</option>
+                                <option value="72">৭২ ঘণ্টা</option>
+                                <option value="0">অফ (কখনো ডিলিট হবে না)</option>
+                                <option value="custom">✍️ নিজের মতো</option>
+                            </select>
+                            <input type="number" id="bcastHrInput" min="0" max="720" value="24" style="width:90px; padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.05); color:#fff; font-weight:700; text-align:center;"> <span style="font-weight:700;">ঘণ্টা</span>
+                        </div>
+                        <div class="sub" style="margin-top:8px;">ব্রডকাস্ট/লগ নোটিফিকেশন মেসেজগুলো ইউজারের চ্যাট থেকে কত ঘণ্টা পরে অটো-ডিলিট হবে (১ ঘণ্টা / ২৪ ঘণ্টা / ৭২ ঘণ্টা; ০ দিলে অফ)। বট-কমান্ড /setbcastdel-এর সাথে সিঙ্ক করা।</div>
+                    </div>
+                    <div class="card">
+                        <h3><i class="fa-solid fa-image" style="color:var(--sky)"></i> Watch Now পোস্টার-কার্ড অটো-ডিলিট</h3>
+                        <div class="row" style="margin-top:6px; gap:10px;">
+                            <select id="startCardSelect" style="padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.05); color:#fff; font-weight:700;" onchange="if(this.value!=='custom'){document.getElementById('startCardInput').value=this.value;}">
+                                <option value="5">৫ সেকেন্ড</option>
+                                <option value="10">১০ সেকেন্ড</option>
+                                <option value="30">৩০ সেকেন্ড</option>
+                                <option value="60">১ মিনিট</option>
+                                <option value="600">১০ মিনিট</option>
+                                <option value="custom">✍️ নিজের মতো</option>
+                            </select>
+                            <input type="number" id="startCardInput" min="5" max="600" value="30" style="width:90px; padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.15); background:rgba(255,255,255,.05); color:#fff; font-weight:700; text-align:center;"> <span style="font-weight:700;">সেকেন্ড</span>
+                        </div>
+                        <div class="sub" style="margin-top:8px;">লগ-চ্যানেলের Watch Now চাপলে ইউজার বটে START + পোস্টার-কার্ড পায় — সেই কার্ড (পুরনো ইউজারে /start-বাবলসহ) কত সেকেন্ড পরে অটো-ডিলিট হবে (৫ সেকেন্ড / ১০ সেকেন্ড / ৩০ সেকেন্ড / ১ মিনিট / ১০ মিনিট)।</div>
+                    </div>
+                </div>
+                <div class="row" style="margin-top:14px;">
+                    <button class="btn btn-grad" onclick="saveTimers()"><i class="fa-solid fa-floppy-disk"></i> টাইমার সেটিংস সেভ করুন</button>
+                    <span class="sub" style="font-size:12px; color:var(--mut);">সেভ হওয়ার সাথে সাথেই নতুন সব ডেলিভারি/পোস্ট নতুন সময়ে চলবে (আগে পাঠানো মেসেজের টাইমার বদলাবে না)।</span>
+                </div>
+            </section>
+
+            <!-- ═══════════════ ⏰ SCHEDULE (মালিকের নতুন শিডিউল-সিস্টেম) ═══════════════ -->
+            <section id="sec-schedule" class="sec">
+                <h2 class="sec-title"><i class="fa-solid fa-clock"></i> শিডিউল করা পোস্ট</h2>
+                <div class="note" style="margin-bottom:14px;">⏰ <b>যেভাবে চলে:</b> আপলোডের শেষ ধাপে বটে <b>"⏰ শিডিউল করুন"</b> বাটনে চেপে কাউন্টডাউন (১০/২০/৩০ মিনিট, ১ ঘণ্টা বা নিজের মতো) + 🚀 ব্রডকাস্ট+লগ / 📝 শুধু-লগ বেছে নিলে সময় হলে বট <b>নিজে থেকেই পাবলিশ</b> করে। <b>সিরিয়াল কিউ:</b> আগের মুভি পাবলিশ হওয়ার পরেই পরেরটার কাউন্টডাউন নতুন করে শুরু হয়। এখান থেকে চাইলে <b>টাইম বদল</b> (৩০→১৫ মিনিট) / <b>এখনই পাবলিশ</b> / <b>বাতিল</b> — সব করা যায়। বট রিস্টার্ট হলেও শিডিউল থেকে যায়।</div>
+                <div class="tbl-wrap">
+                    <table><thead><tr><th>মুভি</th><th>কোয়ালিটি</th><th>অ্যাকশন</th><th>কাউন্টডাউন</th><th>স্ট্যাটাস</th><th>অ্যাকশন কন্ট্রোল</th></tr></thead>
+                    <tbody id="schedTableBody"><tr><td colspan="6" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                </div>
             </section>
 
             <!-- ═══════════════ 📊 LIVE STATS (নতুন — মালিকের ১১শ রাউন্ড) ═══════════════ -->
@@ -3354,6 +3693,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 if (name === 'gate') { fetchConfig(); loadSeriesPerPage(); }  // 🎬 সিরিজ পেজিনেশন সেটিং-ও লোড
                 if (name === 'gate') { loadAdminContact(); loadDisplaySettings(); }  // 🎧 অ্যাডমিন কন্টাক্ট + 🧭 ডিসপ্লে সেটিংস-ও লোড
                 if (name === 'requests') loadRequests();  // 📩 রিকোয়েস্ট ট্যাব খুললেই লোড (নতুন)
+                if (name === 'schedule') loadSchedule();  // ⏰ শিডিউল ট্যাব খুললেই লোড (মালিকের নতুন শিডিউল-সিস্টেম)
                 if (name === 'live') loadLiveStats();  // 📊 ১১শ রাউন্ড: লাইভ-স্ট্যাট ট্যাব
             }
 
@@ -3442,8 +3782,80 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 document.getElementById('adcoinRewardInp').value = d.adcoin_reward || 5;
                 document.getElementById('adcoinDailyInp').value = d.adcoin_daily || 3;
                 document.getElementById('adcoinCooldownInp').value = d.adcoin_cooldown_h || 12;
+                // 🆕 সিস্টেম-টাইমার (মালিকের নতুন নির্দেশ): ফাইল-ডিলিট / ব্রডকাস্ট-ডিলিট / কার্ড-ডিলিট
+                document.getElementById('delMinInput').value = d.del_minutes || 60;
+                document.getElementById('bcastHrInput').value = (d.bcast_hours === 0 || d.bcast_hours) ? d.bcast_hours : 24;
+                document.getElementById('startCardInput').value = d.start_card_sec || 30;
                 fetchMonetag();
             } catch(e) {} }
+
+            /* ═══ 🆕 সিস্টেম টাইমার (অ্যাডমিন প্যানেল কন্ট্রোল) ═══ */
+            async function saveTimers() {
+                const dm = parseInt(document.getElementById('delMinInput').value) || 60;
+                const bh = parseInt(document.getElementById('bcastHrInput').value) || 0;
+                const sc = parseInt(document.getElementById('startCardInput').value) || 30;
+                if (dm < 1) { showToast('⚠️ ফাইল-ডিলিট অন্তত ১ মিনিট দিন', false); return; }
+                if (sc < 5) { showToast('⚠️ কার্ড-ডিলিট অন্তত ৫ সেকেন্ড দিন', false); return; }
+                try {
+                    const res = await fetch('/api/admin/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ del_minutes: dm, bcast_hours: bh, start_card_sec: sc }) });
+                    const d = await res.json();
+                    if (d.ok) { showToast('✅ টাইমার সেটিংস সেভ হয়েছে! এখন থেকে নতুন সব ফাইল/পোস্ট নতুন সময়ে অটো-ডিলিট হবে', true); }
+                    else showToast('❌ ' + (d.msg || 'সেভ করা যায়নি'), false);
+                } catch(e) { showToast('❌ এরর', false); }
+            }
+
+            /* ═══ ⏰ শিডিউল (মালিকের নতুন শিডিউল-সিস্টেম) ═══ */
+            let schedRows = []; let schedTickTimer = null;
+            async function loadSchedule() { try {
+                const res = await fetch('/api/admin/schedule'); const d = await res.json();
+                schedRows = (d && d.items) ? d.items : [];
+                renderSchedule();
+                if (schedTickTimer) clearInterval(schedTickTimer);
+                schedTickTimer = setInterval(renderSchedule, 30000);  // ⏳ লাইভ কাউন্টডাউন — প্রতি ৩০ সেকেন্ডে রিফ্রেশ
+            } catch(e) { showToast('❌ শিডিউল লোড ব্যর্থ', false); } }
+            function _fmtSchedRemain(sec) {
+                if (sec === null || sec === undefined) return '—';
+                if (sec === -1) return '⌛ কিউতে অপেক্ষমাণ (আগেরটা পাবলিশ হলে শুরু)';
+                if (sec <= 0) return '⏰ এখনই পাবলিশ হচ্ছে...';
+                const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+                return (h > 0 ? h + ' ঘণ্টা ' : '') + (m > 0 || h > 0 ? m + ' মিনিট ' : '') + s + ' সেকেন্ড বাকি';
+            }
+            function renderSchedule() {
+                const tb = document.getElementById('schedTableBody'); if (!tb) return;
+                if (!schedRows.length) { tb.innerHTML = '<tr><td colspan="6" class="empty">এখনো কোনো শিডিউল নেই — বটে আপলোডের শেষ ধাপে "⏰ শিডিউল করুন" চেপে শিডিউল করুন</td></tr>'; return; }
+                tb.innerHTML = schedRows.map(function(s) {
+                    const wait = s.status === 'waiting';
+                    const act = s.action === 'bcast' ? '🚀 ব্রডকাস্ট + লগ' : '📝 শুধু লগ';
+                    const st = wait ? '<span class="badge b-blue">⏳ অপেক্ষমাণ</span>' : '<span class="badge b-green">✅ পাবলিশড</span>';
+                    const cd = wait ? '<b style="color:#C4B5FD;">' + _fmtSchedRemain(s.remaining_sec) + '</b> <small style="color:var(--mut)">(সেট: ' + s.minutes + ' মিনিট)</small>' : (s.published_at ? '<small style="color:var(--mut)">পাবলিশ: ' + new Date(s.published_at).toLocaleString() + '</small>' : '—');
+                    const ctl = wait
+                        ? '<button class="btn btn-ghost btn-mini" onclick="schedTime(\'' + s._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-clock"></i> টাইম বদলান</button>' +
+                          '<button class="btn btn-grad btn-mini" onclick="schedPublish(\'' + s._id + '\')" style="margin-right:6px;">▶ এখনই পাবলিশ</button>' +
+                          '<button class="btn btn-del btn-mini" onclick="schedDelete(\'' + s._id + '\')">🗑 বাতিল</button>'
+                        : '<small style="color:var(--mut)">—</small>';
+                    return '<tr>' +
+                        '<td><strong>' + (s.title || '') + '</strong></td>' +
+                        '<td><small>' + (s.quals && s.quals.length ? s.quals.join(', ') : 'HD') + '</small></td>' +
+                        '<td><small>' + act + '</small></td>' +
+                        '<td>' + cd + '</td>' +
+                        '<td>' + st + '</td>' +
+                        '<td>' + ctl + '</td></tr>';
+                }).join('');
+            }
+            // ⏱️ টাইম বদল (মালিকের নির্দেশ: "৩০ মিনিটের জায়গায় ১৫ মিনিট করে দিব") — কাউন্টডাউন নতুন করে শুরু হয়
+            async function schedTime(id) { const r = schedRows.find(x => x._id === id); if (!r) return;
+                const v = prompt('⏱️ "' + (r.title || '') + '" এর কাউন্টডাউন কত মিনিট করবেন?\n(বর্তমান সেট: ' + r.minutes + ' মিনিট — নতুন মিনিট লিখুন, যেমন 15)', r.minutes || 30);
+                if (v === null) return; const m = parseInt(v); if (!m || m < 1 || m > 1440) { showToast('⚠️ ১–১৪৪০ মিনিটের মধ্যে দিন', false); return; }
+                try { const res = await fetch('/api/admin/schedule/update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id, minutes: m }) });
+                    const d = await res.json(); if (d.ok) { showToast('✅ টাইম বদলানো হয়েছে — ' + m + ' মিনিট', true); loadSchedule(); } else showToast('❌ ' + (d.msg || 'বদলানো যায়নি'), false); } catch(e) { showToast('❌ এরর', false); } }
+            // ▶ এখনই ম্যানুয়ালি পাবলিশ — পাবলিশ হলে পরের কিউ-আইটেমের কাউন্টডাউন নতুন করে শুরু হয়
+            async function schedPublish(id) { if (!confirm('▶ এখনই পাবলিশ করবেন? (লগ + ব্রডকাস্ট যেভাবে সেট করা আছে)')) return;
+                try { const res = await fetch('/api/admin/schedule/publish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id }) });
+                    const d = await res.json(); if (d.ok) { showToast(d.log_ok ? '✅ পাবলিশ হয়ে গেছে! লগ পোস্টও হয়েছে' : '⚠️ পাবলিশ হয়েছে, কিন্তু লগ পোস্ট ব্যর্থ: ' + (d.log_err || ''), d.log_ok); loadSchedule(); } else showToast('❌ ' + (d.msg || 'পাবলিশ হয়নি'), false); } catch(e) { showToast('❌ এরর', false); } }
+            // 🗑 শিডিউল বাতিল
+            async function schedDelete(id) { if (!confirm('🗑 এই শিডিউলটা বাতিল করবেন?')) return;
+                try { const res = await fetch('/api/admin/schedule/' + id, { method: 'DELETE' }); const d = await res.json();
+                    if (d.ok) { schedRows = schedRows.filter(x => x._id !== id); renderSchedule(); showToast('🗑️ শিডিউল বাতিল হয়েছে', true); } else showToast('❌ ' + (d.msg || 'বাতিল হয়নি'), false); } catch(e) { showToast('❌ এরর', false); } }
             function renderPool(elId, links, pool) {
                 const el = document.getElementById(elId);
                 if (!links.length) { el.innerHTML = '<div class="empty">পুল খালি — উপরে লিংক যোগ করুন</div>'; return; }
@@ -8441,7 +8853,10 @@ async def web_ui(request: Request):
                         const done = r.status === 'done';
                         // 🆕 মালিকের ১১শ রাউন্ড (স্ক্রিনশট-৮): ম্যাচড-মুভি থাকলে পোস্টার-থাম্বনেইল + ক্লিক করলেই
                         // বটে ?start=m_<id> → নতুন হলে অটো-স্টার্ট, পুরনো হলে সরাসরি মুভি-পোস্টার-কার্ড (যে কেউ করতে পারে)
-                        const _ph = r.movie_id ? '<img src="/api/poster/' + escHtml(r.photo_id || '') + '" onerror="this.style.display=&quot;none&quot;" style="width:40px; height:54px; border-radius:9px; object-fit:cover; background:#0b0b0f; flex-shrink:0;">' : '';
+                        // 🛠 ফিক্স (মালিকের রিপোর্ট: "সারফিরা-তে পোস্টার নাই"): /api/poster/ এন্ডপয়েন্ট আসলে নেই —
+                        // সঠিক এন্ডপয়েন্ট /api/image/<photo_id>; এরজন্যই পোস্টার লুকিয়ে যাচ্ছিল। এখন ছোট পোস্টার দেখাবে,
+                        // যে কোনো ইউজার পোস্টারে ক্লিক করেই মুভিটা খুলে দেখতে পারবে।
+                        const _ph = (r.photo_id && r.photo_id !== 'null') ? '<img src="/api/image/' + escHtml(r.photo_id) + '" onerror="this.style.display=&quot;none&quot;" style="width:40px; height:54px; border-radius:9px; object-fit:cover; background:#0b0b0f; flex-shrink:0;">' : '';
                         return '<div class="rq-item"' + (r.movie_id ? ' style="display:flex; gap:10px; align-items:center; cursor:pointer;" onclick="openReqMovie(\\'' + escHtml(r.movie_id) + '\\')"' : '') + '>' +
                             _ph +
                             '<div style="flex:1; min-width:0;">' +
@@ -9434,6 +9849,12 @@ async def admin_get_config(auth: bool = Depends(verify_admin)):
     aw, ac = await gate_get_settings()
     ww = await watch_wait_get()
     banners = await get_setting("banners_enabled", False)
+    # 🆕 সিস্টেম-টাইমার (মালিকের নতুন নির্দেশ): ইউজার-ফাইল ডিলিট / ব্রডকাস্ট-লগ ডিলিট / Watch-Now কার্ড ডিলিট
+    _dt = await db.settings.find_one({"id": "del_time"})
+    _dt_m = int(_dt.get("minutes", 60)) if _dt else 60
+    _bd = await db.settings.find_one({"id": "bcast_del"})
+    _bd_h = int(_bd.get("value", 24)) if _bd else 24
+    _sc = int(await get_setting("start_card_del", 30))
     return {"ok": True, "links": links, "adult_links": alinks,
             "ad_wait": aw, "watch_wait": ww, "ad_count": ac, "banners_enabled": bool(banners),
             # 🆕 মালিকের ১১শ রাউন্ড: কয়েন-সেটিং + দুই গেটের সুইচ
@@ -9442,6 +9863,8 @@ async def admin_get_config(auth: bool = Depends(verify_admin)):
             "adcoin_daily": int(await get_setting("adcoin_daily", 3)),
             "adcoin_cooldown_h": int(await get_setting("adcoin_cooldown_h", 12)),
             "direct_ads_enabled": bool(await get_setting("direct_ads_enabled", True)),
+            # 🆕 সিস্টেম-টাইমার কন্ট্রোল — সব অ্যাডমিন প্যানেল থেকে বদলানো যায়
+            "del_minutes": _dt_m, "bcast_hours": _bd_h, "start_card_sec": _sc,
             "monetag": await monetag_get_cfg()}
 
 class AdminConfigModel(BaseModel):
@@ -9455,6 +9878,10 @@ class AdminConfigModel(BaseModel):
     adcoin_daily: int | None = None
     adcoin_cooldown_h: int | None = None
     direct_ads_enabled: bool | None = None
+    # 🆕 সিস্টেম-টাইমার (মালিকের নতুন নির্দেশ): ৩টা অটো-ডিলিট টাইমার প্যানেল থেকে কন্ট্রোল
+    del_minutes: int | None = None        # ইউজার পাওয়া ফাইল কত মিনিট পরে অটো-ডিলিট (/settime-এর সাথে সিঙ্ক)
+    bcast_hours: int | None = None        # ব্রডকাস্ট/লগ মেসেজ কত ঘণ্টা পরে অটো-ডিলিট (/setbcastdel-এর সাথে সিঙ্ক)
+    start_card_sec: int | None = None     # লগ-চ্যানেল Watch Now → স্টার্ট-কমান্ড পোস্টার-কার্ড কত সেকেন্ড পরে অটো-ডিলিট
 
 @app.post("/api/admin/config")
 async def admin_set_config(d: AdminConfigModel, auth: bool = Depends(verify_admin)):
@@ -9482,6 +9909,18 @@ async def admin_set_config(d: AdminConfigModel, auth: bool = Depends(verify_admi
             await db.settings.update_one({"id": "adcoin_cooldown_h"}, {"$set": {"value": max(1, min(72, int(d.adcoin_cooldown_h)))}}, upsert=True)
         if d.direct_ads_enabled is not None:
             await db.settings.update_one({"id": "direct_ads_enabled"}, {"$set": {"value": bool(d.direct_ads_enabled)}}, upsert=True)
+        # 🆕 সিস্টেম-টাইমার: ইউজার-ফাইল ডিলিট (মিনিট) — বট-কমান্ড /settime এবং deliver_movie_file একই "del_time" কী পড়ে
+        if d.del_minutes is not None:
+            v = max(1, min(4320, int(d.del_minutes)))  # ১ মিনিট – ৭২ ঘণ্টা
+            await db.settings.update_one({"id": "del_time"}, {"$set": {"minutes": v}}, upsert=True)
+        # 🆕 সিস্টেম-টাইমার: ব্রডকাস্ট/লগ মেসেজ ডিলিট (ঘণ্টা, ০ = অফ) — /setbcastdel এবং run_movie_broadcast একই কী পড়ে
+        if d.bcast_hours is not None:
+            v = max(0, min(720, int(d.bcast_hours)))
+            await db.settings.update_one({"id": "bcast_del"}, {"$set": {"value": v}}, upsert=True)
+        # 🆕 সিস্টেম-টাইমার: Watch-Now পোস্টার-কার্ড ডিলিট (সেকেন্ড) — _start_flow এর m_-ব্লক এই কী পড়ে
+        if d.start_card_sec is not None:
+            v = max(5, min(600, int(d.start_card_sec)))  # ৫ সেকেন্ড – ১০ মিনিট
+            await db.settings.update_one({"id": "start_card_del"}, {"$set": {"value": v}}, upsert=True)
         return {"ok": True}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
@@ -10805,17 +11244,36 @@ async def public_requests_list():
             key = str(r.get("title") or "").strip().upper()
             if not key: continue
             if key not in seen:
-                seen[key] = {"_id": str(r["_id"]), "title": r.get("title", ""), "name": r.get("name", "User"), "status": r.get("status", "pending"), "created_at": r.get("created_at"), "year": r.get("year", "") or "", "req_count": 1}
+                seen[key] = {"_id": str(r["_id"]), "title": r.get("title", ""), "name": r.get("name", "User"), "status": r.get("status", "pending"), "created_at": r.get("created_at"), "year": r.get("year", "") or "", "req_count": 1,
+                             # 🖼️ নোটিফায়ার ম্যাচ করা আসল movie_id (আপলোড-অ্যালার্ট দেওয়ার সময় সেভ হয়) — সবচেয়ে নির্ভুল
+                             "req_movie_id": str(r.get("movie_id") or "") if ObjectId.is_valid(str(r.get("movie_id") or "")) else ""}
             else:
                 seen[key]["req_count"] += 1
+                # গ্রুপে কোনো এন্ট্রিতে আসল movie_id থাকলে সেটাই ধরা হবে (শেষ এন্ট্রির স্ট্যাটাস done হলেও কাজ করে)
+                if not seen[key].get("req_movie_id") and r.get("movie_id") and ObjectId.is_valid(str(r.get("movie_id"))):
+                    seen[key]["req_movie_id"] = str(r["movie_id"])
         out = list(seen.values())
         # 🖼️ মালিকের ১১শ রাউন্ড (স্ক্রিনশট-৮): রিকোয়েস্টের সাথে ম্যাচড-মুভি আছে কি না দেখা —
         # ম্যাচ পেলে poster + movie_id পাঠানো হয়; পেন্ডিং হলেও ইউজার পোস্টারে ক্লিক করে
         # বটে ?start=m_<id> ফ্লো দিয়ে (নতুন হলে অটো-স্টার্ট) মুভি-পোস্টার + Watch Now পাবে।
+        # 🛠 ফিক্স (মালিকের রিপোর্ট: "সারফিরার পোস্টার দেখাচ্ছে না"): আগে শুধু টাইটেল-ম্যাচ হত —
+        # নোটিফায়ারের সেভ করা movie_id থাকলে সেটিই আগে ব্যবহার হবে, না পেলে টাইটেল-ম্যাচ ফলব্যাক।
         cand = await db.movies.find({}, {"title": 1, "photo_id": 1}).sort("created_at", -1).limit(200).to_list(200)
         _cand_norm = [(str(m["_id"]), _norm_req_title(m.get("title") or ""), str(m.get("photo_id") or "")) for m in cand]
+        _req_mids = sorted({it.get("req_movie_id") for it in out if it.get("req_movie_id")})
+        _req_photo_map = {}
+        if _req_mids:
+            try:
+                async for _mm in db.movies.find({"_id": {"$in": [ObjectId(x) for x in _req_mids]}}, {"photo_id": 1}):
+                    _req_photo_map[str(_mm["_id"])] = str(_mm.get("photo_id") or "")
+            except Exception: pass
         for item in out:
             try:
+                _rmid = item.pop("req_movie_id", "") or ""
+                if _rmid:
+                    item["movie_id"] = _rmid
+                    item["photo_id"] = _req_photo_map.get(_rmid, "")
+                    if item.get("photo_id"): continue  # আসল পোস্টার পাওয়া গেছে — টাইটেল-ম্যাচের দরকার নেই
                 _n = _norm_req_title(item.get("title") or "")
                 if not _n: continue
                 for mid, mn, ph in _cand_norm:
@@ -10861,6 +11319,88 @@ async def admin_request_delete(rid: str, auth: bool = Depends(verify_admin)):
         return {"ok": True}
     except Exception:
         return {"ok": False}
+
+# ==========================================
+# ⏰ অ্যাডমিন-প্যানেল শিডিউল API (মালিকের নতুন শিডিউল-সিস্টেমের কন্ট্রোল):
+#   GET    /api/admin/schedule        → সব শিডিউল (নতুন-আগে) + বাকি সময়
+#   POST   /api/admin/schedule/update → মিনিট বদল (৩০ → ১৫: প্রথম কিউ-আইটেমের কাউন্টডাউন নতুন করে শুরু)
+#   POST   /api/admin/schedule/publish → এখনই ম্যানুয়ালি পাবলিশ
+#   DELETE /api/admin/schedule/{id}   → শিডিউল বাতিল/মুছে ফেলা
+# ==========================================
+@app.get("/api/admin/schedule")
+async def admin_schedule_list(auth: bool = Depends(verify_admin)):
+    try:
+        now = datetime.datetime.utcnow()
+        out = []
+        async for s in db.scheduled_posts.find({"status": {"$in": ["waiting", "published"]}}).sort("created_at", 1).limit(100):
+            it = {"_id": str(s["_id"]), "title": s.get("title", ""), "quals": s.get("quals") or [],
+                  "action": s.get("action", "bcast"), "minutes": s.get("minutes", 30),
+                  "status": s.get("status"), "admin_name": s.get("admin_name", "Admin"),
+                  "created_at": s.get("created_at"), "publish_at": s.get("publish_at"),
+                  "published_at": s.get("published_at"), "remaining_sec": None}
+            if s.get("status") == "waiting":
+                pa = s.get("publish_at")
+                if pa:
+                    it["remaining_sec"] = max(0, int((pa - now).total_seconds()))
+                else:
+                    it["remaining_sec"] = -1  # কিউতে অপেক্ষমাণ — আগেরটা পাবলিশ হলে টাইমার শুরু হবে
+            out.append(it)
+        return {"ok": True, "items": out}
+    except Exception as e:
+        return {"ok": False, "msg": str(e), "items": []}
+
+@app.post("/api/admin/schedule/update")
+async def admin_schedule_update(d: dict = Body(...), auth: bool = Depends(verify_admin)):
+    # ⏱️ টাইম বদল (মালিকের নির্দেশ: "৩০ মিনিটের জায়গায় উল্টে ১৫ মিনিট হয়ে যাবে") —
+    # • বদলানো আইটেমটা যদি কিউর **প্রথম** হয় → কাউন্টডাউন এখনই থেকে নতুন মিনিটে শুরু হয়
+    # • পরের আইটেম হলে → শুধু মিনিট বদলাবে (আগেরটা পাবলিশ হলে নতুন মিনিটেই কাউন্টডাউন শুরু হবে)
+    #   (প্রথম আইটেমের চলমান কাউন্টডাউন অযথা রিসেট হবে না — সিরিয়াল কিউ অক্ষত)
+    try:
+        sid = str(d.get("id") or "")
+        minutes = int(d.get("minutes") or 0)
+        if not sid or not (1 <= minutes <= 1440):
+            return {"ok": False, "msg": "bad_input"}
+        doc = await db.scheduled_posts.find_one({"_id": ObjectId(sid), "status": "waiting"})
+        if not doc: return {"ok": False, "msg": "not_found"}
+        first = await db.scheduled_posts.find_one({"status": "waiting"}, sort=[("created_at", 1)])
+        if first and first["_id"] == doc["_id"]:
+            # প্রথম আইটেম — কাউন্টডাউন নতুন করে শুরু (এখন থেকে নতুন মিনিট)
+            await db.scheduled_posts.update_one({"_id": doc["_id"]}, {"$set": {"minutes": minutes, "publish_at": datetime.datetime.utcnow() + datetime.timedelta(minutes=minutes)}})
+        else:
+            # কিউ-মধ্যস্থ আইটেম — মিনিট সেভ; আগেরটা পাবলিশ হলে এই নতুন মিনিটেই গোনা শুরু হবে
+            await db.scheduled_posts.update_one({"_id": doc["_id"]}, {"$set": {"minutes": minutes, "publish_at": None}})
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+
+@app.post("/api/admin/schedule/publish")
+async def admin_schedule_publish(d: dict = Body(...), auth: bool = Depends(verify_admin)):
+    # ▶ এখনই ম্যানুয়ালি পাবলিশ (মালিকের নির্দেশ: "চাইলে এটা ম্যানুয়ালি করবো") —
+    # পাবলিশ হলে পরের অপেক্ষমাণ আইটেমের কাউন্টডাউন নতুন করে শুরু হয় (_sched_publish_item নিজেই সামলায়)
+    try:
+        sid = str(d.get("id") or "")
+        doc = await db.scheduled_posts.find_one({"_id": ObjectId(sid), "status": "waiting"})
+        if not doc: return {"ok": False, "msg": "not_found"}
+        ok, err = await _sched_publish_item(doc)
+        return {"ok": True, "log_ok": ok, "log_err": err}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+
+@app.delete("/api/admin/schedule/{sid}")
+async def admin_schedule_delete(sid: str, auth: bool = Depends(verify_admin)):
+    # 🗑 শিডিউল বাতিল — বাতিল হলে পরের কিউ-আইটেমের টাইমার আগেই শুরু করে দেওয়া হয় (কিউ আটকে থাকবে না)
+    try:
+        doc = await db.scheduled_posts.find_one({"_id": ObjectId(sid), "status": "waiting"})
+        if not doc:
+            await db.scheduled_posts.delete_one({"_id": ObjectId(sid)})
+            return {"ok": True}
+        await db.scheduled_posts.delete_one({"_id": doc["_id"]})
+        nxt = await db.scheduled_posts.find_one({"status": "waiting", "publish_at": None}, sort=[("created_at", 1)])
+        if nxt and not await db.scheduled_posts.find_one({"status": "waiting", "publish_at": {"$ne": None}}):
+            await db.scheduled_posts.update_one({"_id": nxt["_id"]}, {"$set": {"publish_at": datetime.datetime.utcnow() + datetime.timedelta(minutes=int(nxt.get("minutes") or 30))}})
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
 
 class RequestReplyModel(BaseModel):
     id: str
