@@ -7135,7 +7135,10 @@ async def web_ui(request: Request):
                         try { localStorage.removeItem('mb_adgate_pend'); } catch(e3) {}
                         showPulldown('✅ বিজ্ঞাপন যাচাই সফল — রেজাল্ট এক মুহূর্তে...', 'ok');
                         if (rec.f === 'adcoin') {
-                            const r2 = await fetch('/api/web/ads/coin', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({kind: 'direct', gate_id: rec.g, initData: INIT_DATA})});
+                            /* 🔧 ফিক্স: আগে ভুল endpoint '/api/web/ads/coin' কল হচ্ছিল (সার্ভারে এমন রুটই নেই — ৪০৪
+                               খেয়ে কয়েন যোগ হত না)। আসল রুট '/api/web/coins/adcollect' — রিলোড-রিকভারিতেও
+                               এখন হুবহু autoSendAfterAd-এর 'adcoin' শাখার মতোই কয়েন যোগ হবে। */
+                            const r2 = await fetch('/api/web/coins/adcollect', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({kind: 'direct', gate_id: rec.g, initData: INIT_DATA})});
                             const d2 = await r2.json();
                             if (d2 && d2.ok) {
                                 if (typeof coinState !== 'undefined' && typeof d2.coins === 'number') { coinState.coins = d2.coins; const hb = document.getElementById('hdrCoinBal'); if (hb) hb.innerText = d2.coins; }
