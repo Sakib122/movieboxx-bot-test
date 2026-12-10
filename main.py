@@ -4750,6 +4750,9 @@ async def web_ui(request: Request):
 
             /* 🆕 মিনি ল্যান্ডস্কেপ কার্ড (২৪ ঘণ্টা টপ / আজকের আপলোড — Recently Added-র মতো ১৬:৯ থাম্বনেইল) */
             .mini-card { min-width: 204px; max-width: 204px; border-radius: 14px; overflow: hidden; background: #0A1220; border: 1px solid #1D2C4A; flex-shrink: 0; position: relative; cursor: pointer; scroll-snap-align: start; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5); transition: transform 0.15s, border-color 0.15s; }
+            /* 🆕 ১৮শ রাউন্ড: ট্রেন্ডিং-কার্ডের কোয়ালিটি/EP পিল — হোম-কার্ডের quality-pills-এর ছোট সংস্করণ */
+            .mini-pills { display: flex; align-items: center; gap: 4px; margin: 4px 8px 0; font-size: 10.5px; font-weight: 800; color: #7DD3FC; background: rgba(14,165,233,.12); border: 1px solid rgba(14,165,233,.35); border-radius: 8px; padding: 4px 7px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+            .mini-pills i { font-size: 9px; }
             body.oled-mode .mini-card { background: #030509; border-color: #101620; }
             .mini-card:active { transform: scale(0.96); border-color: #22D3EE; }
             .mini-card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; background: #0A1220; }
@@ -5914,6 +5917,10 @@ async def web_ui(request: Request):
 
                         const imgUrl = `/api/image/${m.photo_id}`;
                         const rank = index + 1;
+                        /* 🆕 ১৮শ রাউন্ড (মালিকের হুকুম): ট্রেন্ডিং পোস্টার-কার্ডেও হোম-পেজের মতো **সব কোয়ালিটি
+                           + এপিসোড-রেঞ্জ পিল** — qualityPillsFrom ফাইল-কোয়ালিটিগুলো থেকেই "EP 129-140 •
+                           480p • 720p • 1080p" তৈরি করে (trending-এন্ডপয়েন্ট ডিডুপ-মার্জে সব ফাইল এক কার্ডে) */
+                        const tpills = qualityPillsFrom((m.files || []).map(function(f) { return f.quality; }), m.quality);
 
                         return `
                         <div class="mini-card" onclick="openTrendingDetail(${index})">
@@ -5922,6 +5929,7 @@ async def web_ui(request: Request):
                             ${isNewUpload(m) ? '<div class="mini-new">NEW</div>' : ''}
                             <div class="mini-rank">#${rank}</div>
                             <div class="mini-title">${m.title}</div>
+                            ${tpills ? `<div class="mini-pills"><i class="fa-solid fa-film"></i> ${tpills}</div>` : ''}
                             <div class="mini-meta">👁 ${m.views || 0}${timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : ''}</div>
                         </div>
                         `;
@@ -7166,7 +7174,12 @@ async def web_ui(request: Request):
                 document.getElementById('adClickBtn').style.display = 'none';
                 try {
                     // 🛡️ লিংক + gate_id সার্ভার থেকেই আসে (র‍্যান্ডম, no-repeat) — ক্লায়েন্টে লিংক বদলানোর সুযোগ নেই
-                    const res = await fetch('/api/ad/start', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({initData: INIT_DATA, movieId: String(activeFileId || ''), adult: !!activeIsAdult, flow: 'file_unlock'})});
+                    /* 🆕 ১৮শ রাউন্ড (মালিকের "অ্যাডস দেখা শেষে ফেল মারছে" ফিক্স): গেট-ফ্লো purpose অনুযায়ী —
+                       কাউন্ট-অ্যাড = 'unlock_all', কয়েন-অ্যাড = 'adcoin', ফাইল-আনলক = 'file_unlock' —
+                       সার্ভার unlock/ad / coins/adcollect যাচাই-এ এই flow-ই খোঁজে; ভুল flow গেলেই
+                       "⚠️ অ্যাড-কাউন্টে হয়নি / কালেক্ট করা যায়নি" ফেল আসত */
+                    const _gflow = (adGatePurpose === 'unlock_count') ? 'unlock_all' : ((adGatePurpose === 'adcoin') ? 'adcoin' : 'file_unlock');
+                    const res = await fetch('/api/ad/start', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({initData: INIT_DATA, movieId: String(activeFileId || ''), adult: !!activeIsAdult, flow: _gflow})});
                     const g = await res.json();
                     if (!g.ok || !g.link) {
                         // লিংক পুল খালি/সমস্যা → ইউজার যেন আটকে না থাকে
