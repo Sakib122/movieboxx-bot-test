@@ -6740,10 +6740,11 @@ async def web_ui(request: Request):
                        🔞 অ্যাডাল্টে মনিটেক নেই — সবসময় অ্যাডাল্ট পুল (মালিকের কঠোর নিয়ম, অক্ষত)। */
                     if (!isAdult && monetagState.enabled && ((monetagState.codes || []).length || (monetagState.links || []).length) && Math.random() < 0.5) {
                         try {
-                            await runMonetagRewarded('unlock_all', String(unlockState.movieId || ''), false);
-                            /* মনিটেক rewarded-অ্যাড পুরো চলেছে (SDK-প্রমিস) → এখনই কাউন্ট */
+                            const _how = await runMonetagRewarded('unlock_all', String(unlockState.movieId || ''), false);
+                            /* মনিটেক rewarded-অ্যাড পুরো চলেছে (SDK-প্রমিস বা মনিটেক-লিঙ্ক-গেট) → এখনই কাউন্ট;
+                               মনিটেক-লিঙ্ক গেট হলে ভেরিফাইড gate_id-ও সার্ভারে যাবে (২২শ রাউন্ড ফিক্স) */
                             unlockState.busy = false;
-                            await unlockAllCount(String(unlockState.movieId || ''), '');
+                            await unlockAllCount(String(unlockState.movieId || ''), (_how && _how.gate_id) || '');
                             return;
                         } catch(eM) { /* মনিটেক চলেনি → ডাইরেক্ট-লিঙ্ক গেট */ }
                     }
@@ -6753,6 +6754,11 @@ async def web_ui(request: Request):
                     adGatePurpose = 'unlock_count';
                     unlockState.busy = false; renderUnlockZone();
                     resetAdModal();
+                    /* 🆕 ২২শ রাউন্ড: adSkipMonetagRoll — এই ক্লিকে রোটেশন-সিদ্ধান্ত (মনিটেক/ডাইরেক্ট) হয়ে গেছে,
+                       তাই adModal-এর "বিজ্ঞাপন খুলুন" ক্লিকে আর দ্বিতীয়বার মনিটেক-রোল হবে না। আগে এখানে
+                       ও openAdLink-এ দুইবার রোল হত (ডাবল-রোল) → মনিটেকই ~৭৫-১০০% সময় আসত —
+                       মালিকের "সবসময় মনিটেক অ্যাড আসতেছে, ডাইরেক্ট লিঙ্ক আসতেছে না" সমস্যার মূল কারণ। */
+                    adSkipMonetagRoll = true;
                     document.getElementById('adModal').style.display = 'flex';
                 })();
             }
@@ -6863,6 +6869,7 @@ async def web_ui(request: Request):
             let monetagState = { enabled: false, codes: [], links: [], loaded: false };
             let qState = null; let activeQFile = null;
             let adMonetagFlow = false;  // 🆕 মনিটেক-ফ্লো ফ্ল্যাগ: old-সতর্কতা-মোডাল → ইন-অ্যাপ অ্যাড → ফাইল
+            let adSkipMonetagRoll = false;  // 🆕 ২২শ রাউন্ড: রোটেশন-সিদ্ধান্ত একবারই — এই ক্লিকে মনিটেক হয়ে গেলে/বাদ গেলে adModal-এ আর দ্বিতীয় রোল নয় (ডাবল-রোল লুপ বন্ধ)
             let adGate = { timer: null, awayMs: 0, awayStart: null, gateId: '', link: '', wait: 10, cb: null, flow: 'file_unlock', movieId: '', running: false, pool: '' };
             async function loadMonetag() {
                 if (monetagState.loaded) return;
@@ -6908,27 +6915,56 @@ async def web_ui(request: Request):
                     const codes = (monetagState.codes || []).filter(function(c) { const fn = window['show_' + c.zone]; return fn && typeof fn === 'function'; });
                     const links = (monetagState.links || []).filter(function(l) { return l && String(l).indexOf('http') === 0; });
                     let _i = 0;
-                    /* 🆕 ২১শ রাউন্ড (মালিকের স্ক্রিনশট-৩ "ক্লিক করি, কিছুই হয় না" ফিক্স): মনিটেক SDK-র
-                       show_() প্রমিস অনেক মোবাইলে **কখনোই settle করে না** (অ্যাড-ইনভেন্টরি না পেলে ফাংশনই
-                       ঝুলে থাকে) — তখন কোনো অ্যাডও আসত না, কোনো ফলব্যাকও হত না। এখন ১২ সেকেন্ডের
-                       টাইম-আউট: প্রমিস ঝুললে পরের কোড → মনিটেক লিঙ্ক → তাও না হলে সাধারণ ডাইরেক্ট
-                       গেট — ইউজার কোনো অবস্থাতেই খালি-হাতে আটকে থাকবে না। */
+                    /* 🆕 ২২শ রাউন্ড (মালিকের স্ক্রিনশট-১/৩ হুকুম — "মনিটেক অ্যাড শেষ করে Continue চাপলেও
+                       সতর্কতা-পেজে চলে যেত"): ২১শ রাউন্ডের ১২-সেকেন্ড টাইমআউট অ্যাড চলার মাঝপথেই কেটে
+                       দিত → ইউজার পুরো মনিটেক-অ্যাড দেখে Continue চাপলেও সেটা বাতিল হয়ে সতর্কতা-মোডালে
+                       ফিরে যেত। এখন স্মার্ট-অপেক্ষা:
+                       • iframe-ডিটেক্টর — show_() কলের পর নতুন iframe এলেই বোঝা যায় অ্যাড দেখা দিয়েছে;
+                       • অ্যাড দেখা দিলে প্রমিস settle (Continue-ক্লিক) পর্যন্ত সর্বোচ্চ ৪ মিনিট অপেক্ষা;
+                       • ১০+ সেকেন্ড অ্যাড দেখা হয়ে ওভারলে বন্ধ হয়ে গেলেও প্রমিস ঝুলে থাকলে ১.৫ সে-র
+                         গ্রেসে সফল ধরা হয় (Continue-র পর কিছু মোবাইলে SDK-প্রমিস থামেই না);
+                       • অ্যাড দেখা দিলে না (ইনভেন্টরি নেই) → ১২ সে-তে পরের কোড → মনিটেক লিঙ্ক →
+                         সাধারণ ডাইরেক্ট গেট — কেউ খালি-হাতে আটকে থাকবে না (২১শ রাউন্ডের ফিক্স অক্ষত)। */
+                    function _adIframeCount() { try { return document.querySelectorAll('iframe').length; } catch(e) { return 0; } }
                     function tryCode() {
                         if (_i >= codes.length) { tryLink(); return; }
                         const fn = window['show_' + codes[_i].zone]; _i++;
-                        let settled = false;
-                        const _to = setTimeout(function() { if (!settled) { settled = true; tryCode(); } }, 12000);
+                        let settled = false, _poll = null, _shortTo = null, _longTo = null, _graceTo = null;
+                        const _cleanup = function() { try { if (_poll) { clearInterval(_poll); _poll = null; } if (_shortTo) { clearTimeout(_shortTo); _shortTo = null; } if (_longTo) { clearTimeout(_longTo); _longTo = null; } if (_graceTo) { clearTimeout(_graceTo); _graceTo = null; } } catch(e) {} };
+                        const _base = _adIframeCount();
+                        let adSeen = false, adSeenAt = 0;
+                        _poll = setInterval(function() {
+                            if (settled) { clearInterval(_poll); _poll = null; return; }
+                            const _n = _adIframeCount();
+                            if (!adSeen && _n > _base) { adSeen = true; adSeenAt = Date.now(); }
+                            if (_graceTo && _n > _base) { clearTimeout(_graceTo); _graceTo = null; }  // অ্যাড আবার দেখা দিলে গ্রেস বাতিল
+                            /* অ্যাড-ওভারলে বন্ধ (iframe বেসলাইনে ফিরল) + মাত্র ১০+ সে দেখা হয়েছে, প্রমিস ঝুলে → Continue শেষ ধরা হলো */
+                            if (adSeen && !_graceTo && _n <= _base && (Date.now() - adSeenAt) >= 10000) {
+                                _graceTo = setTimeout(function() {
+                                    if (!settled) { settled = true; _cleanup(); resolve({how: 'code'}); }
+                                }, 1500);
+                            }
+                        }, 300);
+                        _shortTo = setTimeout(function() {
+                            if (settled) return;
+                            if (!adSeen) { settled = true; _cleanup(); tryCode(); return; }  // অ্যাড আসেনি (ইনভেন্টরি নেই) → পরের টার্গেট
+                            _longTo = setTimeout(function() { if (!settled) { settled = true; _cleanup(); tryCode(); } }, 240000);  // অ্যাড চলছে → Continue/settle পর্যন্ত অপেক্ষা
+                        }, 12000);
                         try {
                             Promise.resolve(fn()).then(
-                                function() { if (!settled) { settled = true; clearTimeout(_to); resolve({how: 'code'}); } },
-                                function() { if (!settled) { settled = true; clearTimeout(_to); tryCode(); } }
+                                function() { if (!settled) { settled = true; _cleanup(); resolve({how: 'code'}); } },
+                                function() { if (!settled) { settled = true; _cleanup(); tryCode(); } }
                             );
-                        } catch(e) { if (!settled) { settled = true; clearTimeout(_to); tryCode(); } }
+                        } catch(e) { if (!settled) { settled = true; _cleanup(); tryCode(); } }
                     }
                     function tryLink() {
                         if (!links.length) { reject('no_ad'); return; }
                         runDirectAdGate(flow || 'file_unlock', movieId || '', function(ok, gateId) {
-                            ok ? resolve({how: 'direct', gate_id: gateId}) : reject('early');
+                            if (ok) { resolve({how: 'direct', gate_id: gateId}); return; }
+                            /* 🆕 ২২শ রাউন্ড: গেট ফেল/বাতিল → গেট-মোডাল পরিষ্কার বন্ধ, তারপর কলারের
+                               ফলব্যাক (সাধারণ ডাইরেক্ট গেট) — দুই মোডাল একসাথে ঝুলবে না */
+                            try { document.getElementById('adGateModal').style.display = 'none'; } catch(eAb) {}
+                            reject('early');
                         }, 'monetag');
                     }
                     if (codes.length) tryCode(); else tryLink();
@@ -7027,9 +7063,12 @@ async def web_ui(request: Request):
                 adGate.running = false;
                 if (adGate.timer) { clearInterval(adGate.timer); adGate.timer = null; }
                 if (adGate.gateId) { try { fetch('/api/ad/abort', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({gateId: adGate.gateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} }
-                adGate.gateId = ''; adGate.cb = null;
+                const _cb = adGate.cb; adGate.gateId = ''; adGate.cb = null;
                 try { localStorage.removeItem('mb_adgate_pend'); } catch(e2) {}
                 document.getElementById('adGateModal').style.display = 'none';
+                /* 🆕 ২২শ রাউন্ড: বাতিলেও বাইরের মনিটেক-প্রমিস settle হবে (cb(false)) — নাহলে
+                   openAdLink-এর await চিরকাল ঝুলে থাকত (ইউজার বোতাম-হারিয়ে আটকে যেত) */
+                if (_cb) { try { _cb(false, ''); } catch(e3) {} }
             }
             /* 🔒 প্রতি-কোয়ালিটি আনলক-মোডাল (স্ক্রিনশট-৬): অপশনগুলো কন্ডিশনাল —
                অ্যাডস (মনিটেক/ডাইরেক্ট) শুধু ৩+ কোয়ালিটি বা মালিকের সুইচে; বন্ধু-শেয়ার + কয়েন সবসময় */
@@ -7218,7 +7257,7 @@ async def web_ui(request: Request):
             
             // 💰 অ্যাড রাউন্ড সিস্টেম: ad_count সেটিং অনুযায়ী ১টির বেশি অ্যাড দেখানো যায় + লিংক রোটেশন (Adsterra ↔ Monetag)
             function resetAdModal() {
-                adStartTime = 0; adRound = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false; gateOpening = false; adAutoTriggered = false; adMonetagFlow = false;  /* 🛠 মনিটেক-ফ্ল্যাগও রিসেট — পুরনো ফ্লো পরের গেটে ভুল চালু হবে না */
+                adStartTime = 0; adRound = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false; gateOpening = false; adAutoTriggered = false; adMonetagFlow = false; adSkipMonetagRoll = false;  /* 🛠 মনিটেক-ফ্ল্যাগও রিসেট — পুরনো ফ্লো পরের গেটে ভুল চালু হবে না */
                 clearGateLS();  // 🔧 রিকভারি-রেকর্ডও বাতিল
                 // 🛡️ চলমান সার্ভার-গেট বাতিল (TRY AGAIN / BACK চাপলে পুরনো গেট আর গোনা হবে না)
                 if (currentGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} currentGateId = null; }
@@ -7379,7 +7418,7 @@ async def web_ui(request: Request):
                    ক্লিক → মিনি-অ্যাপের ভিতরেই মনিটেক-অ্যাড → শেষ হলে সাথে সাথে আনলক + ফাইল।
                    মনিটেক না চললে সাধারণ "বিজ্ঞাপন খুলুন" মোডে ফিরিয়ে দেওয়া হয় — আটকায় না। */
                 const _mixMt = (adGatePurpose === 'adcoin' || adGatePurpose === 'unlock_count') &&
-                               !activeIsAdult && monetagState.enabled &&
+                               !activeIsAdult && !adSkipMonetagRoll && monetagState.enabled &&
                                (((monetagState.codes || []).length || (monetagState.links || []).length) > 0);
                 if (adMonetagFlow || (_mixMt && Math.random() < 0.5)) {
                     adMonetagFlow = false;
@@ -7422,11 +7461,12 @@ async def web_ui(request: Request):
                         sendFileRequest(activeFileId, true);  // সেভ ফেল হলেও গেট/আনলক সার্ভারে থাকলে ফাইল যাবে
                         return;
                     }
-                    /* মনিটেক চলেনি → মোডাল সাধারণ ডাইরেক্ট-লিঙ্ক মোডে ফিরিয়ে দাও (আরেক ক্লিক) */
-                    gateOpening = false;
-                    resetAdModal();
-                    document.getElementById('adClickBtn').style.display = 'block';
-                    return;
+                    /* 🆕 ২২শ রাউন্ড (মালিকের হুকুম — "মনিটেক কাজ করতেছে না"): আগে মোডাল রিসেট হয়ে
+                       আরেক ক্লিকে ফিরত, আর সেই ক্লিকেও আবার মনিটেক-রোল পড়ত → ইউজার মনিটেক-লুপে
+                       আটকাত, অ্যাড দেখার পরও সতর্কতা-পেজে ফিরে যেত। এখন এই ক্লিকেই সাধারণ
+                       ডাইরেক্ট-লিঙ্ক গেট চালু হবে — কেউ খালি-হাতে ফিরবে না, কোনো লুপ নেই। */
+                    adSkipMonetagRoll = true;
+                    try { document.getElementById('adStepText').innerHTML = 'লিঙ্কে ক্লিক করে বিজ্ঞাপনটি দেখুন এবং কমপক্ষে <b>' + bnNum(adSettings.ad_wait) + ' সেকেন্ড</b> অ্যাড পেজে থাকুন — সময় শেষে অ্যাপে ফিরে এলেই অটোমেটিক প্রদান হবে!⚠️ সময়ের আগে ফিরে এলে আবার শুরু থেকে দেখতে হবে!'; } catch(eTxt) {}
                 }
                 try {
                     // 🛡️ লিংক + gate_id সার্ভার থেকেই আসে (র‍্যান্ডম, no-repeat) — ক্লায়েন্টে লিংক বদলানোর সুযোগ নেই
