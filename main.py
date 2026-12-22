@@ -1893,8 +1893,53 @@ async def set_delete_time(m: types.Message):
     try:
         minutes = int(m.text.split()[1])
         await db.settings.update_one({"id": "del_time"}, {"$set": {"minutes": minutes}}, upsert=True)
-        await m.answer(f"✅ অটো-ডিলিট টাইম <b>{minutes} মিনিট</b> এ সেট করা হয়েছে।", parse_mode="HTML")
+        await m.answer(f"✅ অটো-ডিলিট টাইম <b>{minutes} মিনিট</b> এ সেট করা হয়েছে।", parse_mode="HTML")
     except: await m.answer("⚠️ /settime 60 (মিনিট লিখুন)", parse_mode="HTML")
+
+@dp.message(Command("bindchannel"))
+async def bind_channel_cmd(m: types.Message):
+    # 🔗 প্রাইভেট ভেরিফাই-চ্যানেল বাইন্ড (Bot API ইনভাইট-লিংক সরাসরি রিজলভ করতে পারে না —
+    # বট অ্যাডমিন থাকলেও)। নিয়ম: প্রাইভেট চ্যানেলের **যেকোনো পোস্ট** বটে ফরোয়ার্ড করে তাতে
+    # **রিপ্লাই** দিয়ে /bindchannel লিখুন — বট ফরোয়ার্ড-অরিজিন থেকে চ্যাট-আইডি নিয়ে
+    # ভেরিফাই-এন্ট্রিতে বাইন্ড করে দেবে। একাধিক প্রাইভেট চ্যানেল হলে: /bindchannel <লিংক>
+    if m.from_user.id not in admin_cache: return
+    target = m.reply_to_message
+    chat = None
+    if target:
+        _origin = getattr(target, "forward_origin", None)
+        chat = getattr(_origin, "chat", None) if _origin is not None else None
+        if chat is None: chat = getattr(target, "forward_from_chat", None)  # পুরনো-ফরম্যাট ফরোয়ার্ড
+    if chat is None:
+        return await m.answer(
+            "🔗 <b>প্রাইভেট চ্যানেল বাইন্ড করার নিয়ম:</b>\n\n"
+            "১️⃣ প্রাইভেট চ্যানেলের <b>যেকোনো একটা পোস্ট</b> এই বটে ফরোয়ার্ড করুন\n"
+            "২️⃣ সেই ফরোয়ার্ড করা মেসেজে <b>রিপ্লাই</b> দিয়ে <code>/bindchannel</code> লিখুন\n\n"
+            "💡 চ্যানেলে নতুন কোনো পোস্ট দিলেও বট লিংক মিললে <b>নিজে থেকেই</b> বাইন্ড করে নেয়।\n"
+            "📌 একাধিক প্রাইভেট চ্যানেল বাইন্ড করতে চাইলে রিপ্লাইয়ে লিখুন: <code>/bindchannel https://t.me/+xxxx</code>",
+            parse_mode="HTML")
+    if getattr(chat, "type", "") != "channel":
+        return await m.answer("⚠️ এটা চ্যানেলের পোস্ট না — শুধু <b>চ্যানেল</b> থেকে ফরোয়ার্ড করা পোস্টে কাজ করে।", parse_mode="HTML")
+    # 🛡️ বট সত্যিই ওই চ্যানেলে অ্যাডমিন কি না যাচাই
+    try:
+        _mb = await bot.get_chat_member(chat.id, bot.id)
+        if getattr(_mb, "status", "") not in ("administrator", "creator"):
+            return await m.answer("⚠️ বট ওই চ্যানেলে <b>অ্যাডমিন না</b> — আগে বটকে অ্যাডমিন বানান, তারপর /bindchannel দিন।", parse_mode="HTML")
+    except Exception as e:
+        return await m.answer(f"⚠️ চ্যানেল যাচাই ব্যর্থ: <code>{html.escape(str(e)[:100])}</code>\nবটকে চ্যানেলে অ্যাডমিন বানিয়ে আবার চেষ্টা করুন।", parse_mode="HTML")
+    _parts = (m.text or "").split()
+    _entry_url = _parts[1].strip() if len(_parts) > 1 else ""
+    ok_b, bound_url = await bind_verify_channel_to_chat(_entry_url, chat.id)
+    if not ok_b:
+        chs = await get_verify_channels()
+        _unres = [c.get("url") for c in chs if _is_invite_link_entry(c) and not c.get("chat_id")]
+        if not _unres:
+            return await m.answer("✅ সব ভেরিফাই-চ্যানেল আগে থেকেই ঠিকভাবে বাউন্ড আছে — কিছু করার নেই।", parse_mode="HTML")
+        return await m.answer("⚠️ কোন এন্ট্রিতে বাইন্ড করবো বোঝা যায়নি (একাধিক আনরিজলভড প্রাইভেট চ্যানেল আছে)।\nফরোয়ার্ড-পোস্টে রিপ্লাই দিয়ে লিখুন:\n" +
+                              "\n".join(f"• <code>/bindchannel {html.escape(str(u))}</code>" for u in _unres[:10]), parse_mode="HTML")
+    await m.answer(f"✅ <b>বাইন্ড সম্পন্ন!</b>\n\n📢 চ্যানেল: <b>{html.escape(str(getattr(chat, 'title', '') or ''))}</b>\n"
+                   f"🆔 চ্যাট-আইডি: <code>{chat.id}</code>\n🔗 এন্ট্রি: <code>{html.escape(str(bound_url))}</code>\n\n"
+                   "এখন থেকে এই চ্যানেলের মেম্বারশিপ-চেক কাজ করবে। অ্যাডমিন প্যানেলের <b>অ্যাড চ্যানেল</b> ট্যাবে স্ট্যাটাস ✅ দেখতে পারবেন।",
+                   parse_mode="HTML")
 
 @dp.message(Command("addlink"))
 async def add_link_cmd(m: types.Message):
@@ -4261,7 +4306,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             <section id="sec-vchannels" class="sec">
                 <h2 class="sec-title"><i class="fa-solid fa-lock"></i> অ্যাড চ্যানেল — ভেরিফাই গেট</h2>
                 <div class="card">
-                    <div class="note" style="margin-bottom:12px;">📢 <b>এই ট্যাবে যত খুশি চ্যানেল অ্যাড করতে পারবেন (আনলিমিটেড)।</b> ইউজার ফাইল নিতে গেলে বট নিজে থেকেই দেখবে — এই সবগুলো চ্যানেলে জয়েন আছে কি না। জয়েন না থাকলে বট পাঠাবে "📢 Join our main channel first, then tap Verify ✅" — সব চ্যানেলে জয়েন করে <b>✅ Verify</b> চাপলেই ফাইল যাবে; না থাকলে ইউজার দেখবে <b>"You have not joined yet."</b> পপ-আপ। ⚠️ <b>প্রতিটা চ্যানেলে বটকে অ্যাডমিন বানাতে হবে</b> — নইলে ওই চ্যানেলের মেম্বারশিপ চেক হবে না (স্ট্যাটাসে ⚠️ দেখাবে)।</div>
+                    <div class="note" style="margin-bottom:12px;">📢 <b>এই ট্যাবে যত খুশি চ্যানেল অ্যাড করতে পারবেন (আনলিমিটেড)।</b> ইউজার ফাইল নিতে গেলে বট নিজে থেকেই দেখবে — এই সবগুলো চ্যানেলে জয়েন আছে কি না। জয়েন না থাকলে বট পাঠাবে "📢 Join our main channel first, then tap Verify ✅" — সব চ্যানেলে জয়েন করে <b>✅ Verify</b> চাপলেই ফাইল যাবে; না থাকলে ইউজার দেখবে <b>"You have not joined yet."</b> পপ-আপ।<br>🔗 <b>প্রাইভেট চ্যানেল (t.me/+...) চেনার নিয়ম:</b> Bot API ইনভাইট-লিংক সরাসরি খুঁজে পায় না (বট অ্যাডমিন থাকলেও)। তাই — ① চ্যানেলে <b>একটা পোস্ট দিলেই বট অটো-বাইন্ড</b> করে নেয় (লিংক মিললে), অথবা ② চ্যানেলের যেকোনো পোস্ট বটে <b>ফরোয়ার্ড</b> করে তাতে <b>রিপ্লাই</b> দিয়ে <code>/bindchannel</code> লিখুন। প্রতিটা চ্যানেলে বটকে অ্যাডমিন রাখতেই হবে — নইলে মেম্বারশিপ চেক হবে না।</div>
                     <div class="row" style="flex-wrap:wrap; gap:10px; margin-bottom:14px;">
                         <button class="btn btn-grad" onclick="vChannelAdd()"><i class="fa-solid fa-plus"></i> নতুন চ্যানেল অ্যাড করুন</button>
                         <button class="btn btn-ghost" onclick="loadVChannels()"><i class="fa-solid fa-rotate"></i> রিফ্রেশ / স্ট্যাটাস চেক</button>
@@ -5338,7 +5383,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     '<td><strong>' + (r.title || '') + '</strong>' + (r.year ? ' <small style="color:var(--mut)">(' + r.year + ')</small>' : '') + (g.count > 1 ? ' <span class="req-count-badge">' + g.count + ' বার</span>' : '') + '</td>' +
                     '<td>' + (r.name || 'User') + ' ' + (r.username || '') + '<br><small style="color:var(--mut)">ID: ' + r.uid + '</small></td>' +
                     '<td><small style="color:var(--mut)">' + new Date(r.created_at).toLocaleDateString() + '</small></td>' +
-                    '<td>' + (r.status === 'done' ? '<span class="badge b-green">✅ Done</span>' : (r.replied ? '<span class="badge b-green">💬 রিপ্লাইড</span>' : '<span class="badge b-blue">⏳ Pending</span>')) + '</td>' +
+                    '<td>' + (r.status === 'done' ? '<span class="badge b-green">✅ Done</span>' : ('<span class="badge b-blue">⏳ Pending</span>' + (r.replied ? ' <span class="badge b-green">👤 রিপ্লাইড</span>' : ''))) + '</td>' +
                     '<td><button class="btn btn-ghost btn-mini" onclick="reqToggle(\'' + r._id + '\')" style="margin-right:6px;">' + (r.status === 'done' ? '⏳ আবার খুলুন' : '✅ Done') + '</button>' +
                     '<button class="btn btn-grad btn-mini" onclick="reqReply(\'' + r._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-comment"></i> রিপ্লাই</button>' +
                     '<button class="btn btn-ghost btn-mini" onclick="reqEdit(\'' + r._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-pen"></i></button>' +
@@ -5395,7 +5440,10 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             function renderVChannels() { const tb = document.getElementById('vchTableBody'); if (!tb) return;
                 if (!allVChannels.length) { tb.innerHTML = '<tr><td colspan="5" class="empty">কোনো ভেরিফাই-চ্যানেল নেই — গেট বন্ধ আছে। "নতুন চ্যানেল অ্যাড করুন" চেপে যোগ করুন।</td></tr>'; return; }
                 tb.innerHTML = allVChannels.map(function(ch, i) {
-                    const st = ch.ok ? '<span class="badge b-green">✅ চেক অকে — মেম্বারশিপ চেক চালু</span>' : '<span class="badge b-red">⚠️ চেক করা যায়নি — বটকে চ্যানেলে অ্যাডমিন বানান</span>';
+                    const errTxt = String(ch.err || '');
+                    const st = ch.ok ? '<span class="badge b-green">✅ চেক অকে — মেম্বারশিপ চেক চালু</span>'
+                        : (errTxt.toLowerCase().indexOf('not found') !== -1 ? '<span class="badge b-blue">🔗 বাইন্ড হয়নি — চ্যানেলে একটা পোস্ট দিন (অটো-বাইন্ড), অথবা চ্যানেলের পোস্ট বটে ফরোয়ার্ড করে তাতে /bindchannel রিপ্লাই দিন</span>'
+                        : '<span class="badge b-red">⚠️ চেক ব্যর্থ: ' + errTxt.slice(0, 80) + '</span>');
                     return '<tr>' +
                         '<td>' + (i + 1) + '</td>' +
                         '<td style="max-width:280px; word-break:break-all;"><small>' + (ch.url || '') + '</small></td>' +
@@ -7462,6 +7510,7 @@ async def web_ui(request: Request):
             .rq-ago { color: #34D399; }
             .rq-done { display: inline-block; margin-top: 6px; font-size: 10px; font-weight: 800; color: #34D399; background: rgba(52, 211, 153, 0.12); border: 1px solid rgba(52, 211, 153, 0.35); padding: 2px 8px; border-radius: 99px; }
             .rq-pend { display: inline-block; margin-top: 6px; font-size: 10px; font-weight: 800; color: #FBBF24; background: rgba(251, 191, 36, 0.1); border: 1px solid rgba(251, 191, 36, 0.3); padding: 2px 8px; border-radius: 99px; }
+            .rq-admin { display: inline-block; font-size: 10px; font-weight: 800; color: #A78BFA; background: rgba(124, 108, 255, 0.12); border: 1px solid rgba(124, 108, 255, 0.35); padding: 2px 8px; border-radius: 99px; margin-left: 6px; }
             .rq-new-btn { width: 100%; margin-top: 12px; background: linear-gradient(90deg, #8B5CF6, #D946EF); border: none; color: #fff; font-weight: 900; font-size: 13.5px; padding: 13px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif; }
             .rq-new-btn:active { transform: scale(0.97); }
             .rq-list-link { width: 100%; margin-top: 8px; background: rgba(139, 92, 246, 0.1); border: 1px solid rgba(139, 92, 246, 0.4); color: #C4B5FD; font-weight: 800; font-size: 12.5px; padding: 11px; border-radius: 12px; cursor: pointer; font-family: 'Inter', sans-serif; }
@@ -11869,7 +11918,7 @@ async def web_ui(request: Request):
                             '<div class="rq-title"><i class="fa-solid fa-clapperboard"></i>' + escHtml(r.title) + (r.year ? ' <span style="color:#94A3B8; font-size:11px; font-weight:700;">(' + escHtml(r.year) + ')</span>' : '') + '</div>' +
                             '<div class="rq-meta">👤 ' + escHtml(r.name || 'User') + ' • <b>' + (r.req_count || 1) + ' বার</b>' +
                             (timeAgo(r.created_at) ? ' • <span class="rq-ago">' + timeAgo(r.created_at) + '</span>' : '') + '</div>' +
-                            (done ? '<div class="rq-done">✅ আপলোড হয়েছে</div>' : (r.movie_id ? '<div class="rq-pend" style="color:#4ADE80;">🟢 এখন দেখা যাচ্ছে — পোস্টারে ক্লিক করুন</div>' : (r.replied ? '<div class="rq-pend" style="color:#7C6CFF;">💬 এডমিন রিপ্লাই দিয়েছে — বট-ইনবক্স চেক করুন</div>' : '<div class="rq-pend">⏳ চাওয়া হয়েছে</div>'))) +
+                            (done ? '<div class="rq-done">✅ আপলোড হয়েছে</div>' : (r.movie_id ? '<div class="rq-pend" style="color:#4ADE80;">🟢 এখন দেখা যাচ্ছে — পোস্টারে ক্লিক করুন</div>' : '<div class="rq-pend">⏳ চাওয়া হয়েছে' + (r.replied ? '<span class="rq-admin">👤 এডমিন রিপ্লাই দিয়েছে</span>' : '') + '</div>')) +
                             '</div></div>';
                     }).join('');
                 } catch(e) {
@@ -13090,7 +13139,8 @@ async def admin_vchannels_get(auth: bool = Depends(verify_admin)):
             except Exception as _te:
                 ref, err = None, f"timeout: {str(_te)[:80]}"
             out.append({"url": ch.get("url", ""), "added_at": str(ch.get("added_at") or ""),
-                        "chat_id": ch.get("chat_id"), "ok": bool(ref), "err": (err or "")})
+                        "chat_id": ch.get("chat_id"), "ok": bool(ref), "err": (err or ""),
+                        "bound": bool(ch.get("chat_id"))})
         return {"ok": True, "channels": out}
     except Exception as e:
         return {"ok": False, "channels": [], "msg": str(e)}
@@ -13145,31 +13195,128 @@ async def get_verify_channels():
     except Exception:
         return []
 
+def _norm_tg_link(u: str) -> str:
+    """🔗 টেলিগ্রাম-লিংক নরমালাইজ (বাইন্ড/ম্যাচের জন্য এক ফর্মে আনা):
+    https://t.me/joinchat/ABC → t.me/+abc; স্কিম/host ভ্যারিয়েন্ট (telegram.me ইত্যাদি) এক হয়।"""
+    u = str(u or "").strip().lower()
+    u = re.sub(r"^https?://", "", u)
+    u = re.sub(r"^(?:www\.)?", "", u)
+    u = u.replace("telegram.me/", "t.me/").replace("telegram.dog/", "t.me/")
+    u = u.replace("t.me/joinchat/", "t.me/+")
+    return u.rstrip("/")
+
+def _is_invite_link_entry(ch_or_url) -> bool:
+    """🔐 প্রাইভেট ইনভাইট-লিংক এন্ট্রি কি না (t.me/+... / joinchat) — এগুলোই শুধু বাইন্ড লাগে"""
+    u = _norm_tg_link(ch_or_url.get("url") if isinstance(ch_or_url, dict) else ch_or_url)
+    return "t.me/+" in u
+
 async def _resolve_verify_target(ch: dict):
     """🎯 চ্যানেল-এন্ট্রি → চ্যাট-রেফারেন্স (numeric id / @username):
     • পাবলিক (t.me/<username>) → @username সরাসরি
-    • প্রাইভেট (t.me/+hash বা joinchat) → bot.get_chat(লিংক) দিয়ে রিজলভ — সফল হলে numeric id
-      DB-তে ক্যাশ হয় (পরেরবার আর get_chat-এর খরচ নেই)
-    রিটার্ন: (ref | None, error | None) — None মানে চেক করা যায়নি (বট ওই চ্যানেলে অ্যাডমিন না)"""
+    • প্রাইভেট (t.me/+hash / joinchat) → Bot API ইনভাইট-লিংক সরাসরি রিজলভ করতে পারে না
+      (বট ওই চ্যানেলে অ্যাডমিন থাকলেও)। ৩ পথ: ① DB-তে বাইন্ড করা chat_id ② get_chat চেষ্টা
+      (যেখানে সম্ভব) ③ ব্যর্থ হলে 'chat_not_found' → অটো-বাইন্ড (চ্যানেলে পোস্ট দিলেই) বা
+      /bindchannel (চ্যানেলের পোস্ট ফরোয়ার্ড করে রিপ্লাই)
+    রিটার্ন: (ref | None, error | None) — None মানে চেক করা যায়নি"""
     url = str(ch.get("url") or "").strip()
     if not url: return None, "empty_url"
     cid = ch.get("chat_id")
     if cid: return cid, None
     _m = re.match(r"^https?://(?:t\.me|telegram\.me)/(@[A-Za-z0-9_]{3,64}|[A-Za-z0-9_]{3,64})/?$", url)
     if _m: return "@" + _m.group(1).lstrip("@"), None
-    # 🔐 প্রাইভেট ইনভাইট-লিংক (t.me/+... / t.me/joinchat/...) — বট ওই চ্যানেলে অ্যাডমিন থাকলে রিজলভ হয়
+    # 🔐 প্রাইভেট ইনভাইট-লিংক — +X আর joinchat/X দুই ফর্মেই চেষ্টা
+    _tries = [url]
+    _alt = url.replace("/joinchat/", "/+")
+    if _alt != url and _alt not in _tries: _tries.append(_alt)
+    _err_txt = "chat_not_found"  # ডিফল্ট: বাইন্ড ছাড়া রিজলভ সম্ভব না (প্যানেলে বাইন্ড-হিন্ট যাবে)
+    for _u in _tries:
+        try:
+            chat = await bot.get_chat(_u)
+            chat_id = getattr(chat, "id", None)
+            if chat_id:
+                try:
+                    await db.settings.update_one({"id": "verify_channels", "channels.url": url},
+                                                 {"$set": {"channels.$.chat_id": chat_id}})
+                except Exception: pass
+                return chat_id, None
+        except Exception as e:
+            _t = str(e)[:120]
+            if "not found" not in _t.lower(): _err_txt = _t  # আসল-না-পাওয়া ছাড়া অন্য এরর হলে সেটাই দেখাই
+    return None, _err_txt
+
+async def bind_verify_channel_to_chat(entry_url: str, chat_id: int):
+    """🔗 ভেরিফাই-চ্যানেল-এন্ট্রিতে চ্যাট-আইডি বাইন্ড — /bindchannel কমান্ড আর অটো-বাইন্ড
+    দুই পথেই ব্যবহার হয়। লিংক দিলে সেই (নরমালাইজ-ম্যাচ) এন্ট্রি; লিংক না দিলে আনরিজলভড
+    প্রাইভেট-এন্ট্রি একটাই হলে সেটাই ধরা হয়। রিটার্ন: (বাইন্ড হলো?, যে এন্ট্রির url বাইন্ড হলো)"""
+    chs = await get_verify_channels()
+    target = None
+    if entry_url:
+        _nu = _norm_tg_link(entry_url)
+        for c in chs:
+            if _norm_tg_link(c.get("url")) == _nu: target = c; break
+    if target is None and not entry_url:
+        _unres = [c for c in chs if _is_invite_link_entry(c) and not c.get("chat_id")]
+        if len(_unres) == 1: target = _unres[0]
+    if target is None: return False, (entry_url or "")
     try:
-        chat = await bot.get_chat(url)
-        chat_id = getattr(chat, "id", None)
-        if chat_id:
-            try:
-                await db.settings.update_one({"id": "verify_channels", "channels.url": url},
-                                             {"$set": {"channels.$.chat_id": chat_id}})
-            except Exception: pass
-            return chat_id, None
-        return None, "resolve_failed"
+        await db.settings.update_one({"id": "verify_channels", "channels.url": target.get("url")},
+                                     {"$set": {"channels.$.chat_id": int(chat_id)}})
+        return True, target.get("url")
     except Exception as e:
-        return None, str(e)[:120]
+        print(f"⚠️ bind_verify_channel error: {e}")
+        return False, (target.get("url") or entry_url or "")
+
+# 📥 অটো-বাইন্ড থ্রটল: একই চ্যাটে বারবার export/get_chat চেষ্টা আটকায় (১০ মিনিট কুলডাউন)
+_autobind_chat_attempts: dict = {}  # chat_id → শেষ চেষ্টার ts
+
+async def _try_autobind_channel_chat(chat) -> int:
+    """📥 কোনো চ্যানেলে পোস্ট এলে অটো-বাইন্ড চেষ্টা (বট ওই চ্যানেলে অ্যাডমিন — তাই পোস্ট পায়):
+    চ্যানেলের প্রাইমারি ইনভাইট-লিংক যদি কোনো আনরিজলভড ভেরিফাই-এন্ট্রির লিংকের সাথে হুবহু মেলে
+    → চ্যাট-আইডি অটো-বাইন্ড। লিংক-ম্যাচ ছাড়া কখনো বাইন্ড হয় না (ভুল-চ্যানেল বাইন্ড অসম্ভব)।
+    রিটার্ন: কয়টা এন্ট্রি বাইন্ড হলো"""
+    try:
+        if not chat or getattr(chat, "type", "") != "channel": return 0
+        chs = await get_verify_channels()
+        _unres = [c for c in chs if _is_invite_link_entry(c) and not c.get("chat_id")]
+        if not _unres: return 0
+        if any((c.get("chat_id") == chat.id) for c in chs): return 0  # এই চ্যাট আগেই অন্য এন্ট্রিতে বাউন্ড
+        _t0 = _autobind_chat_attempts.get(chat.id)
+        if _t0 and (time.time() - _t0) < 600: return 0  # ১০ মিনিটে একবারই চেষ্টা
+        _autobind_chat_attempts[chat.id] = time.time()
+        # প্রাইমারি ইনভাইট-লিংক বের করি (bot অ্যাডমিন + invite-users রাইট থাকলে; না পেলে getChat-এর invite_link)
+        primary = None
+        try: primary = await bot.export_chat_invite_link(chat.id)
+        except Exception: pass
+        if not primary:
+            try:
+                _c2 = await bot.get_chat(chat.id)
+                primary = getattr(_c2, "invite_link", None)
+            except Exception: return 0
+        if not primary: return 0
+        _np = _norm_tg_link(str(primary))
+        n = 0
+        for c in _unres:
+            if _norm_tg_link(c.get("url")) == _np:
+                _ok, _ = await bind_verify_channel_to_chat(c.get("url"), chat.id)
+                if _ok: n += 1
+        return n
+    except Exception as e:
+        print(f"⚠️ verify-channel auto-bind error: {e}")
+        return 0
+
+@dp.channel_post()
+async def verify_autobind_channel_post(post: types.Message):
+    # 🔒 চ্যানেল-ভেরিফাই গেটের অটো-বাইন্ড: প্রাইভেট ভেরিফাই-চ্যানেলে নতুন পোস্ট দিলেই বট
+    # লিংক-ম্যাচে চ্যাট-আইডি নিজে থেকে বাইন্ড করে নেয় — প্যানেলে তখন ✅ দেখাবে
+    _n = await _try_autobind_channel_chat(getattr(post, "chat", None))
+    if _n:
+        print(f"🔒 অটো-বাইন্ড হলো {_n}টা ভেরিফাই-চ্যানেল → chat {getattr(post.chat, 'id', '?')} ({getattr(post.chat, 'title', '')})")
+
+@dp.edited_channel_post()
+async def verify_autobind_edited_channel_post(post: types.Message):
+    _n = await _try_autobind_channel_chat(getattr(post, "chat", None))
+    if _n:
+        print(f"🔒 অটো-বাইন্ড হলো (edited) {_n}টা ভেরিফাই-চ্যানেল → chat {getattr(post.chat, 'id', '?')}")
 
 async def _is_member_of_channel(ch: dict, uid: int, fresh: bool = False):
     """🔎 একটা চ্যানেলে ইউজারের মেম্বারশিপ চেক।
