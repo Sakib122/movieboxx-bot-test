@@ -258,6 +258,11 @@ class AdminStates(StatesGroup):
     # 🆕 শিডিউল-সিস্টেম (মালিকের নতুন নির্দেশ): "শিডিউল করুন" → মিনিট নিজের মতো বসানোর ধাপ
     waiting_for_sched_dest = State()      # মিনিট বাছাই → ব্রডকাস্ট নাকি লগ, সেই ধাপ
     waiting_for_sched_custom = State()
+    # 🔧 ফাইল/কোয়ালিটি-চেঞ্জ সিস্টেম (মালিকের নতুন নির্দেশ — ভুল ফাইল রিপ্লেস):
+    # /qualitychange → টাইটেল → আনলিমিটেড ফাইল (অটো-কোয়ালিটি ডিটেক্ট) → কোড → অ্যাডমিন প্যানেলে সেভ
+    waiting_for_qc_title = State()        # মুভির পুরো টাইটেল পেস্ট করার ধাপ
+    waiting_for_qc_file = State()         # সঠিক ফাইল শেয়ার করার ধাপ (যত খুশি)
+    waiting_for_qc_quality = State()      # ফাইলনামে কোয়ালিটি না পাওয়া গেলে হাতে লেখার ধাপ
 
 # ==========================================
 # 3. Database Initialization & Caching
@@ -307,6 +312,12 @@ async def init_db():
     # ⏰ শিডিউল-সিস্টেম (মালিকের নতুন ফিচার): শিডিউল করা আপলোড — সময় হলে অটো-পাবলিশ (সিরিয়াল কিউ)
     await db.scheduled_posts.create_index([("status", 1), ("created_at", 1)])
     await db.scheduled_posts.create_index("publish_at")
+    # 🔧 ফাইল-রিপ্লেস সেশন (মালিকের নতুন /qualitychange সিস্টেম): বট কোড দেয় → প্যানেলে সেভ করলে ফাইল বদলায়
+    try:
+        await db.file_replace.create_index("code", unique=True)
+        await db.file_replace.create_index("created_at")
+    except Exception as e:
+        print(f"⚠️ file_replace index warning — বট তবুও চলবে: {e}")
     # 🛠 ম্যানেজমেন্ট-ট্যাব + ৭-দিন অটো-ক্লিনের ইভেন্ট-ইনডেক্স
     await db.stat_events.create_index([("kind", 1), ("at", -1)])
     # 📌 পিন করা মুভি (নতুন ফিচার): অ্যাডমিন প্যানেল থেকে পিন করলে মিনি-অ্যাপের "পিন করা মুভি" স্লাইডারে বসে (সর্বোচ্চ ৫)
@@ -367,6 +378,74 @@ async def backfill_movie_views():
     except Exception as e:
         print(f"⚠️ view backfill warning — বট তবুও চলবে: {e}")
 
+# ==========================================
+# ❤️ লাইক সিস্টেম (মালিকের নতুন নির্দেশ — BD Viral Box-এর মতো ❤️+👁 কার্ড):
+#   • পুরনো মুভি (ফিচার-আগের): ভিউ দেখে **আনুমানিক লাইক** বসবে — সাধারণ মুভিতে ৩-২০,
+#     বেশি ভিউয়ের জনপ্রিয় টাইটেলে (Bachelor Point...) ১০০ পর্যন্ত। টাইটেল-হ্যাশ-নির্ধারিত
+#     রেশিও → একই মুভিতে সবসময় একই সংখ্যা (প্রতি রিলোডে বদলাবে না)।
+#     ব্যাকফিল **একবারই** চলে (like_backfill_v1_done ফ্ল্যাগ) — এরপর নতুন আপলোডের লাইক
+#     **১০০% রিয়েল**: ইউজার ❤️ চাপলে জমবে, আবার চাপলে কমবে (/api/web/like/toggle)।
+#   • ফেক লাইক বাস্তবায়ন: movie_likes-এর users অ্যারেতে synthetic negative uid (-1,-2,...)
+#     — রিয়েল ইউজারের uid পজিটিভ, তাই লাইক-টগলের $pull শুধু নিজের লাইকই তোলে।
+# ==========================================
+def _fake_likes_for_title(title: str, views: int) -> int:
+    """❤️ ভিউ দেখে আনুমানিক লাইক হিসাব — ভিউয়ের ~১৫-৩৫% (টাইটেল-হ্যাশ-নির্ধারিত), ন্যূনতম ৩, সর্বোচ্চ ১৫০।
+    বেশি ভিউ = বেশি লাইক: ২৮ ভিউ → ~৫-১০, ১০০ ভিউ → ~১৫-৩৫, ৫০০+ ভিউ → ~১০০-১৫০ (জনপ্রিয় সিরিজ)।"""
+    try:
+        views = int(views or 0)
+    except Exception:
+        views = 0
+    h = int(hashlib.md5(str(title).encode("utf-8")).hexdigest()[:8], 16)
+    ratio = 0.15 + (h % 100) / 100.0 * 0.20  # 0.15 – 0.35 (টাইটেল অনুযায়ী স্থির)
+    likes = int(round(views * ratio))
+    return max(3, min(150, likes if likes > 0 else 3))
+
+async def backfill_movie_likes():
+    """❤️ ফিচার-আগের পুরনো মুভিগুলোতে আনুমানিক লাইক বসানো — শুধু একবার (like_backfill_v1_done)।
+    এক টাইটেলের সব এন্ট্রির ভিউ যোগ করে হিসাব → movie_likes ডক (synthetic uid)। নতুন আপলোড
+    এর পরে হলে এই লিস্টে পড়বে না — ওগুলোর লাইক ইউজারের রিয়েল ট্যাপে জমবে।"""
+    try:
+        if await db.settings.find_one({"id": "like_backfill_v1_done"}):
+            return
+        rows = await db.movies.aggregate([{"$group": {"_id": "$title", "views": {"$sum": "$views"}}}]).to_list(None)
+        existing = set()
+        async for d in db.movie_likes.find({}, {"key": 1}):
+            existing.add(str(d.get("key") or ""))
+        added = 0
+        for r in rows or []:
+            t = str(r.get("_id") or "").strip()
+            if not t or t in existing:
+                continue  # লাইক-ডক আগে থেকেই আছে (রিয়েল লাইক জমেছে) — ছুঁই না
+            n = _fake_likes_for_title(t, r.get("views") or 0)
+            # $setOnInsert: একই মুহূর্তে কেউ রিয়েল লাইক দিলে সেটা নষ্ট হবে না
+            await db.movie_likes.update_one({"key": t}, {"$setOnInsert": {"users": [-i for i in range(1, n + 1)]}}, upsert=True)
+            added += 1
+        await db.settings.update_one({"id": "like_backfill_v1_done"},
+                                     {"$set": {"done_at": datetime.datetime.utcnow(), "added": added}}, upsert=True)
+        print(f"❤️ লাইক-ব্যাকফিল: পুরনো {added}টা টাইটেলে আনুমানিক লাইক বসেছে (নতুন আপলোড রিয়েল লাইকে থাকবে)।")
+    except Exception as e:
+        print(f"⚠️ like backfill warning — বট তবুও চলবে: {e}")
+
+async def attach_likes_to(rows):
+    """❤️ টাইটেল-গ্রুপ করা মুভি-রো-গুলোতে লাইক-কাউন্ট জুড়ে দেওয়া (movie_likes: এক টাইটেল = এক ডক)।
+    হোম/ক্যাটাগরি/সার্চ/ট্রেন্ডিং/আজকের-আপলোড/হিস্ট্রি/মিক্স-লিস্ট — সব কার্ডে ❤️ ব্যাজের ডাটা এখান থেকে যায়।"""
+    try:
+        if not rows: return rows
+        titles = []
+        for r in rows:
+            t = str(r.get("title") or r.get("_id") or "")
+            if t and t not in titles: titles.append(t)
+        if not titles: return rows
+        cmap = {}
+        async for d in db.movie_likes.find({"key": {"$in": titles}}, {"key": 1, "users": 1}):
+            cmap[str(d.get("key") or "")] = len(d.get("users") or [])
+        for r in rows:
+            t = str(r.get("title") or r.get("_id") or "")
+            r["likes"] = cmap.get(t, 0)
+    except Exception as e:
+        print(f"⚠️ attach_likes warning: {e}")
+    return rows
+
 async def get_setting(key, default=None):
     """⚙️ সেটিং রিডার — ad_wait / ad_count / banners সব এক জায়গা থেকে"""
     try:
@@ -407,7 +486,10 @@ async def seed_default_ads():
                     "direct_ads_enabled": True,
                     # 🆕 মালিকের নতুন নির্দেশ: রিকোয়েস্ট-নোটিফিকেশন "খুলে দেখুন" → মুভি-কার্ড দেখানোর পর
                     # এই সেকেন্ড পরে নোটিফিকেশন + কার্ড দুটোই অটো-ডিলিট (প্যানেল থেকে বদলানো যায়)
-                    "req_del_sec": 15}
+                    "req_del_sec": 15,
+                    # 👑 VIP প্ল্যান (মালিকের নতুন নির্দেশ): অ্যাডমিন প্যানেলের VIP ট্যাব থেকে দাম বদলানো যায় —
+                    # প্রথমবার এই ডিফল্ট বসে; পরে প্যানেল থেকে সেভ করলে ওটাই ফাইনাল (রিস্টার্টেও থাকবে)
+                    "vip_plans": DEFAULT_VIP_PLANS}
         for key, val in defaults.items():
             cfg = await db.settings.find_one({"id": key})
             if not cfg:
@@ -417,10 +499,72 @@ async def seed_default_ads():
         # রোটেশনে র‍্যান্ডমলি ঘুরে ঘুরে চলে; অ্যাডমিন প্যানেল থেকে যত খুশি যোগ/মুছে ফেলা যায়।
         mt_cfg = await db.settings.find_one({"id": "monetag_ads"})
         if not mt_cfg:
+            # 🆕 ২৮শ রাউন্ড: নতুন অ্যাড-ফ্লো (mini_flow) ডিফল্ট ON — মালিকের মিনি-অ্যাড-সিস্টেম এখনই কাজ করবে
             await db.settings.update_one({"id": "monetag_ads"}, {"$set": {
                 "enabled": True,
+                "mini_flow": True,
                 "entries": [{"type": "code", "value": "10919497", "added_at": datetime.datetime.utcnow()}]}}, upsert=True)
-            print("📺 Seeded Monetag config (rewarded interstitial zone 10919497).")
+            print("📺 Seeded Monetag config (rewarded interstitial zone 10919497, mini_flow ON).")
+        # 🆕 মালিকের দেওয়া ২টা টেলিগ্রাম-মিনি স্ক্রিপ্ট (নতুন অ্যাড-ফ্লো) — একবারই সিড ($addToSet-নিয়ম:
+        # আগে থেকে থাকলে ডুপ্লিকেট হবে না; মালিক প্যানেল থেকে মুছলে আর ফিরে আসবে না):
+        #   ১) libtl.com Monetag SDK (zone 12438273) — rewarded interstitial
+        #   ২) w.tads.me widget (app_8L5Kxa883uwzxQfK) — Telegram MiniApp অ্যাড
+        OWNER_MINI_SCRIPTS = [
+            "<script src='//libtl.com/sdk.js' data-zone='12438273' data-sdk='show_12438273'></script>",
+            "<script src=\"https://w.tads.me/widget.js\" data-app=\"app_8L5Kxa883uwzxQfK\"></script>",
+        ]
+        mt_cfg2 = await db.settings.find_one({"id": "monetag_ads"})
+        # 🔞 ৩৪শ রাউন্ড (মালিকের হুকুম — "প্যানেলে যা সেট করব তাই অ্যাড আসবে, এর বাইরে একটাও না"):
+        # সিড এখন মার্কার-গার্ডেড — জীবনে একবারই বসে; প্যানেল থেকে মুছে ফেললে রিস্টার্টেও আর
+        # ফিরে আসবে না (আগে প্রতি রিস্টার্টে ডিলিট করা পুরনো অ্যাড আবার ঢুকে যেত — মালিকের
+        # "ওল্ড অ্যাড রান হয়েছে অথচ প্যানেলে সেট নাই"-র মূল কারণ)
+        if not mt_cfg2 or not mt_cfg2.get("mini_seed_done"):
+            _mvals = {str(e.get("value") or "").strip() for e in (mt_cfg2.get("entries") or [])} if mt_cfg2 else set()
+            _new_entries = [{"type": "code", "value": s, "added_at": datetime.datetime.utcnow()} for s in OWNER_MINI_SCRIPTS if s not in _mvals]
+            if _new_entries:
+                await db.settings.update_one({"id": "monetag_ads"}, {"$addToSet": {"entries": {"$each": _new_entries}}}, upsert=True)
+                print(f"📺 Seeded {len(_new_entries)} owner mini-app ad script(s) (libtl + tads).")
+            await db.settings.update_one({"id": "monetag_ads"}, {"$set": {"mini_seed_done": True}}, upsert=True)
+            print("📺 Mini-ad seed marked done — panel deletions now stick permanently.")
+        # 🆕 মালিকের ২৯শ রাউন্ড (TADS-স্ক্রিনশট): নরমাল মুভি = Widget #14015 "Movie Box", ১৮+ মুভি =
+        # Widget #14016 "Movie Box Adult" — দুটো Placement ID একবারই বসে; পরে প্যানেল থেকে বদলালে সেটাই ফাইনাল
+        _mtp = await db.settings.find_one({"id": "monetag_ads"})
+        _pset = {}
+        if _mtp and not str(_mtp.get("tads_placement") or "").strip(): _pset["tads_placement"] = "14015"
+        if _mtp and not str(_mtp.get("tads_placement_adult") or "").strip(): _pset["tads_placement_adult"] = "14016"
+        if _pset:
+            await db.settings.update_one({"id": "monetag_ads"}, {"$set": _pset}, upsert=True)
+            print("🎯 Seeded TADS placements: normal=14015, adult=14016")
+        # 🆕 অ্যাডাল্ট মিনি-অ্যাড পুল: একবারই সিড (adult_seed_done মার্কার — মালিক পরে প্যানেল থেকে
+        # মুছলে আর ফিরে আসবে না)। tads.me widget-স্ক্রিপ্টটা অ্যাডাল্ট-পুলেও লাগে —
+        # স্ক্রিপ্ট একই, placement আলাদা (tads.ads.init-এ ১৮+ মুভিতে #14016 যায়)
+        _mta = await db.settings.find_one({"id": "monetag_ads"})
+        if _mta and not _mta.get("adult_seed_done"):
+            _tads_tag = OWNER_MINI_SCRIPTS[1]
+            _aexist = {str(e.get("value") or "").strip() for e in (_mta.get("adult_entries") or [])}
+            if _tads_tag not in _aexist:
+                await db.settings.update_one({"id": "monetag_ads"}, {"$addToSet": {"adult_entries": {"type": "code", "value": _tads_tag, "added_at": datetime.datetime.utcnow()}}}, upsert=True)
+            await db.settings.update_one({"id": "monetag_ads"}, {"$set": {"adult_seed_done": True}}, upsert=True)
+            print("🔞 Seeded adult mini-ad pool (tads widget → adult placement 14016).")
+        # 🔞 ৩৩শ রাউন্ড (মালিকের হুকুম — "১৮+ থেকে মনিটেক একবার টোটালি উঠাই ফেলো"): DB-তে আগে থেকে থাকা
+        # ১৮+ পুলের মনিটেক এন্ট্রিগুলো (মনিটেক লিঙ্ক + tads.me ছাড়া সব স্ক্রিপ্ট) স্টার্টআপেই মুছে ফেলা —
+        # ১৮+ পুলে শুধু TADS থাকবে; ১৮+ ডায়রেক্ট-লিঙ্ক পুল (admin links) অক্ষত থাকবে
+        _mtc = await db.settings.find_one({"id": "monetag_ads"})
+        if _mtc:
+            _aents = list(_mtc.get("adult_entries") or [])
+            _keep = [e for e in _aents if str(e.get("type") or "") == "code" and "tads.me" in str(e.get("value") or "").lower()]
+            if len(_keep) != len(_aents):
+                await db.settings.update_one({"id": "monetag_ads"}, {"$set": {"adult_entries": _keep}}, upsert=True)
+                print(f"🔞 ৩৩শ রাউন্ড: ১৮+ পুল থেকে {len(_aents) - len(_keep)}টা মনিটেক-এন্ট্রি মুছে ফেলা হলো (মনিটেক ১৮+ সাপোর্ট করে না)")
+        # 🆕 ২৮শ রাউন্ড (মালিকের ফিক্স-হুকুম — "নতুন অ্যাড-ফ্লো কাজ করতেছে না"): আগে mini_flow-এর
+        # ডিফল্ট ছিল OFF — প্যানেল-সুইচ না-ছোঁয়া থাকলে মিনি-অ্যাড কোনোদিন চলত না (ডাইরেক্ট-লিঙ্ক থেকে
+        # ফিরেই ফাইল চলে যেত)। এবার একবারই চালু (mini_flow_auton মার্কার) — এরপর মালিক প্যানেল-সুইচ
+        # থেকে চাইলে বন্ধ করলে সেটাই সম্মান করা হবে (আর জোর করে ON হবে না)।
+        mt_cfg3 = await db.settings.find_one({"id": "monetag_ads"})
+        if mt_cfg3 and not mt_cfg3.get("mini_flow_auton"):
+            await db.settings.update_one({"id": "monetag_ads"},
+                                         {"$set": {"mini_flow": True, "mini_flow_auton": True}}, upsert=True)
+            print("🔁 New ad-flow (mini_flow) upgraded to default ON (one-time upgrade).")
     except Exception as e:
         print(f"Seed ads error: {e}")
 
@@ -559,6 +703,7 @@ async def on_startup():
     asyncio.create_task(broadcast_purge_worker())  # 📢 ব্রডকাস্ট-রেকর্ড ২৪ ঘণ্টা পর auto-purge (মালিকের নতুন নির্দেশ)
     asyncio.create_task(auto_lock_worker())
     asyncio.create_task(schedule_worker())  # ⏰ শিডিউল-কিউ ওয়ার্কার (মালিকের নতুন শিডিউল-সিস্টেম)
+    asyncio.create_task(schedule_log_retry_worker())  # 🆕 ফেলড লগ-পোস্টের অটো-রিট্রাই (শিডিউল লগ-ফেল স্থায়ী সমাধান)
     asyncio.create_task(self_pinger()) # ✅ এই লাইনটা যোগ করো
     # 🖼️ বট-প্রোফাইলের খালি "Description" লাইনে পরিষ্কার বর্ণনা বসাই (১ বার, স্টার্টআপে)
     # 📌 নোট: "X monthly users" ব্যাজটা টেলিগ্রাম নিজেই বটের আসল মান্থলি-অ্যাক্টিভ-ইউজার দেখে অটো দেখায় —
@@ -733,7 +878,9 @@ async def _start_flow(message: types.Message, state: FSMContext):
                 if getattr(message, "message_id", None) and not _is_first_start:
                     await _track_auto_delete(uid, message.message_id, seconds=_card_sec)
                 delivered = True  # কার্ড-ই উত্তর — ওয়েলকাম-টেক্সট যাবে না (সাইলেন্ট স্টার্ট)
-                await db.movies.update_one({"_id": ObjectId(movie_id)}, {"$inc": {"clicks": 1}})
+                # 🛠 ৩৬শ রাউন্ড: কার্ড-পাঠানো আর "ডাউনলোড" গোনা হবে না — ডাউনলোড = আসল ফাইল-ডেলিভারি।
+                #    (আগে এখানে clicks+1 হতো → /start-এ কার্ড গেলেই ডাউনলোড-কাউন্ট বাড়ত — এটাই
+                #    "ভিউ ০ অথচ ডাউনলোড ৮৯"-র আসল কারণ। ইউজার Watch Now চাপলে মিনি-অ্যাপে ভিউ জমবে।)
             except Exception as _ce:
                 print(f"⚠️ log-channel card error ({mdoc.get('title')}): {_ce}")
 
@@ -1177,6 +1324,39 @@ GIFT_FEED_MAX = 30        # লাইভ-ফিডে সর্বশেষ ৩�
 # 👑 VIP প্যাকেজ (দিন, কয়েন) — ওদের ৫০/১৩০/২৮০/১০০০; মালিকের নির্দেশ: "১ দিনে ৫০-ই রাখবো, ৩ দিনের জন্য একটু বেশি"
 VIP_PLANS = {"1": (1, 50), "3": (3, 140), "7": (7, 310), "30": (30, 1100)}
 
+# 👑 VIP প্ল্যান এখন অ্যাডমিন প্যানেল থেকে কন্ট্রোল করা যায় (মালিকের নতুন নির্দেশ):
+# অ্যাডমিন প্যানেলের "VIP" ট্যাবে দাম বদলে সেভ করলেই settings → vip_plans-এ বসে যায় —
+# মিনি-অ্যাপের VIP-কিনুন লিস্ট আর /api/vip/buy দুটোই সেখান থেকেই দাম পড়ে (রিস্টার্টেও থাকে)।
+# নিচের ডিফল্টগুলো শুধু প্রথমবার সিড করতে ও ফলব্যাক হিসেবে।
+DEFAULT_VIP_PLANS = {
+    "1":  {"days": 1,  "price": 50,   "name": "১ দিন (Starter)"},
+    "3":  {"days": 3,  "price": 140,  "name": "৩ দিন (Popular 🔥)"},
+    "7":  {"days": 7,  "price": 310,  "name": "৭ দিন (Weekly ⭐)"},
+    "30": {"days": 30, "price": 1100, "name": "৩০ দিন (Monthly 👑)"},
+}
+
+async def get_vip_plans():
+    """👑 VIP প্ল্যান-রিডার: অ্যাডমিন প্যানেলে সেভ করা দাম আগে, না থাকলে ডিফল্ট।
+    ফরম্যাট: {"1": {"days": 1, "price": 50, "name": "..."}, ...} — key = প্ল্যান-আইডি (দিন-সংখ্যাই)।"""
+    try:
+        val = await get_setting("vip_plans", None)
+        if isinstance(val, dict) and val:
+            out = {}
+            for k, v in val.items():
+                try:
+                    out[str(k)] = {"days": max(1, int(v.get("days", 0)) or 1),
+                                   "price": max(0, int(v.get("price", 0))),
+                                   "name": str(v.get("name") or "")}
+                except Exception:
+                    continue
+            # ডিফল্ট প্ল্যান কোনোটা বাদ পড়লে যোগ করে দেয় (পুরনো সেটিং থাকলেও ৪টা প্ল্যানই থাকবে)
+            for k, v in DEFAULT_VIP_PLANS.items():
+                if k not in out: out[k] = dict(v)
+            if out: return out
+    except Exception:
+        pass
+    return {k: dict(v) for k, v in DEFAULT_VIP_PLANS.items()}
+
 # 🎬 মালিকের ১০ম রাউন্ড — মুভি আনলক-সিস্টেম (রেফারেন্স অ্যাপের আইডিয়া, আমাদের স্টাইলে):
 # • ডিফল্টে ৪টা অ্যাড (প্রতিটা ~১০ সেকেন্ড) দেখলে ওই মুভি/সিরিজের সব কোয়ালিটি আনলক (মালিক: "আমরা ৪টা অ্যাডস দেবো, ১০ সেকেন্ড করে")
 # • অ্যাডমিন মুভি-এডিটে প্রতি মুভি/সিরিজে অ্যাড-সংখ্যা ম্যানুয়ালি সেট করতে পারবেন (ads_required — একই টাইটেলের সব ডকে)
@@ -1587,8 +1767,10 @@ async def cancel_cmd(m: types.Message, state: FSMContext):
     if m.from_user.id not in admin_cache: return
     # 🆕 পেন্ডিং ব্যাচ-সামারি টাইমারও বাতিল — /cancel দেওয়ার পরে আর স্ট্রে মেসেজ যাবে না
     _cancel_batch_timer((m.chat.id, m.from_user.id))
+    try: _qc_reset(m.chat.id)  # 🔧 ফাইল-চেঞ্জ সেশনের অটো-ফাইনাল টাইমারও বাতিল
+    except Exception: pass
     await state.clear()
-    await m.answer("❌ বর্তমান প্রসেস বাতিল করা হয়েছে!", parse_mode="HTML")
+    await m.answer("❌ বর্তমান প্রসেস বাতিল করা হয়েছে!", parse_mode="HTML")
 
 @dp.message(Command("protect"))
 async def toggle_protect(m: types.Message):
@@ -1656,15 +1838,24 @@ async def list_ads_cmd(m: types.Message):
     ww_cfg = await db.settings.find_one({"id": "watch_wait"}); watch_wait = ww_cfg.get("value", 5) if ww_cfg else 5
     bd_cfg = await db.settings.find_one({"id": "bcast_del"}); bdel = bd_cfg.get("value", 72) if bd_cfg else 72
     bdel_text = "অফ (কখনো ডিলিট হবে না)" if bdel == 0 else f"{bdel} ঘণ্টা"
+    # 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): /ads-এই সব ON/OFF সুইচের বর্তমান অবস্থা দেখা যাবে
+    _wg = await get_setting("watch_gate_enabled", True)
+    _mt = await monetag_get_cfg()
+    _on_t = "✅ ON" ; _off_t = "🚫 OFF"
     text = (f"💰 <b>বর্তমান অ্যাড সেটিংস</b>\n\n"
-            f"🔗 সাধারণ ডাইরেক্ট লিংক: <b>{len(links)}</b>টি\n"
-            f"🔴 ১৮+ ডাইরেক্ট লিংক: <b>{len(alinks)}</b>টি\n"
+            f"🔗 সাধারণ ডায়রেক্ট লিংক: <b>{len(links)}</b>টি\n"
+            f"🔴 ১৮+ ডায়রেক্ট লিংক: <b>{len(alinks)}</b>টি\n"
             f"🎲 র‍্যান্ডম সিস্টেম চালু: প্রতিবার ক্লিকে পুল থেকে র‍্যান্ডম লিংক — সেইম লিংক পরপর দুইবার যায় না\n"
             f"🎯 প্রতি আনলকে অ্যাড সংখ্যা: <b>{ad_count}</b>টি\n"
             f"⏱️ ডাউনলোড গেটে অপেক্ষার সময়: <b>{ad_wait} সেকেন্ড</b>\n"
             f"🎬 Watch Now গেটে অপেক্ষার সময়: <b>{watch_wait} সেকেন্ড</b>\n"
+            f"🎬 Watch Now গেট: <b>{_on_t if _wg else _off_t}</b> (/watchgate on|off)\n"
+            f"📺 মনিটেক মিনি-অ্যাড: <b>{_on_t if _mt.get('sw_monetag', True) else _off_t}</b> (/swmonetag on|off)\n"
+            f"🎯 TADS (টিএস) মিনি-অ্যাড নরমাল: <b>{_on_t if _mt.get('sw_tads', True) else _off_t}</b> (/swtads on|off)\n"
+            f"🎯 TADS (টিএস) মিনি-অ্যাড ১৮+: <b>{_on_t if _mt.get('sw_tads_adult', True) else _off_t}</b> (/swtadsadult on|off)\n"
+            f"🎲 মিনি-অ্যাড রোটেশন: ডায়রেক্ট লিঙ্কের পর মাত্র ১টা মিনি-অ্যাড — শেষবার মনিটেক দেখলে এবার TADS, তার উল্টোটা; ১৮+ এ শুধুই TADS (মনিটেক বাদ)\n"
             f"📢 ব্রডকাস্ট অটো-ডিলিট: <b>{bdel_text}</b>\n\n"
-            f"<i>কমান্ড: /addlink, /dellink, /addadultlink, /setadcount, /setadwait, /setwatchwait, /setbcastdel</i>\n\n"
+            f"<i>কমান্ড: /addlink, /dellink, /addadultlink, /setadcount, /setadwait, /setwatchwait, /watchgate, /swmonetag, /swtads, /swtadsadult, /setbcastdel</i>\n\n"
             f"<i>💡 টিপস: ব্যানার ইম্প্রেশন এখন শুধু ইউজারের চোখে আসা ব্যানারেরই গোনা হয় — লুকানো মোডালের "
             f"মৃত ইম্প্রেশন আর অদেখা ফিড-ব্যানার লোড বন্ধ করা হয়েছে। ইম্প্রেশন কমে গেলেও প্রতি ইম্প্রেশনের ভ্যালু বাড়বে, "
             f"তাই মোট CPM ওঠার কথা। আর ডাইরেক্ট লিংক র‍্যান্ডমলি ঘুরিয়ে দেওয়া ঠিকই আছে — এতে CPM পড়ে না।</i>")
@@ -1696,6 +1887,49 @@ async def set_watch_wait(m: types.Message):
         await db.settings.update_one({"id": "watch_wait"}, {"$set": {"value": sec}}, upsert=True)
         await m.answer(f"✅ Watch Now গেটের অপেক্ষার সময় <b>{sec} সেকেন্ড</b> এ সেট হয়েছে। এখন ব্রডকাস্ট/লগ-চ্যানেল পোস্টের Watch Now গেটে ইউজারকে অ্যাড পেজে অন্তত <b>{sec} সেকেন্ড</b> থাকতে হবে — টাইমার শেষ হলেই অ্যাড পেজে থাকা অবস্থায় ফোন একবার ভাইব্রেট করবে (ফিরে এসে/ফাইল দেওয়ার সময় আর কাঁপবে না)। (ডাউনলোড গেট আগের মতোই — /setadwait)", parse_mode="HTML")
     except: await m.answer("⚠️ /setwatchwait 5 (সেকেন্ড লিখুন, সর্বনিন্ম ৫)", parse_mode="HTML")
+
+# 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): প্যানেলের সব নতুন ON/OFF সুইচ বট-কমান্ড থেকেও বদলানো যাবে
+def _sw_arg_on(m: types.Message) -> bool:
+    """কমান্ডের আর্গুমেন্ট পড়া: 'off/0/no/false' ছাড়া সব কিছু = ON (কিছু না লিখলেও ON)"""
+    try: arg = m.text.split()[-1].strip().lower()
+    except Exception: arg = ""
+    return arg not in ("off", "0", "no", "false")
+
+@dp.message(Command("watchgate"))
+async def watch_gate_cmd(m: types.Message):
+    """🎬 মালিকের সুইচ: Watch Now গেট ON/OFF। ON (ডিফল্ট) = নরমাল প্রসেস — Watch Now ক্লিকে
+    অ্যাড-পেজ (বর্তমান টাইমার) → শেষ হলে মুভি-পোস্টার। OFF = অ্যাড-পেজ বাদ — ক্লিকেই সরাসরি পোস্টার।"""
+    if m.from_user.id not in admin_cache: return
+    on = _sw_arg_on(m)
+    await db.settings.update_one({"id": "watch_gate_enabled"}, {"$set": {"value": on}}, upsert=True)
+    await m.answer(("🎬 <b>Watch Now গেট চালু (ON)</b> — নরমাল প্রসেস: Watch Now ক্লিকে অ্যাড-পেজ (বর্তমান টাইমার) → শেষ হলে মুভি-পোস্টার।" if on else "🚫 <b>Watch Now গেট বন্ধ (OFF)</b> — ৫ সেকেন্ডের অ্যাড-পেজ দেখানো হবে না; ইউজার Watch Now ক্লিক করলেই সরাসরি মুভি-পোস্টারে চলে যাবে।") + "\n<i>(প্যানেল: গেট সেটিংস → Watch Now গেট চালু সুইচ)</i>", parse_mode="HTML")
+
+@dp.message(Command("swmonetag"))
+async def sw_monetag_cmd(m: types.Message):
+    """📺 মালিকের সুইচ: মনিটেক মিনি-অ্যাড (SDK জোন + মনিটেক ডায়রেক্ট লিঙ্ক) ON/OFF —
+    OFF হলে মনিটেকের কোনো মিনি-অ্যাড আর চলবে না; TADS/অন্য নেটওয়ার্ক নিজের সুইচ মেনে চলবে।"""
+    if m.from_user.id not in admin_cache: return
+    on = _sw_arg_on(m)
+    await db.settings.update_one({"id": "monetag_ads"}, {"$set": {"sw_monetag": on}}, upsert=True)
+    await m.answer(("📺 <b>মনিটেক মিনি-অ্যাড চালু (ON)</b> — SDK জোন + মনিটেক ডায়রেক্ট লিঙ্ক রোটেশনে চলবে।" if on else "🚫 <b>মনিটেক মিনি-অ্যাড বন্ধ (OFF)</b> — মনিটেকের কোনো মিনি-অ্যাড আর চলবে না; TADS/অন্য নেটওয়ার্ক নিজের সুইচ মেনে চলবে।") + "\n<i>(প্যানেল: অ্যাডস ম্যানেজার → মনিটেক মিনি-অ্যাড চালু সুইচ)</i>", parse_mode="HTML")
+
+@dp.message(Command("swtads"))
+async def sw_tads_cmd(m: types.Message):
+    """🎯 মালিকের সুইচ: TADS (টিএস) মিনি-অ্যাড নরমাল মুভির জন্য ON/OFF — OFF হলে নরমাল মুভিতে
+    TADS আর চলবে না (মনিটেক চালু থাকলে নরমাল মুভিতে মনিটেকই চলবে)।"""
+    if m.from_user.id not in admin_cache: return
+    on = _sw_arg_on(m)
+    await db.settings.update_one({"id": "monetag_ads"}, {"$set": {"sw_tads": on}}, upsert=True)
+    await m.answer(("🎯 <b>TADS মিনি-অ্যাড চালু (ON) — নরমাল</b> — নরমাল মুভিতে TADS widget চলবে।" if on else "🚫 <b>TADS মিনি-অ্যাড বন্ধ (OFF) — নরমাল</b> — নরমাল মুভিতে TADS আর চলবে না (মনিটেক চালু থাকলে মনিটেকই চলবে); ১৮+ মুভির TADS আলাদা সুইচে (/swtadsadult)।") + "\n<i>(প্যানেল: অ্যাডস ম্যানেজার → TADS মিনি-অ্যাড চালু (নরমাল) সুইচ)</i>", parse_mode="HTML")
+
+@dp.message(Command("swtadsadult"))
+async def sw_tads_adult_cmd(m: types.Message):
+    """🎯 মালিকের সুইচ: TADS (টিএস) মিনি-অ্যাড ১৮+ মুভির জন্য ON/OFF — OFF হলে ১৮+ মুভিতে
+    TADS আর চলবে না (অন্য নেটওয়ার্ক নিজের সুইচ মেনে চলবে; সবগুলো অফ = মিনি-অ্যাড সম্পূর্ণ বন্ধ)।"""
+    if m.from_user.id not in admin_cache: return
+    on = _sw_arg_on(m)
+    await db.settings.update_one({"id": "monetag_ads"}, {"$set": {"sw_tads_adult": on}}, upsert=True)
+    await m.answer(("🎯 <b>TADS মিনি-অ্যাড চালু (ON) — ১৮+</b> — ১৮+ মুভিতে Adult Placement widget চলবে।" if on else "🚫 <b>TADS মিনি-অ্যাড বন্ধ (OFF) — ১৮+</b> — ১৮+ মুভিতে TADS আর চলবে না; নরমাল মুভির TADS আলাদা সুইচে (/swtads)।") + "\n<i>(প্যানেল: অ্যাডস ম্যানেজার → TADS মিনি-অ্যাড চালু (১৮+) সুইচ)</i>", parse_mode="HTML")
 
 @dp.message(Command("setbcastdel"))
 async def set_bcast_del(m: types.Message):
@@ -1886,7 +2120,9 @@ async def add_vip_cmd(m: types.Message):
         current_vip = user.get("vip_until", now)
         if current_vip < now: current_vip = now
         # 👑 মালিকের ৯ম রাউন্ড: প্ল্যান-দিন হুবহু কোনো VIP-প্ল্যানের সাথে মিললে vip_plan-ও সেট হয় (UI "Active" চিপ)
-        await db.users.update_one({"user_id": target_uid}, {"$set": {"vip_until": current_vip + datetime.timedelta(days=days), "vip_plan": str(days) if str(days) in VIP_PLANS else user.get("vip_plan", "")}})
+        # 👑 VIP-প্ল্যান এখন অ্যাডমিন প্যানেল থেকে বদলানো যায় — সেটিং-ভিত্তিক প্ল্যান-লিস্টেই মিলবে
+        _vp = await get_vip_plans()
+        await db.users.update_one({"user_id": target_uid}, {"$set": {"vip_until": current_vip + datetime.timedelta(days=days), "vip_plan": str(days) if str(days) in _vp else user.get("vip_plan", "")}})
         await m.answer(f"✅ <code>{target_uid}</code> কে {days} দিনের VIP দেওয়া হয়েছে!", parse_mode="HTML")
     except: await m.answer("⚠️ /addvip ID দিন", parse_mode="HTML")
 
@@ -1972,13 +2208,15 @@ async def fallback_more_quality(m: types.Message):
 #   ফাইলের ক্যাপশন/ফাইলনাম থেকে কোয়ালিটি (480p/720p/1080p/2K/4K) আর এপিসোড-নম্বর
 #   অটোমেটিক বের করে — আর হাতে লিখতে হয় না।
 # ==========================================
-_QUALITY_RE = re.compile(r'\b(2160|1440|1080|720|480|360|240)\s*p\b', re.I)
+_QUALITY_RE = re.compile(r'\b(\d{3,4})\s*p\b', re.I)  # 🛠 ৩৫শ রাউন্ড: জেনেরিক — যেকোনো ৩-৪ ডিজিট+p (780p/576p/900p-ও ধরে; আগে ফিক্সড-লিস্টে 780p মিস হতো)
 _EP_RE = re.compile(r'(?:\bEP|\bAP|\bEpisode|এপি)\s*[._\-#]?\s*0*(\d{1,4})', re.I)
 
 def _upload_texts(m: types.Message) -> str:
     parts = []
     if getattr(m, "caption", None): parts.append(str(m.caption))
     if m.document is not None and getattr(m.document, "file_name", None): parts.append(str(m.document.file_name))
+    # 🛠 ভিডিও ফাইলের নিজের file_name-ও যোগ — নামে '480p/720p/1080p' থাকলে কোয়ালিটি অটো-ডিটেক্ট আরো নিখুঁত হবে
+    if m.video is not None and getattr(m.video, "file_name", None): parts.append(str(m.video.file_name))
     return " ".join(parts)
 
 def _detect_quality_from(m: types.Message):
@@ -2228,17 +2466,17 @@ async def receive_movie_file(m: types.Message, state: FSMContext):
                 else f"🎯 <b>অটো-ডিটেক্টেড কোয়ালিটি:</b> <b>{q_auto}</b>")
     files = [{"file_id": fid, "file_type": ftype, "quality": detected}]
     await state.update_data(file_id=fid, file_type=ftype, categories=[], files=files, ntype=None)
-    if detected:
-        # 🆕 নতুন ফ্লো: কোয়ালিটি/এপিসোড অটো-ডিটেক্ট হয়েছে → জিজ্ঞেস "মুভি নাকি ওয়েব সিরিজ?"
-        await state.set_state(AdminStates.waiting_for_ntype)
-        await m.answer(
-            f"✅ ফাইল পাওয়া গেছে!\n{det_line} (ফাইলের নাম/ক্যাপশন থেকে)\n\n"
-            "❓ এগুলো কি <b>মুভি</b> নাকি <b>ওয়েব সিরিজ</b>?",
-            reply_markup=_ntype_kb(), parse_mode="HTML")
-    else:
-        # 🛟 ফলব্যাক: ফাইলের নামে কোয়ালিটি পাওয়া না গেলে আগের ম্যানুয়াল-ফ্লো (পোস্টার → নাম → কোয়ালিটি লিখুন)
-        await state.set_state(AdminStates.waiting_for_photo)
-        await m.answer("✅ ফাইল পেয়েছি! (⚠️ ফাইলের নামে/ক্যাপশনে কোয়ালিটি পাইনি — পরে ম্যানুয়াল লিখতে হবে)\n\nএবার মুভির <b>পোস্টার/ছবি</b> পাঠান (পোস্টার ছাড়া আপলোড করতে চাইলে <b>/skip</b> লিখুন)।", parse_mode="HTML")
+    # 🛠 ৩৫শ রাউন্ড (মালিকের স্ক্রিনশট-রিপোর্ট ফিক্স): অটো-ডিটেক্ট ফেল হলেও "মুভি নাকি ওয়েব সিরিজ?"
+    #    প্রশ্ন সবসময় আগে আসবে — সরাসরি পোস্টার-ধাপে গিয়ে পুরনো ম্যানুয়াল-ফ্লো আর চালু হবে না।
+    #    কোয়ালিটি/এপিসোড অটো পাওয়া না গেলে নাম দেওয়ার পর ম্যানুয়ালে লিখে নেওয়া হয়
+    #    (waiting_for_more_quality → তারপর একই কালেক্ট-লুপ "আরো ফাইল শেয়ার করুন নাহলে পরবর্তী")।
+    await state.set_state(AdminStates.waiting_for_ntype)
+    det_msg = (f"{det_line} (ফাইলের নাম/ক্যাপশন থেকে)\n\n" if detected
+               else "⚠️ ফাইলের নামে/ক্যাপশনে কোয়ালিটি বা এপিসোড পাইনি — নাম দেওয়ার পর ম্যানুয়াল লিখতে হবে।\n\n")
+    await m.answer(
+        f"✅ ফাইল পাওয়া গেছে!\n{det_msg}"
+        "❓ এগুলো কি <b>মুভি</b> নাকি <b>ওয়েব সিরিজ</b>?",
+        reply_markup=_ntype_kb(), parse_mode="HTML")
 
 # 🆕 একসাথে অ্যালবাম/একাধিক ফাইল ছেড়ে দিলে প্রথম ফাইলটাই ফ্লো শুরু করে; বাকিগুলো (ntype-ধাপে
 # আসলে) বাফার হয়ে যায় — ntype বেছে নেওয়ার পর সবগুলো একসাথে কালেক্ট হয়ে থাকবে (কিছু হারাবে না)।
@@ -2252,7 +2490,14 @@ async def buffer_files_at_ntype(m: types.Message, state: FSMContext):
         ep_auto = _detect_ep_from(m)
         label = f"EP {ep_auto}" if ep_auto else _detect_quality_from(m)
         if not label:
-            await m.answer("⚠️ ফাইলের নামে/ক্যাপশনে কোয়ালিটি বা এপিসোড নম্বর পাইনি — আগে <b>মুভি/ওয়েব সিরিজ</b> বেছে নিন, পরে এই ফাইলটা আবার দিলে ম্যানুয়ালি লেখার সুযোগ পাবেন।", parse_mode="HTML")
+            # 🛠 ৩৫শ রাউন্ড: লেবেল অটো না পেলেও ফাইল আর বাদ যাবে না — বাফারে থাকবে (quality=None);
+            #    None-কোয়ালিটি সর্টে সবার শেষে বসে, তাই নাম দেওয়ার পর ম্যানুয়াল-ধাপে লিখলেই ঠিক জায়গায় বসে।
+            files.append({"file_id": fid, "file_type": ftype, "quality": None})
+            await state.update_data(files=files)
+            await m.answer(
+                f"✅ ফাইল বাফার হলো — এখন বাফারে মোট <b>{len(files)}টি</b> (⚠️ কোয়ালিটি/এপিসোড নাম দেওয়ার পর লিখতে হবে)।\n"
+                "👉 আগে উপরের মেসেজ থেকে <b>মুভি / ওয়েব সিরিজ</b> বেছে নিন, বাকি ফাইল থাকলে এখনই একসাথে পাঠাতে পারেন।",
+                parse_mode="HTML")
             return
         if _is_dup_file(files, None, label):
             await m.answer(_dup_warning_text("series" if _ep_num_of(label) else "movie", label), parse_mode="HTML")
@@ -2354,10 +2599,14 @@ async def receive_movie_title(m: types.Message, state: FSMContext):
             "✅ সব এপিসোড শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে চাপুন (আর চাইলে '🎞 কম্বাইন্ড ফাইল যোগ করুন' — পুরো সিজন একটা ভিডিওতে থাকলে সেটাও এখানেই যোগ করা যাবে)।",
             reply_markup=_collect_kb("series"), parse_mode="HTML")
         return
-    # 📺 ওয়েব-সিরিজ-মোড / ফলব্যাক: আগের সিস্টেম — ম্যানুয়াল কোয়ালিটি/এপিসোড-ধাপ
+    # 📺 ওয়েব-সিরিজ-মোড ফলব্যাক: 🛠 ৩৫শ রাউন্ড — পুরনো waiting_for_quality ধাপ বাদ;
+    #    মুভি-মোডের মতোই ম্যানুয়াল-ধাপ (waiting_for_more_quality) → তারপর একই কালেক্ট-লুপ।
     await state.update_data(title=m.text.strip())
-    await state.set_state(AdminStates.waiting_for_quality)
-    await m.answer("✅ এবার <b>এপিসোড বা কোয়ালিটি</b> লিখুন।", parse_mode="HTML")
+    await state.set_state(AdminStates.waiting_for_more_quality)
+    await m.answer(
+        f"✅ <b>{m.text.strip()}</b> সেভ হয়েছে!\n\n"
+        "⚠️ প্রথম ফাইলের নামে/ক্যাপশনে এপিসোড/কোয়ালিটি পাইনি — এই ফাইলের <b>এপিসোড নম্বর</b> টেক্সট লিখুন (যেমন: EP 1)।",
+        parse_mode="HTML")
 
 @dp.message(AdminStates.waiting_for_title)
 async def fallback_title(m: types.Message):
@@ -2667,23 +2916,41 @@ async def send_log_post(data, selected_cats, movie_id):
         quals = _post_quals(data)
         q_label = "Episodes" if _is_series_quals(quals) else "Quality"
         q_text = (str(data.get("ep_range")) + " (সম্পূর্ণ)") if data.get("ep_range") else ", ".join(str(q) for q in quals)  # 🆕 সিরিজ-মোডে "EP 1-10" রেঞ্জ
-        log_text = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 {q_label}: <b>{q_text}</b>\n📂 Categories: {', '.join(selected_cats)}\n\n👤 Uploaded by Admin"
+        # 🛠 লগ-চ্যানেল মিসিং-বাগের মূল-ফিক্স (মালিকের "শিডিউল লগ-চ্যানেলে যায় না" রিপোর্ট):
+        # টাইটেলে < > & (যেমন "<3" বা "Fast & Furious") থাকলে parse_mode=HTML-এ "Can't parse
+        # entities" এররে পোস্ট ফেল করত — ফলব্যাক-প্লেইনটাও HTML-ই ছিল, সেটাও মরত। এখন সব
+        # ডাইনামিক টেক্সট html.escape হয় → যেকোনো টাইটেলেই লগ-পোস্ট নিশ্চিত।
+        _esc_title = html.escape(str(data.get("title") or ""), quote=False)
+        _esc_q = html.escape(str(q_text), quote=False)
+        _esc_cats = html.escape(", ".join(str(x) for x in (selected_cats or [])), quote=False)
+        log_text = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{_esc_title}</b>\n📺 {q_label}: <b>{_esc_q}</b>\n📂 Categories: {_esc_cats}\n\n👤 Uploaded by Admin"
         # 🆗 পোস্টার ছাড়া আপলোড হলে ছবির বদলে টেক্সট পোস্ট যাবে —
         # (আগে পোস্টার না থাকলে send_photo ফেল করত আর চুপচাপ পোস্ট যেত না, অথচ বট "পোস্ট হয়েছে" বলত)
-        if data.get("photo_id"):
-            await bot.send_photo(LOG_CHANNEL_ID, photo=data["photo_id"], caption=log_text, parse_mode="HTML", reply_markup=log_markup)
-        else:
-            await bot.send_message(LOG_CHANNEL_ID, log_text, parse_mode="HTML", reply_markup=log_markup)
-        return True, None
-    except Exception as e:
-        # 🛟 প্রাইমারি পোস্ট কোনো কারণে ব্যর্থ হলে বাটন ছাড়া প্লেইন টেক্সট পোস্ট অন্তত যেন যায়
+        async def _send_primary():
+            if data.get("photo_id"):
+                await bot.send_photo(LOG_CHANNEL_ID, photo=data["photo_id"], caption=log_text, parse_mode="HTML", reply_markup=log_markup)
+            else:
+                await bot.send_message(LOG_CHANNEL_ID, log_text, parse_mode="HTML", reply_markup=log_markup)
         try:
-            link_line = f"\n🔗 দেখুন: https://t.me/{BOT_USERNAME}?start=m_{movie_id}\n" if movie_id else ""
-            plain = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 {q_label}: <b>{q_text}</b>\n📂 Categories: {', '.join(selected_cats)}\n{link_line}\n👤 Uploaded by Admin"
-            await bot.send_message(LOG_CHANNEL_ID, plain, parse_mode="HTML")
-            return True, f"পোস্ট বাটন ছাড়া গেছে (কারণ: {e})"
-        except Exception as e2:
-            return False, str(e2)
+            try:
+                await _send_primary()
+            except TelegramRetryAfter as _rf:
+                # ⏳ টেলিগ্রাম flood-wait — বলা সময়টুকু অপেক্ষা করে একবার আবার
+                await asyncio.sleep(_rf.retry_after + 1)
+                await _send_primary()
+            return True, None
+        except Exception as e:
+            # 🛟 প্রাইমারি পোস্ট কোনো কারণে ব্যর্থ হলে বাটন ছাড়া প্লেইন টেক্সট পোস্ট অন্তত যেন যায়
+            try:
+                link_line = f"\n🔗 দেখুন: https://t.me/{BOT_USERNAME}?start=m_{movie_id}\n" if movie_id else ""
+                plain = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{_esc_title}</b>\n📺 {q_label}: <b>{_esc_q}</b>\n📂 Categories: {_esc_cats}\n{link_line}\n👤 Uploaded by Admin"
+                await bot.send_message(LOG_CHANNEL_ID, plain, parse_mode="HTML")
+                return True, f"পোস্ট বাটন ছাড়া গেছে (কারণ: {e})"
+            except Exception as e2:
+                return False, str(e2)
+    except Exception as _e:
+        # 🛟 সেটআপ-ধাপে (বাটন/টেক্সট বানানো) কিছু ভাঙলেও বট ক্র্যাশ না করে ফল জানাবে
+        return False, str(_e)
 
 
 # নতুন মুভি হিসেবে ব্রডকাস্ট করার ফাংশন (DB + লগ পোস্ট + সব ইউজারকে নোটিফিকেশন)
@@ -2940,6 +3207,11 @@ async def _publish_upload_session(data: dict, selected_cats: list, action: str, 
         try: await notify_requesters_on_upload(data, str(movie_id) if movie_id else None)
         except Exception as _re: print(f"requester hook error: {_re}")
         ok, err = await send_log_post(data, selected_cats, str(movie_id))
+        if not ok:
+            # 🆕 রিট্রাই (মালিকের "শিডিউল লগ-চ্যানেলে যায় না" রিপোর্ট): টেলিগ্রাম-ফ্লাড/নেটওয়ার্ক-ঝিমকায়
+            # প্রথম চেষ্টা ফেল করলে ৫ সেকেন্ড পরে আরেকবার — শিডিউল-পাবলিশে লগ-পোস্ট মিস প্রায় শূন্যে নামবে
+            await asyncio.sleep(5)
+            ok, err = await send_log_post(data, selected_cats, str(movie_id))
         if action == "bcast":
             await broadcast_queue.put({"data": data, "selected_cats": selected_cats, "admin_id": admin_id, "movie_id": str(movie_id)})
         return ok, err, (str(movie_id) if movie_id else None)
@@ -2951,9 +3223,18 @@ async def _publish_upload_session(data: dict, selected_cats: list, action: str, 
 # পাবলিশ হলে পরের অপেক্ষমাণ আইটেমের কাউন্টডাউন নতুন করে শুরু হয় (সিরিয়াল কিউ)।
 async def _sched_publish_item(item: dict):
     ok, err, mid = await _publish_upload_session(item.get("data") or {}, item.get("selected_cats") or [], item.get("action") or "bcast", item.get("admin_id") or OWNER_ID)
-    await db.scheduled_posts.update_one({"_id": item["_id"]}, {"$set": {"status": "published", "published_at": datetime.datetime.utcnow(), "movie_id": mid, "log_ok": bool(ok)}})
+    # 🆕 মালিকের "শিডিউল ব্যর্থ হচ্ছে — বারবার লগে পোস্ট হচ্ছে না" ফিক্স: লগ-পোস্ট ফেল হলে
+    # এরর-মেসেজ + পরের-রিট্রাই-সময় (৫ মিনিট) সাথেই সেভ হয় → log-retry ওয়ার্কার বারবার
+    # আবার চেষ্টা করবে, সফল হলে প্যানেলের লাল ⚠️ ব্যাজ সবুজ ✅ হয়ে যাবে (স্থায়ী সমাধান)।
+    now = datetime.datetime.utcnow()
+    await db.scheduled_posts.update_one({"_id": item["_id"]}, {"$set": {
+        "status": "published", "published_at": now, "movie_id": mid, "log_ok": bool(ok),
+        "log_err": (None if ok else str(err or "unknown")[:300]),
+        "log_attempts": int(item.get("log_attempts") or 0) + (0 if ok else 1),
+        "log_next_try": (None if ok else now + datetime.timedelta(minutes=5)),
+        "log_fixed_at": (now if ok else None)}})
     try:
-        note = "📝 লগ পোস্ট হয়েছে ✅" if ok else f"⚠️ লগ পোস্ট ব্যর্থ: {err}"
+        note = "📝 লগ পোস্ট হয়েছে ✅" if ok else f"⚠️ লগ পোস্ট ব্যর্থ: {err}" + (f"\n💡 {_log_err_hint(str(err or ''))}" if not ok else "")
         act = "🚀 ব্রডকাস্ট + লগ" if (item.get("action") or "bcast") == "bcast" else "📝 শুধু লগ"
         await bot.send_message(int(item.get("admin_id") or OWNER_ID),
             f"⏰ <b>শিডিউল পাবলিশ হয়েছে!</b>\n\n🎬 <b>{item.get('title')}</b>\n⚙️ {act}\n{note}", parse_mode="HTML")
@@ -2965,6 +3246,77 @@ async def _sched_publish_item(item: dict):
             await db.scheduled_posts.update_one({"_id": nxt["_id"]}, {"$set": {"publish_at": datetime.datetime.utcnow() + datetime.timedelta(minutes=int(nxt.get("minutes") or 30))}})
     except Exception: pass
     return ok, err
+
+def _log_err_hint(err: str) -> str:
+    """🩺 লগ-পোস্ট ফেল-এরর থেকে বাংলা সমাধান-ইঙ্গিত — মালিক প্যানেল/DM-তেই দেখে এক মিনিটে ঠিক করতে পারবেন"""
+    e = str(err or "").lower()
+    if "chat not found" in e or "chat_id is empty" in e:
+        return "লগ-চ্যানেল পাওয়া যাচ্ছে না — লগ চ্যানেল থেকে একটা মেসেজ ফরোয়ার্ড করে /setlogchannel দিন (বা প্যানেল → সেটিংস → লগ চ্যানেল)।"
+    if "not enough rights" in e or "admin" in e and "required" in e or "chat_admin" in e:
+        return "বটের অ্যাডমিন-পারমিশন নেই — লগ-চ্যানেলে বটকে অ্যাডমিন বানান (Post Messages অন)।"
+    if "bot was blocked" in e or "kicked" in e or "bot was kicked" in e:
+        return "বট চ্যানেল থেকে বাদ পড়েছে — বটকে আবার চ্যানেলে যোগ করুন।"
+    if "flood" in e or "retry after" in e:
+        return "টেলিগ্রাম ফ্লাড-লিমিট — কিছুক্ষণ পরে নিজে থেকেই আবার চেষ্টা হবে (রিট্রাই-ওয়ার্কার চালু আছে)।"
+    if "wrong file identifier" in e or "file must be non-empty" in e or "invalid file" in e:
+        return "পোস্টার-ফাইল আর মান্য নয় — মুভিটা একবার এডিট করে নতুন পোস্টার দিন; লেখা-পোস্ট যাবে (ফলব্যাক চালু)।"
+    if "timeout" in e or "network" in e or "connection" in e or "sslnerror" in e:
+        return "নেটওয়ার্ক-ঝিমকা — রিট্রাই-ওয়ার্কার প্রতি ৫ মিনিটে আবার চেষ্টা করবে, সফল হলেই পোস্ট চলে যাবে।"
+    return "প্যানেলের ⏰ শিডিউল ট্যাবে '🔁 লগ আবার' বাটনে চাপলেই আবার চেষ্টা হবে।"
+
+# 🆕 মালিকের "শিডিউল ব্যর্থ হচ্ছে — বারবার লগে পোস্ট হচ্ছে না" — স্থায়ী সমাধানের ওয়ার্কার:
+# পাবলিশড শিডিউলের লগ-পোস্ট ফেল করলে এই ওয়ার্কার প্রতি ৩০ সেকেন্ডে চেক করে — ফেলড-আইটেমের
+# লগ-পোস্ট আবার চালায় (প্রতি আইটেমে অন্তত ৫ মিনিট ফাঁক; ৩০০ বার ≈ ২৪ ঘণ্টার অপেক্ষাও বেশি)।
+# ফাড়/নেটওয়ার্ক/অ্যাডমিন-রাইট সমস্যা ঠিক হওয়ামাত্রই পোস্ট লগ-চ্যানেলে চলে যাবে — কোনো পোস্ট আর হারাবে না।
+async def schedule_log_retry_worker():
+    _CHECK_EVERY = 30          # কত সেকেন্ডে একবার চেক
+    _PER_ITEM_GAP = 300        # একই আইটেমে দুই চেষ্টার ফাঁক (৫ মিনিট)
+    _MAX_ATTEMPTS = 300
+    _last = 0.0
+    while True:
+        try:
+            if time.time() - _last >= _CHECK_EVERY:
+                _last = time.time()
+                now = datetime.datetime.utcnow()
+                _cutoff = now - datetime.timedelta(days=7)
+                failed = []
+                try:
+                    cursor = db.scheduled_posts.find({
+                        "status": "published", "log_ok": False,
+                        "log_attempts": {"$lt": _MAX_ATTEMPTS},
+                        "created_at": {"$gte": _cutoff},
+                        "$or": [{"log_next_try": {"$lte": now}}, {"log_next_try": {"$exists": False}}, {"log_next_try": None}]
+                    }).sort("created_at", 1).limit(2)
+                    failed = await cursor.to_list(length=2)
+                except Exception:
+                    failed = []
+                for it in failed:
+                    try:
+                        _ok, _err = await send_log_post(it.get("data") or {}, it.get("selected_cats") or [], str(it.get("movie_id") or "") or None)
+                        _now = datetime.datetime.utcnow()
+                        if _ok:
+                            await db.scheduled_posts.update_one({"_id": it["_id"]}, {"$set": {
+                                "log_ok": True, "log_err": None, "log_next_try": None,
+                                "log_fixed_at": _now, "log_attempts": int(it.get("log_attempts") or 0) + 1}})
+                            print(f"✅ লগ-রিট্রাই সফল: {it.get('title') or ''} — লগ-পোস্ট এখন চ্যানেলে গেছে")
+                            try:
+                                await bot.send_message(int(it.get("admin_id") or OWNER_ID),
+                                    f"✅ <b>লগ-পোস্ট রিট্রাই সফল!</b>\n\n🎬 <b>{it.get('title') or 'মুভি'}</b>\n"
+                                    f"📝 আগে ব্যর্থ হয়েছিল — এখন লগ-চ্যানেলে পোস্ট হয়ে গেছে।", parse_mode="HTML")
+                            except Exception: pass
+                        else:
+                            await db.scheduled_posts.update_one({"_id": it["_id"]}, {"$set": {
+                                "log_err": str(_err or "unknown")[:300],
+                                "log_next_try": _now + datetime.timedelta(minutes=5),
+                                "log_attempts": int(it.get("log_attempts") or 0) + 1}})
+                    except Exception as _re:
+                        print(f"⚠️ log retry item error: {_re}")
+                        try:
+                            await db.scheduled_posts.update_one({"_id": it["_id"]}, {"$set": {"log_next_try": datetime.datetime.utcnow() + datetime.timedelta(minutes=5)}})
+                        except Exception: pass
+        except Exception as e:
+            print(f"⚠️ schedule log retry worker error: {e}")
+        await asyncio.sleep(_CHECK_EVERY)
 
 async def schedule_worker():
     """⏰ শিডিউল-কিউ ওয়ার্কার: প্রতি ১৫ সেকেন্ডে চেক — সময় হলেই পাবলিশ (লগ/ব্রডকাস্ট যেভাবে সেট)।
@@ -2978,6 +3330,17 @@ async def schedule_worker():
             head = await db.scheduled_posts.find_one({"status": "waiting", "publish_at": {"$ne": None, "$lte": now}}, sort=[("created_at", 1)])
             if head:
                 await _sched_publish_item(head)
+            # 🆕 সেলফ-হিল (মালিকের "শিডিউল যায় না / লগ-চ্যানেলে পাই নাই" রিপোর্টের মূল-ফিক্স):
+            # কিউ-আইটেমে publish_at=None মানে "আগেরটা পাবলিশ হওয়ার পরে টাইমার শুরু হবে"। আগের
+            # পাবলিশের প্রমোশন-ধাপ কোনো কারণে মিস হলে (নেটওয়ার্ক-ঝিমকা/রিস্টার্ট/এক্সেপশন) এই
+            # আইটেমটা চিরকাল আটকে থাকত — কেউ কখনো পাবলিশই করত না। এখন ওয়ার্কার প্রতি-লুপে
+            # দেখে: কিউতে টাইম-সেট করা কোনো আইটেম না থাকলে (অর্থাৎ এটাই প্রথম আইটেম) নিজেই
+            # টাইমার বসিয়ে দেয় → সময় হলে পাবলিশ হয়ে লগ-চ্যানেলে চলে যায়।
+            try:
+                _orphan = await db.scheduled_posts.find_one({"status": "waiting", "publish_at": None}, sort=[("created_at", 1)])
+                if _orphan and not await db.scheduled_posts.find_one({"status": "waiting", "publish_at": {"$ne": None}}):
+                    await db.scheduled_posts.update_one({"_id": _orphan["_id"]}, {"$set": {"publish_at": now}})
+            except Exception: pass
             # 🧹 ৭-দিন অটো-ক্লিন (ঘণ্টায় একবার চেক — সার্ভারে চাপ কমাতে)
             if time.time() - _last_clean > 3600:
                 _last_clean = time.time()
@@ -3269,7 +3632,8 @@ async def reqview_open_cb(c: types.CallbackQuery):
                 _card_sent = await bot.send_message(uid, card_text, parse_mode="HTML", reply_markup=card_markup, disable_web_page_preview=True)
             if getattr(_card_sent, "message_id", None):
                 card_msg_id = _card_sent.message_id
-            await db.movies.update_one({"_id": ObjectId(movie_id)}, {"$inc": {"clicks": 1}})
+            # 🛠 ৩৬শ রাউন্ড: নোটিফিকেশন-কার্ড পাঠানো আর "ডাউনলোড" নয় (আগের clicks+1 বাদ) —
+            #    ইউজার পোস্টার খুললেই ভিউ জমবে, ফাইল ডেলিভারি হলে তবেই ডাউনলোড জমবে।
     except Exception as _ce:
         print(f"⚠️ reqview card error: {_ce}")
     # 🧹 নোটিফিকেশন + মুভি-কার্ড — দুটোই del_sec সেকেন্ড পরে অটো-ডিলিট (মালিকের নতুন নির্দেশ)
@@ -3508,12 +3872,15 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 <button class="tab-btn active" data-tab="overview" onclick="showTab('overview', this)"><i class="fa-solid fa-chart-pie"></i> ওভারভিউ</button>
                 <button class="tab-btn" data-tab="live" onclick="showTab('live', this)"><i class="fa-solid fa-signal"></i> লাইভ স্ট্যাট</button>
                 <button class="tab-btn" data-tab="manage" onclick="showTab('manage', this)"><i class="fa-solid fa-users-gear"></i> ম্যানেজমেন্ট</button>
+                <button class="tab-btn" data-tab="coins" onclick="showTab('coins', this)"><i class="fa-solid fa-coins"></i> কয়েন</button>
+                <button class="tab-btn" data-tab="vip" onclick="showTab('vip', this)"><i class="fa-solid fa-crown"></i> VIP</button>
                 <button class="tab-btn" data-tab="ads" onclick="showTab('ads', this)"><i class="fa-solid fa-bullhorn"></i> অ্যাডস ম্যানেজার</button>
                 <button class="tab-btn" data-tab="gate" onclick="showTab('gate', this)"><i class="fa-solid fa-shield-halved"></i> গেট সেটিংস</button>
                 <button class="tab-btn" data-tab="schedule" onclick="showTab('schedule', this)"><i class="fa-solid fa-clock"></i> শিডিউল</button>
                 <button class="tab-btn" data-tab="movies" onclick="showTab('movies', this)"><i class="fa-solid fa-film"></i> মুভি</button>
                 <button class="tab-btn" data-tab="requests" onclick="showTab('requests', this)"><i class="fa-solid fa-envelope-open-text"></i> রিকোয়েস্ট</button>
                 <button class="tab-btn" data-tab="broadcast" onclick="showTab('broadcast', this)"><i class="fa-solid fa-bullhorn"></i> ব্রডকাস্ট</button>
+                <button class="tab-btn" data-tab="colors" onclick="showTab('colors', this)"><i class="fa-solid fa-palette"></i> কালার</button>
             </div>
         </div>
         <main>
@@ -3624,6 +3991,53 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 </div>
             </section>
 
+            <!-- ═══════════════ 🪙 কয়েন (মালিকের নতুন ট্যাব — কয়েনের যত সিস্টেম সব এক জায়গায়) ═══════════════ -->
+            <section id="sec-coins" class="sec">
+                <h2 class="sec-title"><i class="fa-solid fa-coins"></i> কয়েন — সব কয়েন-সিস্টেমের রেকর্ড</h2>
+                <div class="note" style="margin-bottom:14px;">🧹 <b>নিয়ম (মালিকের নির্দেশ):</b> <b>১ দিনের</b> লিস্ট (ডেইলি চেক-ইন, অ্যাড-কয়েন) প্রতি দিন নতুন করে রিফ্রেশ হয়; <b>৭ দিনের</b> লিস্ট (VIP, মিস্ট্রি বক্স, কয়েন-খরচ) ৭ দিন পর নিজে নিজে অটো-ক্লিন হয়ে ফ্রেশ জমা হয়। এই ট্যাব খোলা থাকলে <b>প্রতি ৬০ সেকেন্ডে অটো-রিফ্রেশ</b> হয়। সব রেকর্ডে ইউজারের টেলিগ্রাম <b>ফুল-নেম + @username</b> থাকে।</div>
+
+                <div class="card" style="margin-bottom:14px;">
+                    <h3><i class="fa-solid fa-gift" style="color:#60A5FA"></i> 📅 ডেইলি চেক-ইন — শেষ ২৪ ঘণ্টা (১ দিনের লিস্ট • উপরে)</h3>
+                    <div class="tbl-wrap" style="box-shadow:none; border:none;">
+                        <table><thead><tr><th>#</th><th>ইউজার (ফুল-নেম / @username)</th><th>পয়েন্ট</th><th>সময়</th></tr></thead>
+                        <tbody id="coinsBonusBody"><tr><td colspan="4" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                    </div>
+                </div>
+
+                <div class="card" style="margin-bottom:14px;">
+                    <h3><i class="fa-solid fa-crown" style="color:#F59E0B"></i> 👑 VIP প্যানেল কে কিনলো — শেষ ৭ দিন (৭ দিন পর অটো-ফ্রেশ • নিচে)</h3>
+                    <div class="tbl-wrap" style="box-shadow:none; border:none;">
+                        <table><thead><tr><th>#</th><th>ইউজার (ফুল-নেম / @username)</th><th>প্ল্যান</th><th>খরচ</th><th>সময়</th></tr></thead>
+                        <tbody id="coinsVipBody"><tr><td colspan="5" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                    </div>
+                </div>
+
+                <div class="card" style="margin-bottom:14px;">
+                    <h3><i class="fa-solid fa-box-open" style="color:#34D399"></i> 🎁 মিস্ট্রি বক্স — কে খুললো, কত কয়েন পেলো (শেষ ৭ দিন)</h3>
+                    <div class="tbl-wrap" style="box-shadow:none; border:none;">
+                        <table><thead><tr><th>#</th><th>ইউজার (ফুল-নেম / @username)</th><th>কয়েন</th><th>সময়</th></tr></thead>
+                        <tbody id="coinsGiftBody"><tr><td colspan="4" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                    </div>
+                </div>
+
+                <div class="grid g2">
+                    <div class="card">
+                        <h3><i class="fa-solid fa-tv" style="color:#D946EF"></i> 📺 অ্যাড দেখে কয়েন (শেষ ২৪ ঘণ্টা)</h3>
+                        <div class="tbl-wrap" style="box-shadow:none; border:none;">
+                            <table><thead><tr><th>ইউজার</th><th>পয়েন্ট</th><th>সময়</th></tr></thead>
+                            <tbody id="coinsAdcoinBody"><tr><td colspan="3" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                        </div>
+                    </div>
+                    <div class="card">
+                        <h3><i class="fa-solid fa-coins" style="color:#FBBF24"></i> 🪙 কয়েন-খরচ (আনলক) — শেষ ৭ দিন</h3>
+                        <div class="tbl-wrap" style="box-shadow:none; border:none;">
+                            <table><thead><tr><th>ইউজার</th><th>মুভি</th><th>খরচ</th><th>সময়</th></tr></thead>
+                            <tbody id="coinsSpendBody"><tr><td colspan="4" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
             <!-- ═══════════════ 📢 ADS MANAGER ═══════════════ -->
             <section id="sec-ads" class="sec">
                 <h2 class="sec-title"><i class="fa-solid fa-bullhorn"></i> অ্যাডস ম্যানেজার — নরমাল/অ্যাডাল্ট আলাদা পুল, প্যানেল থেকেই ফুল কন্ট্রোল</h2>
@@ -3645,30 +4059,92 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                         <div id="adultPool"><div class="empty">লোড হচ্ছে...</div></div>
                     </div>
                 </div>
-                <!-- ═══ 🆕 মালিকের ১১শ রাউন্ড (স্ক্রিনশট-৬): দুই আলাদা অ্যাড-গেট — মনিটেক আর ডাইরেক্ট লিঙ্ক ═══ -->
+                <!-- ═══ 🆕 মালিকের ১১শ রাউন্ড (স্ক্রিনশট-৬): দুই আলাদা অ্যাড-গেট — মনিটেক আর ডাইরেক্ট লিঙ্ক ═══
+                     🆕 নতুন রাউন্ড (মালিকের হুকুম): "মনিটেক" গেটের নতুন নাম = টেলিগ্রাম মিনি — এখানে যত খুশি
+                     Telegram MiniApp অ্যাড-স্ক্রিপ্ট (Monetag SDK / tads widget — যেকোনো <script>) বসানো যায়;
+                     সাথে 🔁 নতুন অ্যাড-ফ্লো কন্ট্রোল-সুইচ (ON = ডাইরেক্ট-লিঙ্ক থেকে ফিরলে মিনি-অ্যাড → ক্লোজে ফাইল;
+                     মিনি-অ্যাড শেষ হলে পরের স্ক্রিপ্টও চলবে; OFF = আগের নরমাল প্রসেস) -->
                 <div class="grid g2" style="margin-top:14px;">
                     <div class="card">
-                        <h3><i class="fa-solid fa-tv" style="color:#D946EF"></i> মনিটেকের জন্য এই অ্যাডস — Rewarded Interstitial <span class="sub">(আলাদা গেট-১)</span></h3>
+                        <h3><i class="fa-solid fa-tv" style="color:#D946EF"></i> টেলিগ্রাম মিনি অ্যাডস — নরমাল মুভি <span class="sub">(গেট-১ • সবার জন্য)</span></h3>
                         <div class="row" style="justify-content:space-between;">
-                            <div><b style="font-size:14px;">মনিটেক গেট চালু</b><div class="sub">কোড (show_জোন) + মনিটেক ডাইরেক্ট লিঙ্ক একসাথে রোটেশনে ঘোরে</div></div>
+                            <div><b style="font-size:14px;">টেলিগ্রাম মিনি গেট চালু</b><div class="sub">MiniApp স্ক্রিপ্ট (Monetag SDK / tads widget ইত্যাদি) + ডাইরেক্ট লিঙ্ক একসাথে রোটেশনে ঘোরে</div></div>
                             <label class="switch"><input type="checkbox" id="monetagToggle" onchange="saveMonetagToggle(this.checked)"><span class="slider"></span></label>
                         </div>
+                        <!-- 🆕 মালিকের নতুন অ্যাড-ফ্লো কন্ট্রোল (আলাদা প্যানেল-সুইচ): -->
+                        <div class="row" style="margin-top:12px; align-items:center; border:1px solid rgba(217,70,239,.35); border-radius:12px; padding:10px 12px; background:rgba(217,70,239,.07);">
+                            <div style="flex:1;"><b style="font-size:14px;">🔁 নতুন অ্যাড-ফ্লো (মালিকের কন্ট্রোল)</b><div class="sub"><b style="color:#D946EF;">ON</b> = ডাইরেক্ট-লিঙ্ক থেকে ব্যাক আসার সাথে সাথে টেলিগ্রাম-মিনি অ্যাড চলবে (স্ক্রিপ্ট-পুল থেকে র‍্যান্ডম), ইউজার <b>ক্লোজ (✕)</b> করলেই ফাইল পাবে; আর মিনি-অ্যাড (মনিটেক/SDK) চলে শেষ হলেও <b>পরের মিনি-অ্যাড-স্ক্রিপ্ট</b> (যেমন tads) চলবে, তারপর ফাইল। <b style="color:#94A3B8;">OFF</b> = আগের নরমাল প্রসেস — ডাইরেক্ট-লিঙ্ক থেকে ফিরলেই সরাসরি ফাইল, অতিরিক্ত অ্যাড নেই</div></div>
+                            <label class="switch" style="align-self:center;"><input type="checkbox" id="miniFlowToggle" onchange="saveMiniFlow(this.checked)"><span class="slider"></span></label>
+                        </div>
+                        <!-- 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): প্রতি নেটওয়ার্কের আলাদা ON/OFF — যেটা অফ করা হবে শুধু ওটাই আর চলবে না -->
+                        <div class="row" style="margin-top:10px; align-items:center; border:1px solid rgba(74,222,128,.35); border-radius:12px; padding:10px 12px; background:rgba(74,222,128,.07);">
+                            <div style="flex:1;"><b style="font-size:14px;">📺 মনিটেক মিনি-অ্যাড চালু</b><div class="sub">মনিটেক SDK জোন + মনিটেক ডায়রেক্ট লিঙ্ক — সুইচ <b>OFF</b> করলে মনিটেকের কোনো মিনি-অ্যাড আর চলবে না; TADS/অন্য নেটওয়ার্ক নিজের সুইচ মেনে চলবে</div></div>
+                            <label class="switch" style="align-self:center;"><input type="checkbox" id="swMonetagToggle" checked onchange="saveSwMonetag(this.checked)"><span class="slider"></span></label>
+                        </div>
+                        <div class="row" style="margin-top:10px; align-items:center; border:1px solid rgba(56,189,248,.35); border-radius:12px; padding:10px 12px; background:rgba(56,189,248,.07);">
+                            <div style="flex:1;"><b style="font-size:14px;">🎯 TADS (টিএস) মিনি-অ্যাড চালু — নরমাল</b><div class="sub">নরমাল মুভির TADS widget (Placement ID) — সুইচ <b>OFF</b> করলে নরমাল মুভিতে TADS আর চলবে না (মনিটেক চালু থাকলে মনিটেকই চলবে)</div></div>
+                            <label class="switch" style="align-self:center;"><input type="checkbox" id="swTadsToggle" checked onchange="saveSwTads(this.checked)"><span class="slider"></span></label>
+                        </div>
+                        <div class="note">🎲 <b>স্মার্ট-রোটেশন (৩২শ রাউন্ড):</b> ডায়রেক্ট-লিঙ্ক গেট থেকে ফিরলে <b>মাত্র ১টা</b> মিনি-অ্যাড চলবে (মোট ২ অ্যাড — বেশি দিলে ইউজার পালায়): শেষবার মনিটেক দেখে থাকলে এবার TADS, শেষবার TADS হলে এবার মনিটেক — সার্ভার প্রতি ইউজারের আসল হিসাব রাখে (রিলোডেও হারায় না)। ১ম পছন্দের অ্যাড না চললে অন্য নেটওয়ার্ক ফলব্যাক। <b>১৮+ মুভিতে:</b> শুধুই TADS (১৮+) — মনিটেক ১৮+ সাপোর্ট করে না (রিস্ক), পুরোপুরি বাদ। মিনি-অ্যাড ধাপে ডায়রেক্ট লিঙ্ক খোলে না — সব নেটিভ অ্যাড অ্যাপের ভিতরেই।</div>
+                        <!-- 🆕 TADS Widget placement ID — tads.ads.init({placement}) দিয়ে নেটিভ fullscreen-অ্যাড চালাতে লাগে -->
+                        <div class="row" style="margin-top:10px; align-items:center; border:1px solid rgba(56,189,248,.35); border-radius:12px; padding:10px 12px; background:rgba(56,189,248,.07);">
+                            <div style="flex:1; min-width:200px;"><b style="font-size:14px;">🎯 TADS Placement (নরমাল মুভি) ID</b><div class="sub">নরমাল মুভির widget-এর আইডি (যেমন: Movie Box → #14015) — নরমাল মুভির অ্যাডে এই widget চলবে; ১৮+ মুভির জন্য পাশের কার্ডের Adult ID ব্যবহার হবে</div></div>
+                            <input type="text" id="tadsPlacementInp" placeholder="যেমন: 14015" style="width:110px; flex:0 0 auto; text-align:center;">
+                            <button class="btn btn-grad" onclick="saveTadsPlacement()"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
+                        </div>
                         <div class="row" style="margin-top:12px;">
-                            <input type="text" id="monetagCodeInp" placeholder="Monetag Rewarded Interstitial — **পুরো <script ...> ট্যাগটা** পেস্ট করুন (ড্যাশবোর্ড → Get Code); শুধু জোন-নম্বর দিলে স্ট্যান্ডার্ড-ডোমেইন ব্যবহার হয় — অ্যাকাউন্টের SDK-ডোমেইন ভিন্ন হলে পুরো ট্যাগ-ই লাগবে" style="flex:1; min-width:220px;">
-                            <button class="btn btn-grad" onclick="addMonetagCode()"><i class="fa-solid fa-plus"></i> কোড যোগ</button>
+                            <input type="text" id="monetagCodeInp" placeholder="টেলিগ্রাম মিনি অ্যাড-স্ক্রিপ্ট — **পুরো <script ...> ট্যাগটা** পেস্ট করুন। যেকোনো স্ক্রিপ্ট পেজের <head>-এ টপ-লেভেল লোড হয় (TADS-নিয়ম); Monetag SDK-জোন হলে show_<zone>() নেটিভ চলে, tads widget হলে tads.ads.init নেটিভ fullscreen-অ্যাড চলে" style="flex:1; min-width:220px;">
+                            <button class="btn btn-grad" onclick="addMonetagCode()"><i class="fa-solid fa-plus"></i> স্ক্রিপ্ট যোগ</button>
                         </div>
                         <div class="row" style="margin-top:8px;">
                             <input type="text" id="monetagLinkInp" placeholder="মনিটেক ডাইরেক্ট লিঙ্ক — https://..." style="flex:1; min-width:180px;">
                             <button class="btn btn-grad" onclick="addMonetagLink()"><i class="fa-solid fa-plus"></i> লিঙ্ক যোগ</button>
                         </div>
+                        <!-- 🩺 ডায়াগনস্টিক বক্স: মনিটেক-অ্যাড কেন আসছে না — গত ২৪ ঘণ্টার ফেল-কারণের গোনা -->
+                        <div id="monetagDiag" class="note" style="display:none; margin-top:10px; border-color:rgba(56,189,248,.4);"></div>
                         <div id="monetagPool" style="margin-top:10px;"><div class="empty">লোড হচ্ছে...</div></div>
-                        <div class="note">💡 Monetag ড্যাশবোর্ড → Zones → Telegram MiniApp → Rewarded Interstitial-এর কোডটা এখানে দিন (শুধু জোন-নম্বর <b>10919497</b> বা <b>show_10919497</b> দিলেও চলবে; পুরো &lt;script&gt; ট্যাগ পেস্ট করলে সবচেয়ে নির্ভরযোগ্য)। যত খুশি কোড/লিঙ্ক যোগ দিন — রোটেশনে র‍্যান্ডমলি ঘুরবে; × চেপে মুছে ফেলাও যায়।</div>
+                        <div class="note">💡 <b>৩৪শ রাউন্ড (মালিকের হুকুম — প্যানেল-অনলি অ্যাড):</b> এখন <b>শুধু প্যানেলে সেট করা অ্যাডই</b> চলবে — এর বাইরে কোনো হার্ডকোড/সিড অ্যাড নেই; প্যানেল থেকে মুছলে রিস্টার্টেও আর ফিরে আসবে না। TADS widget-স্ক্রিপ্ট পেজের <b>&lt;head&gt;-এ টপ-লেভেলে লোড হয়</b> (TADS-এর অফিসিয়াল নিয়ম) — ফলে অ্যাপ খুললেই TADS-এর <b>signed open</b> জমে → ভেরিফিকেশন পূরণ হলে "Waiting" থেকে Verified হবে। Monetag SDK-জোন পেজ-লোডে অটো-লোড হয় <b>না</b> — নরমাল মুভির মনিটেক-অ্যাড চলার মুহূর্তে লোড হয়ে <b>show_()</b> দিয়ে নেটিভ চলে; TADS <b>tads.ads.init + showAd()</b> দিয়ে নেটিভ ফুলস্ক্রিন-অ্যাড চলে — কোনো আলাদা মিনি-ব্রাউজার লাগে না। 🔞 ১৮+ মুভিতে মনিটেকের কোনো স্ক্রিপ্টই লোড/চলবে না — শুধু TADS (১৮+)। × চেপে যেকোনো এন্ট্রি মুছে ফেলাও যায়। 🩺 TADS অ্যাড না-চলার কারণ ডায়াগনস্টিকে দেখা যাবে (tads_no_placement = Widget ID বসানো হয়নি)।</div>
+                    </div>
+                    <!-- ═══ 🆕 ২৯শ রাউন্ড (মালিকের হুকুম): ১৮+ অ্যাডাল্ট মিনি অ্যাডস — নরমাল কার্ড থেকে সম্পূর্ণ আলাদা ═══
+                         ১৮+ মুভির ডাইরেক্ট-লিঙ্ক/গেট চললে মিনি-অ্যাড এই পুল থেকেই চলবে আর TADS widget
+                         হিসেবে Adult Placement ID (Movie Box Adult #14016) ব্যবহার হবে -->
+                    <div class="card">
+                        <h3><i class="fa-solid fa-fire" style="color:#ff5d7a"></i> ১৮+ অ্যাডাল্ট মিনি অ্যাডস <span class="sub">(শুধু TADS — মনিটেক ১৮+ সাপোর্ট করে না)</span></h3>
+                        <div class="row" style="margin-top:10px; align-items:center; border:1px solid rgba(255,93,122,.35); border-radius:12px; padding:10px 12px; background:rgba(255,93,122,.07);">
+                            <div style="flex:1; min-width:200px;"><b style="font-size:14px;">🎯 TADS Placement (১৮+ অ্যাডাল্ট) ID</b><div class="sub">অ্যাডাল্ট widget-এর আইডি (যেমন: Movie Box Adult → #14016) — ১৮+ মুভির অ্যাডে এই widget চলবে; নরমাল মুভি উপরের কার্ডের ID ব্যবহার করবে</div></div>
+                            <input type="text" id="tadsPlacementAdultInp" placeholder="যেমন: 14016" style="width:110px; flex:0 0 auto; text-align:center;">
+                            <button class="btn btn-grad" onclick="saveTadsPlacementAdult()"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
+                        </div>
+                        <!-- 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): ১৮+ মুভির TADS আলাদা ON/OFF -->
+                        <div class="row" style="margin-top:10px; align-items:center; border:1px solid rgba(255,93,122,.35); border-radius:12px; padding:10px 12px; background:rgba(255,93,122,.07);">
+                            <div style="flex:1;"><b style="font-size:14px;">🎯 TADS (টিএস) মিনি-অ্যাড চালু — ১৮+</b><div class="sub">১৮+ মুভির TADS widget (Adult Placement ID) — সুইচ <b>OFF</b> করলে ১৮+ মুভিতে TADS আর চলবে না; তিনটা সুইচই অফ করলে মিনি-অ্যাড সম্পূর্ণ বন্ধ</div></div>
+                            <label class="switch" style="align-self:center;"><input type="checkbox" id="swTadsAdultToggle" checked onchange="saveSwTadsAdult(this.checked)"><span class="slider"></span></label>
+                        </div>
+                        <div class="row" style="margin-top:12px;">
+                            <input type="text" id="monetagCodeAdultInp" placeholder="১৮+ TADS widget-স্ক্রিপ্ট — **পুরো <script ...> ট্যাগটা** পেস্ট করুন (মনিটেক স্ক্রিপ্ট ১৮+ তে চলবে না)" style="flex:1; min-width:220px;">
+                            <button class="btn btn-grad" onclick="addMonetagCodeAdult()"><i class="fa-solid fa-plus"></i> TADS স্ক্রিপ্ট যোগ</button>
+                        </div>
+                        <div id="adultMiniPool" style="margin-top:10px;"><div class="empty">লোড হচ্ছে...</div></div>
+                        <div class="note">🔞 <b>৩৩শ রাউন্ড (মালিকের হুকুম):</b> ১৮+ মুভিতে মনিটেক <b>একেবারেই চলবে না</b> — মনিটেক ১৮+ কনটেন্ট সাপোর্ট করে না (অ্যাকাউন্ট-রিস্ক)। ১৮+ এ চলবে শুধু <b>TADS (Adult Placement ID)</b> আর <b>১৮+ ডায়রেক্ট লিংক পুল</b> (উপরের কার্ড)। এই কার্ডে শুধু TADS widget-স্ক্রিপ্ট যোগ করা যায় — মনিটেক স্ক্রিপ্ট/লিঙ্ক সার্ভার এখন ১৮+ পুলে নেবেই না।</div>
                     </div>
                     <div class="card">
                         <h3><i class="fa-solid fa-link" style="color:var(--sky)"></i> ডাইরেক্ট লিঙ্কের জন্য এই অ্যাডস <span class="sub">(আলাদা গেট-২)</span></h3>
                         <div class="row" style="justify-content:space-between;">
                             <div><b style="font-size:14px;">ডাইরেক্ট-লিঙ্ক গেট চালু</b><div class="sub">উপরের নরমাল/অ্যাডাল্ট পুলের লিঙ্ক — ১০ সেকেন্ড away-গেট</div></div>
                             <label class="switch"><input type="checkbox" id="directGateToggle" onchange="saveDirectGateToggle(this.checked)"><span class="slider"></span></label>
+                        </div>
+                        <!-- 🌐 ২৬শ রাউন্ড (মালিকের হুকুম): ড্রপডাউন বাদ — সোজা ON/OFF সুইচ।
+                             ON (ডিফল্ট) = মিনি-ব্রাউজার সিস্টেম চালু (ডিভাইস-স্মার্ট: Android-এ অ্যাপের ভিতরে,
+                             iPhone/Mac/পিসিতে সিস্টেম-ব্রাউজারে); OFF = সরাসরি ডিফল্ট ব্রাউজারে (আগের সিস্টেম) -->
+                        <div class="row" style="margin-top:12px; align-items:center;">
+                            <div style="flex:1;"><b style="font-size:14px;">🧩 মিনি-ব্রাউজার সিস্টেম (অ্যাপের ভিতরে অ্যাড)</b><div class="sub">সুইচ ON (ডিফল্ট) = অ্যাড অ্যাপের ভিতরের মিনি-ব্রাউজারে খুলবে — ডিভাইস বুঝে নেবে (Android মোবাইলে ভেতরে, iPhone/Mac/পিসি-ল্যাপটপে সিস্টেম-ব্রাউজারে); সুইচ OFF = সব অ্যাড সরাসরি ডিফল্ট ব্রাউজারে (আগের সিস্টেম)। 🔴 ১৮+ অ্যাড সবসময় ডিফল্ট ব্রাউজারেই খুলবে (ওরা ফ্রেমে রেন্ডার করে না — ইনকাম নিশ্চিত রাখতে)। কাউন্টডাউন-ওভারলে + অটো-ভেরিফাই সব অবস্থায় অক্ষত</div></div>
+                            <label class="switch" style="align-self:center;"><input type="checkbox" id="adBrowserSw" checked onchange="saveBrowserSw(this.checked)"><span class="slider"></span></label>
+                        </div>
+                        <!-- 🔴 ২৭শ রাউন্ড (মালিকের হুকুম): ১৮+ অ্যাডের আলাদা ON/OFF সুইচ —
+                             ON (ডিফল্ট) = মিনি-ব্রাউজার সিস্টেমে (ডিভাইস বুঝে); OFF = সরাসরি ডিফল্ট ব্রাউজারে -->
+                        <div class="row" style="margin-top:12px; align-items:center;">
+                            <div style="flex:1;"><b style="font-size:14px;">🔴 ১৮+ অ্যাড কোথায় খুলবে?</b><div class="sub">সুইচ ON (ডিফল্ট) = ১৮+ অ্যাডও মিনি-ব্রাউজার সিস্টেমে চলবে (ডিভাইস বুঝে নেবে — Android মোবাইলে অ্যাপের ভিতরে, iPhone/Mac/পিসি-ল্যাপটপে সিস্টেম-ব্রাউজারে); সুইচ OFF = ১৮+ অ্যাড সরাসরি ডিফল্ট ব্রাউজারে খুলবে। ফ্রেমে লোড না হলে অ্যাপ নিজেই ১২ সেকেন্ডে বাইরের ব্রাউজারে খুলে দেয় — যে-ই হোক, অ্যাড শো হবেই; কাউন্টডাউন-ওভারলে + অটো-ভেরিফাই সব অবস্থায় অক্ষত</div></div>
+                            <label class="switch" style="align-self:center;"><input type="checkbox" id="adultBrowserSw" checked onchange="saveAdultBrowserSw(this.checked)"><span class="slider"></span></label>
                         </div>
                         <h3 style="margin-top:18px;"><i class="fa-solid fa-coins" style="color:#FBBF24"></i> আনলক-কয়েন সেটিং (মালিকের কন্ট্রোল)</h3>
                         <div class="row" style="margin-top:10px; flex-wrap:wrap; gap:10px;">
@@ -3704,6 +4180,11 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                             <div class="range-val" id="watchWaitVal">5s</div>
                         </div>
                         <div class="sub" style="margin-top:8px;">লগ-চ্যানেল/ব্রডকাস্ট পোস্টের <b>Watch Now</b> গেটে (ফাইলটি প্রস্তুত! → Watch Now) কত সেকেন্ড থাকতে হবে (৫–৬০)। ডিফল্ট ৫ সেকেন্ড — ডাউনলোড গেটের থেকে সম্পূর্ণ আলাদা, যেটাকে ইচ্ছা মতো ৫→১০ করা যাবে।</div>
+                        <!-- 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): Watch Now গেট ON/OFF — সুইচ মালিকের হাতে -->
+                        <div class="row" style="margin-top:12px; align-items:center; border:1px solid rgba(74,222,128,.35); border-radius:12px; padding:10px 12px; background:rgba(74,222,128,.07);">
+                            <div style="flex:1;"><b style="font-size:14px;">🎬 Watch Now গেট চালু (ON/OFF)</b><div class="sub"><b style="color:#4ADE80;">ON</b> (বর্তমানে) = নরমাল প্রসেস — Watch Now ক্লিকে অ্যাড-পেজ (উপরের টাইমার) → শেষ হলে মুভি-পোস্টার। <b style="color:#94A3B8;">OFF</b> = ৫ সেকেন্ডের অ্যাড-পেজ দেখানো হবে না — ইউজার Watch Now ক্লিক করলেই সরাসরি মুভি-পোস্টারে চলে যাবে (ডাউনলোড গেট অপরিবর্তিত)</div></div>
+                            <label class="switch" style="align-self:center;"><input type="checkbox" id="watchGateToggle" checked onchange="saveWatchGate(this.checked)"><span class="slider"></span></label>
+                        </div>
                     </div>
                     <div class="card">
                         <h3><i class="fa-solid fa-layer-group" style="color:var(--ok)"></i> অ্যাড রাউন্ড (প্রতি ফাইলে)</h3>
@@ -3865,6 +4346,22 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 </div>
             </section>
 
+            <!-- ═══════════════ 👑 VIP ম্যানেজার (মালিকের নতুন নির্দেশ — আলাদা VIP সেকশন) ═══════════════
+                 VIP প্ল্যানের দাম এখন প্যানেল থেকেই কন্ট্রোল — এখানে দাম বদলে সেভ করলেই মিনি-অ্যাপের
+                 "VIP কিনুন" লিস্টে সাথে সাথে নতুন দাম চলে আসে (রিস্টার্টেও থাকে, DB settings → vip_plans) -->
+            <section id="sec-vip" class="sec">
+                <h2 class="sec-title"><i class="fa-solid fa-crown"></i> VIP ম্যানেজার — প্ল্যানের দাম নিজের মতো বসান</h2>
+                <div class="note" style="margin-bottom:14px;">💰 <b>যেভাবে কাজ করে:</b> নিচের টেবিলে যেকোনো প্ল্যানের দাম বদলে <b>সেভ</b> চাপুন — মিনি-অ্যাপের কয়েন-প্যানেলের "👑 VIP কিনুন" লিস্টে সাথে সাথেই নতুন দাম দেখা যাবে, কেনার সময়ও ওই দামই কাটবে। প্ল্যানের নামও বদলাতে পারবেন (যেমন "১ দিন (Starter)")। দাম ০ দিলে ওই প্ল্যান ফ্রি হয়ে যাবে।</div>
+                <div class="tbl-wrap">
+                    <table><thead><tr><th>প্ল্যান-কী</th><th>প্ল্যানের নাম (অ্যাপে যা দেখাবে)</th><th>সময়</th><th>দাম (কয়েন)</th></tr></thead>
+                    <tbody id="vipPlansAdminBody"><tr><td colspan="4" class="empty">লোড হচ্ছে...</td></tr></tbody></table>
+                </div>
+                <div class="row" style="margin-top:14px;">
+                    <button class="btn btn-grad" onclick="saveVipPlans()"><i class="fa-solid fa-floppy-disk"></i> 💾 দাম সেভ করুন</button>
+                    <button class="btn btn-ghost" onclick="loadVipPlans()"><i class="fa-solid fa-rotate"></i> রিফ্রেশ</button>
+                </div>
+            </section>
+
             <!-- ═══════════════ 🎬 MOVIES ═══════════════ -->
             <section id="sec-movies" class="sec">
                 <h2 class="sec-title"><i class="fa-solid fa-film"></i> আপলোড করা মুভি</h2>
@@ -3913,12 +4410,139 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 <div class="tbl-wrap"><table><thead><tr><th>সময়</th><th>ধরন</th><th>কনটেন্ট</th><th>পৌঁছেছে / ব্যর্থ</th><th>অ্যাকশন</th></tr></thead>
                 <tbody id="bcastTableBody"><tr><td colspan="5" class="empty">লোড হচ্ছে...</td></tr></tbody></table></div>
             </section>
+
+            <!-- ═══════════════ 🎨 কালার কাস্টমাইজ (মালিকের নতুন নির্দেশ) ═══════════════
+                 মিনি-অ্যাপের প্রত্যেকটা জিনিসের রং এখানে কালার-কোড দিয়ে বদলানো যায় — প্রতিটার পাশে
+                 "সেভ" (বটে সাথে সাথে চেঞ্জ) + "ডিফল্ট" (বর্তমান বটের রং = ডিফল্ট, হুবহু আগেরটা ফিরে আসে)। -->
+            <section id="sec-colors" class="sec">
+                <h2 class="sec-title"><i class="fa-solid fa-palette"></i> কালার কাস্টমাইজ — মিনি-অ্যাপের প্রত্যেকটা জিনিসের রং আপনার হাতে</h2>
+                <div class="note" style="margin-bottom:14px;">🎨 <b>যেভাবে কাজ করে:</b> যে-জিনিসের রং বদলাতে চান তার ঘরে <b>কালার-কোড</b> লিখুন (যেমন <code style="color:var(--sky)">#ff0000</code>) বা পাশের ছোট রঙের বাক্স থেকে বেছে নিন → <b>সেভ</b> চাপুন — মিনি-অ্যাপে সাথে সাথেই রং বদলে যাবে। ভুল রং বসালে ওই সারির <b>ডিফল্ট</b> চাপুন — বটের বর্তমান (আগের) রংই হুবহু ফিরে আসবে। সব একসাথে আগের অবস্থায় নিতে নিচের <b>"সব কালার ডিফল্টে ফিরিয়ে দিন"</b> বাটন।</div>
+                <style>
+                    .color-row { display:flex; align-items:center; gap:10px; padding:10px 12px; background:var(--card2); border:1px solid var(--line); border-radius:12px; margin-bottom:8px; flex-wrap:wrap; }
+                    .color-row .cr-label { flex:1; min-width:180px; font-size:13px; font-weight:700; color:var(--txt); }
+                    .color-row .cr-swatch { width:30px; height:30px; border-radius:9px; border:2px solid rgba(255,255,255,.25); flex-shrink:0; box-shadow:0 2px 8px rgba(0,0,0,.4); }
+                    .color-row input[type=color] { width:38px; height:34px; border:none; background:none; cursor:pointer; padding:0; }
+                    .color-row input[type=text] { width:118px; font-family:Consolas,monospace; font-size:12.5px; padding:8px 10px; }
+                    .color-group { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px 16px; margin-bottom:14px; }
+                    .color-group h3 { font-size:13px; color:#fff; margin-bottom:10px; display:flex; align-items:center; gap:8px; }
+                    .color-group h3 span.cg-cnt { font-size:10.5px; color:var(--mut); font-weight:700; margin-left:auto; }
+                    .cr-def { font-size:10px; color:var(--mut); font-weight:700; margin-top:2px; }
+                </style>
+                <div id="themeColorGroups"><div class="empty">লোড হচ্ছে...</div></div>
+                <div class="row" style="margin-top:6px;">
+                    <button class="btn btn-del" onclick="themeResetAll()"><i class="fa-solid fa-rotate-left"></i> সব কালার ডিফল্টে ফিরিয়ে দিন</button>
+                    <button class="btn btn-ghost" onclick="loadThemeColors()"><i class="fa-solid fa-rotate"></i> রিফ্রেশ</button>
+                </div>
+                <div class="note" style="margin-top:12px;">💡 <b>কালার-কোড কোথায় পাবেন?</b> Google-এ "color picker" লিখলেই যেকোনো রং বেছে কোড কপি করা যায়। ৩-অক্ষরের ছোট কোডও চলে (যেমন <code style="color:var(--sky)">#f00</code> = লাল)। সেভ করার পর ইউজারের অ্যাপে রং আসতে সাধারণত ১ মিনিটের মতো লাগে (অ্যাপ আবার খুললেই নতুন রং)।</div>
+                <script>
+                    /* ═══ 🎨 কালার-কাস্টমাইজ JS — গ্রুপ/ডিফল্ট কনফিগ Python-এর THEME_COLOR_DEFAULTS-এর সেম ═══ */
+                    const THEME_GROUPS = [
+                        {name:'🎬 ওয়েলকাম স্ক্রিন (অ্যাপ খুললে যে অ্যানিমেশন আসে)', keys:[
+                            {k:'welcome_brand', l:"'Movie Box' বড় লেখা (অ্যানিমেটেড)", d:'#A78BFA'},
+                            {k:'welcome_sub', l:"'মুভি বক্স জগতে স্বাগতম' লেখা", d:'#CBD5E1'}]},
+                        {name:'🏠 হোম ও ক্যাটাগরি', keys:[
+                            {k:'cat_active', l:'ক্যাটাগরি সিলেক্ট-চিপ (যেটা চাপা হয়ে আছে)', d:'#8B5CF6'},
+                            {k:'cat_border', l:'ক্যাটাগরি চিপের বর্ডার', d:'#A78BFA'},
+                            {k:'cat_text', l:'ক্যাটাগরি চিপের লেখা', d:'#E2E8F0'},
+                            {k:'nav_active', l:'নিচের নেভ-বারের সিলেক্ট-আইকন', d:'#22D3EE'}]},
+                        {name:'🎞 মুভি কার্ড (হোম + ক্যাটাগরি + Recently Added)', keys:[
+                            {k:'title', l:'মুভির টাইটেল (কার্ডের নিচের লেখা)', d:'#F8FAFC'},
+                            {k:'date_text', l:"'কতক্ষণ আগে • তারিখ' লেখা (যেমন 2 days ago)", d:'#A5B4FC'},
+                            {k:'view_icon', l:'👁 ভিউ আইকন + সংখ্যা (কার্ডে)', d:'#f59e0b'},
+                            {k:'like_icon', l:'❤️ লাইক আইকন + সংখ্যা (কার্ডে)', d:'#f59e0b'},
+                            {k:'dub_badge', l:"পোস্টারের 'Hindi Dubbed' ব্যাজ", d:'#F1EFFB'},
+                            {k:'quality_pill', l:'কোয়ালিটি পিল লেখা (480p/720p/1080p)', d:'#FFFFFF'},
+                            {k:'new_badge', l:"নতুন আপলোডের 'NEW' ব্যাজ", d:'#f59e0b'}]},
+                        {name:'📰 সেকশন হেডার', keys:[
+                            {k:'recently_head', l:"'Recently Added' হেডার লেখা", d:'#FFFFFF'},
+                            {k:'recently_icon', l:"'Recently Added' হেডার আইকন", d:'#ff4b2b'},
+                            {k:'trending_head', l:'ট্রেন্ডিং হেডার লেখা', d:'#FBD38D'},
+                            {k:'trending_icon', l:'ট্রেন্ডিং হেডার আইকন', d:'#F59E0B'}]},
+                        {name:'📅 আপকামিং ফিচার', keys:[
+                            {k:'upcoming_head', l:"'আপকামিং মুভি' হেডার লেখা", d:'#22D3EE'},
+                            {k:'upcoming_btn', l:'আপকামিং Alert বাটন', d:'#22D3EE'}]},
+                        {name:'❤️ ডিটেইল পেজ — লাইক + ভিউ + শেয়ার বক্স', keys:[
+                            {k:'detail_like', l:'❤️ লাইক চিপ', d:'#f87171'},
+                            {k:'detail_view', l:'👁 ভিউ চিপ', d:'#f59e0b'},
+                            {k:'detail_share', l:'🔗 শেয়ার চিপ', d:'#4ade80'}]},
+                        {name:'🔘 বাটন ও হেডার', keys:[
+                            {k:'watch_btn', l:"পিন-স্লাইডারের 'Watch' বাটন", d:'#8B5CF6'},
+                            {k:'request_btn', l:"হেডারের 'Request' বাটন", d:'#8B5CF6'},
+                            {k:'logo', l:"হেডারের 'Movie Box' লোগো", d:'#A78BFA'}]}
+                    ];
+                    let themeCur = {};
+                    const _hexOk = (v) => /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test((v || '').trim());
+                    async function loadThemeColors() {
+                        try {
+                            const res = await fetch('/api/admin/theme-colors'); const d = await res.json();
+                            if (!d.ok) { showToast('কালার-লিস্ট আনা গেল না', false); return; }
+                            themeCur = d.colors || {};
+                            const wrap = document.getElementById('themeColorGroups');
+                            wrap.innerHTML = THEME_GROUPS.map(g => {
+                                const rows = g.keys.map(it => {
+                                    const cur = themeCur[it.k] || it.d;
+                                    const changed = (themeCur[it.k] && themeCur[it.k].toLowerCase() !== it.d.toLowerCase());
+                                    return `<div class="color-row" data-key="${it.k}">
+                                        <span class="cr-swatch" id="sw-${it.k}" style="background:${cur}"></span>
+                                        <div class="cr-label">${it.l}<div class="cr-def">ডিফল্ট: ${it.d}${changed ? ' • এখন বদলানো আছে: ' + cur : ''}</div></div>
+                                        <input type="color" id="cp-${it.k}" value="${cur}" oninput="document.getElementById('tx-${it.k}').value=this.value">
+                                        <input type="text" id="tx-${it.k}" value="${cur}" oninput="document.getElementById('cp-${it.k}').value=/^#[0-9a-fA-F]{6}$/.test(this.value)?this.value:document.getElementById('cp-${it.k}').value">
+                                        <button class="btn btn-grad btn-mini" onclick="themeSave('${it.k}')">সেভ</button>
+                                        <button class="btn btn-ghost btn-mini" onclick="themeReset('${it.k}')">ডিফল্ট</button>
+                                    </div>`;
+                                }).join('');
+                                return `<div class="color-group"><h3>${g.name}<span class="cg-cnt">${g.keys.length}টি রং</span></h3>${rows}</div>`;
+                            }).join('');
+                        } catch(e) { showToast('কালার-লিস্ট আনা গেল না', false); }
+                    }
+                    async function themeSave(key) {
+                        const v = (document.getElementById('tx-' + key).value || '').trim();
+                        if (!_hexOk(v)) { showToast('⚠️ ভুল কালার-কোড! যেমন: #ff0000', false); return; }
+                        try {
+                            const res = await fetch('/api/admin/theme-colors', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({colors:{[key]: v}}) });
+                            const d = await res.json();
+                            if (d.ok) {
+                                themeCur = d.colors || {};
+                                const sw = document.getElementById('sw-' + key); if (sw) sw.style.background = v;
+                                showToast('✅ কালার সেভ হয়েছে — ইউজারের অ্যাপে সাথে সাথেই বদলে যাবে!', true);
+                            } else showToast('সেভ হয়নি — আবার চেষ্টা করুন', false);
+                        } catch(e) { showToast('সেভ হয়নি — নেটওয়ার্ক চেক করুন', false); }
+                    }
+                    async function themeReset(key) {
+                        const item = THEME_GROUPS.flatMap(g => g.keys).find(i => i.k === key);
+                        if (!item) return;
+                        try {
+                            const res = await fetch('/api/admin/theme-colors', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({colors:{[key]: item.d}}) });
+                            const d = await res.json();
+                            if (d.ok) {
+                                themeCur = d.colors || {};
+                                const sw = document.getElementById('sw-' + key); if (sw) sw.style.background = item.d;
+                                const cp = document.getElementById('cp-' + key); if (cp) cp.value = item.d;
+                                const tx = document.getElementById('tx-' + key); if (tx) tx.value = item.d;
+                                showToast('↩️ ডিফল্টে ফিরে গেছে — বটের আগের রংই চলবে', true);
+                            } else showToast('রিসেট হয়নি', false);
+                        } catch(e) { showToast('রিসেট হয়নি — নেটওয়ার্ক চেক করুন', false); }
+                    }
+                    async function themeResetAll() {
+                        if (!confirm('সব কালার ডিফল্টে (বটের বর্তমান রং) ফিরিয়ে দেওয়া হবে — নিশ্চিত?')) return;
+                        try {
+                            const res = await fetch('/api/admin/theme-colors', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({reset_all:true}) });
+                            const d = await res.json();
+                            if (d.ok) { themeCur = {}; loadThemeColors(); showToast('↩️ সব কালার ডিফল্টে ফিরে গেছে', true); }
+                            else showToast('রিসেট হয়নি', false);
+                        } catch(e) { showToast('রিসেট হয়নি — নেটওয়ার্ক চেক করুন', false); }
+                    }
+                </script>
+            </section>
         </main>
 
-        <!-- Edit Modal -->
-        <div id="editModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.7); z-index:2000; align-items:center; justify-content:center;">
-            <div style="background:var(--card); padding:24px; border-radius:16px; width:92%; max-width:420px; border:1px solid var(--line);">
-                <h3 style="color:var(--acc); margin-bottom:16px;"><i class="fa-solid fa-pen"></i> মুভি এডিট</h3>
+        <!-- Edit Modal — 🛠 মালিকের নতুন নির্দেশ: মোডালের ভেতরটা এখন স্ক্রলযোগ্য বক্স (টেনে উপরে-নিচে যাওয়া যায়),
+             আর "সেভ / বাতিল" বাটন নিচে স্টিকি থাকে — স্ক্রল করলেও কখনো চোখের আড়ালে যাবে না -->
+        <div id="editModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.7); z-index:2000; align-items:center; justify-content:center; padding:12px;">
+            <div style="background:var(--card); border-radius:16px; width:100%; max-width:420px; border:1px solid var(--line); display:flex; flex-direction:column; max-height:calc(100vh - 24px); max-height:calc(100dvh - 24px); overflow:hidden;">
+                <h3 style="color:var(--acc); margin:0; padding:18px 24px 12px 24px; flex-shrink:0;"><i class="fa-solid fa-pen"></i> মুভি এডিট</h3>
+                <!-- 🛠 স্ক্রলযোগ্য বডি: সব ফিল্ড একসাথে না দেখালেও টেনে উপরে-নিচে দেখা যাবে -->
+                <div style="flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:0 24px 10px 24px;">
                 <input type="hidden" id="editId">
                 <div style="margin-bottom:12px;"><label style="display:block; font-size:12px; color:var(--mut); margin-bottom:5px;">টাইটেল</label><input type="text" id="editTitle" style="width:100%;"></div>
                 <div style="margin-bottom:12px;"><label style="display:block; font-size:12px; color:var(--mut); margin-bottom:5px;">পোস্টার File ID</label><input type="text" id="editPhoto" style="width:100%;" placeholder="নতুন Telegram File ID"></div>
@@ -3944,7 +4568,18 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     </select></div>
                 <!-- 🗑️ সাল ইনপুট সরানো হয়েছে (মালিকের নির্দেশ — সাল টাইটেলেই থাকে) -->
                 <div style="margin-bottom:16px;"><label style="display:block; font-size:12px; color:var(--mut); margin-bottom:5px;">ক্যাটাগরি (কমা দিয়ে)</label><input type="text" id="editCategories" style="width:100%;" placeholder="Action, Thriller"></div>
-                <div class="row">
+                <!-- 🔧 ফাইল-রিপ্লেস বক্স (মালিকের নতুন /qualitychange সিস্টেম): ভুল কোয়ালিটির ফাইল ঠিক করা —
+                     বটে কোড নিয়ে এখানে বসালে সেভ করলেই পুরনো ভুল ফাইল অটোমেটিক নতুন ফাইলে বদলে যায়;
+                     🛠 মালিকের নির্দেশ: বক্সটা ছোট করা হয়েছে — বড় "কীভাবে" গাইড এখন টেপ করলেই খুলবে/বন্ধ হবে -->
+                <div style="margin-bottom:14px; border:1.5px dashed rgba(56,189,248,.55); background:rgba(56,189,248,.06); padding:10px 12px; border-radius:12px;">
+                    <label style="display:block; font-size:12px; color:#7DD3FC; margin-bottom:6px; font-weight:800;">📁 ফাইল রিপ্লেস — ভুল ফাইল ঠিক করুন (বটের /qualitychange কোড এখানে — একাধিক হলে স্পেস/কমা দিন)</label>
+                    <input type="text" id="editReplaceCode" style="width:100%;" placeholder="যেমন: QC-1A2B3C QC-4D5E6F (একাধিক কোড স্পেস দিয়ে)">
+                    <div style="font-size:11px; margin-top:6px;"><span onclick="toggleQcHelp()" style="color:#7DD3FC; font-weight:700; cursor:pointer; user-select:none;">💡 কীভাবে কোড পাবেন? <b>(টেপ করুন)</b></span></div>
+                    <div id="qcHelpBox" style="display:none; font-size:11px; color:var(--mut); margin-top:6px; line-height:1.7;">বটে <b>/qualitychange</b> দিন → মুভির টাইটেল দিন (নাম+সাল দিলেও ডিটেক্ট হবে, যেমন "রামায়ণ 2026") → সঠিক ফাইলগুলো <b>একসাথে</b> শেয়ার করুন (কোয়ালিটি অটো-ডিটেক্ট, একসাথে ৩-১০টাও চলবে) → শেষ ফাইলের ~৮ সেকেন্ড পর বট <b>নিজে থেকেই</b> প্রতিটা কোয়ালিটির আলাদা কোড দিব (কোনো বাটন নেই) → কোড(গুলো) এখানে বসিয়ে <b>সেভ</b> চাপুন। যে কোয়ালিটির কোড বসাবেন, সেই কোয়ালিটির পুরনো ফাইল অটোমেটিক বদলে যাবে (নতুন কোয়ালিটি হলে যোগ হবে) — ইউজার এখন থেকে আসল ফাইলই পাবে।</div>
+                </div>
+                </div>
+                <!-- 🛠 স্টিকি ফুটার: সেভ/বাতিল বাটন স্ক্রল-বডির বাইরে — স্ক্রল করলেও সবসময় নিচে দেখা যায় -->
+                <div class="row" style="flex-shrink:0; margin:10px 24px 16px 24px;">
                     <button class="btn btn-grad" style="flex:1;" onclick="saveMovieEdit()"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
                     <button class="btn btn-ghost" style="flex:1;" onclick="document.getElementById('editModal').style.display='none'">বাতিল</button>
                 </div>
@@ -3954,6 +4589,8 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
 
         <script>
             function showToast(msg, ok) { const t = document.getElementById('toast'); t.innerText = msg; t.className = 'toast show ' + (ok ? 'ok' : 'err'); setTimeout(() => t.classList.remove('show'), 2600); }
+            /* 🛠 ফাইল-রিপ্লেস বক্সের "কীভাবে কোড পাবেন?" গাইড টগল — এডিট-মোডাল ছোট রাখতে ডিফল্টে বন্ধ থাকে */
+            function toggleQcHelp() { const b = document.getElementById('qcHelpBox'); if (b) b.style.display = (b.style.display === 'none') ? 'block' : 'none'; }
             function showTab(name, btn) {
                 document.querySelectorAll('.sec').forEach(s => s.classList.remove('active'));
                 document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -3968,6 +4605,10 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 if (name === 'schedule') loadSchedule();  // ⏰ শিডিউল ট্যাব খুললেই লোড (মালিকের নতুন শিডিউল-সিস্টেম)
                 if (name === 'live') loadLiveStats();  // 📊 ১১শ রাউন্ড: লাইভ-স্ট্যাট ট্যাব
                 if (name === 'manage') { fetchFunnel(); loadActivity(); }  // 🛠 ম্যানেজমেন্ট: ভিউয়ার + অ্যাক্টিভিটি-রেকর্ড
+                if (name === 'vip') loadVipPlans();  // 👑 VIP ট্যাব খুললেই প্ল্যানের দাম লোড (মালিকের নতুন সেকশন)
+                if (name === 'coins') { loadCoins(); if (!coinsTickTimer) coinsTickTimer = setInterval(loadCoins, 60000); }  // 🆕 কয়েন ট্যাব: ৬০ সেকেন্ডে অটো-রিফ্রেশ
+                else { if (coinsTickTimer) { clearInterval(coinsTickTimer); coinsTickTimer = null; } }
+                if (name === 'colors') loadThemeColors();  // 🎨 কালার ট্যাব খুললেই সেভ করা রংগুলো লোড (মালিকের নতুন নির্দেশ)
             }
 
             /* ═══ 🛠 ম্যানেজমেন্ট — ইউজার-অ্যাক্টিভিটি রেকর্ড (মালিকের নতুন নির্দেশ) ═══
@@ -4031,6 +4672,52 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     _actData = d;
                     _renderActivity(d);
                 } catch(e) { showToast('❌ অ্যাক্টিভিটি লোড ব্যর্থ', false); }
+            }
+
+            /* ═══ 🆕 🪙 কয়েন ট্যাব (মালিকের নতুন নির্দেশ) ═══
+               কয়েনের যত সিস্টেম সবগুলোর রেকর্ড এক জায়গায় — ডেইলি চেক-ইন (১ দিনের, উপরে),
+               VIP (৭ দিনের, নিচে), মিস্ট্রি বক্স (কে কত কয়েন পেলো), অ্যাড-কয়েন, কয়েন-খরচ।
+               সব রেকর্ডে ফুল-নেম + @username; ট্যাব খোলা থাকলে প্রতি ৬০ সেকেন্ডে অটো-রিফ্রেশ। */
+            let coinsTickTimer = null;
+            /* 🔢 বাংলা-ডিজিট হেল্পার (অ্যাডমিন প্যানেলে আগে ছিল না — কয়েন-ট্যাবের জন্য যোগ) */
+            function bnNum(n) { try { const m = {'0':'০','1':'১','2':'২','3':'৩','4':'৪','5':'৫','6':'৬','7':'৭','8':'৮','9':'৯'}; return String(n).replace(/[0-9]/g, function(d) { return m[d]; }); } catch(e) { return String(n); } }
+            function _coinsUserCell(r) {
+                const _u = r.username ? '<span style="color:var(--acc2); cursor:pointer;" onclick="navigator.clipboard && navigator.clipboard.writeText(\'@' + r.username + '\')" title="কপি করুন">@' + r.username + '</span>' : '<small style="color:var(--mut)">Unknown</small>';
+                const _n = (r.name || 'User');
+                const _uidLink = r.uid ? ' <a href="https://t.me/user?ids=' + r.uid + '" target="_blank" style="font-size:10px; color:var(--mut); text-decoration:none;">ID ' + r.uid + '</a>' : '';
+                return '<strong>' + _n + '</strong><br><small>' + _u + '</small>' + _uidLink;
+            }
+            function _coinsTime(iso) { try { return new Date(iso).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short'}); } catch(e) { return '—'; } }
+            function _coinsFill(tbodyId, rows, cols, rowFn) {
+                const tb = document.getElementById(tbodyId); if (!tb) return;
+                if (!rows || !rows.length) { tb.innerHTML = '<tr><td colspan="' + cols + '" class="empty">এই সময়ে কোনো রেকর্ড নেই</td></tr>'; return; }
+                tb.innerHTML = rows.map(function(r, i) { return '<tr><td>' + (i + 1) + '</td>' + rowFn(r) + '</tr>'; }).join('');
+            }
+            async function loadCoins() {
+                try {
+                    const res = await fetch('/api/admin/coins'); const d = await res.json(); if (!d || !d.ok) return;
+                    const bonus = d.bonus || [], vip = d.vip || [], gift = d.gift || [], adcoin = d.adcoin || [], spend = d.spend || [];
+                    // 📅 ডেইলি চেক-ইন (১ দিনের লিস্ট — উপরে): #, ইউজার, পয়েন্ট, সময়
+                    _coinsFill('coinsBonusBody', bonus, 4, function(r) {
+                        return '<td>' + _coinsUserCell(r) + '</td><td><b style="color:#4ADE80;">+' + bnNum(r.coins || 0) + '</b></td><td><small>' + _coinsTime(r.at) + '</small></td>';
+                    });
+                    // 👑 VIP (৭ দিনের লিস্ট — নিচে): #, ইউজার, প্ল্যান, খরচ, সময়
+                    _coinsFill('coinsVipBody', vip, 5, function(r) {
+                        return '<td>' + _coinsUserCell(r) + '</td><td>' + (r.detail || 'VIP') + '</td><td><b style="color:#FBBF24;">-' + bnNum(r.coins || 0) + '</b></td><td><small>' + _coinsTime(r.at) + '</small></td>';
+                    });
+                    // 🎁 মিস্ট্রি বক্স: #, ইউজার, কয়েন, সময়
+                    _coinsFill('coinsGiftBody', gift, 4, function(r) {
+                        return '<td>' + _coinsUserCell(r) + '</td><td><b style="color:#4ADE80;">+' + bnNum(r.coins || 0) + '</b></td><td><small>' + _coinsTime(r.at) + '</small></td>';
+                    });
+                    // 📺 অ্যাড দেখে কয়েন (২৪ ঘণ্টা): ইউজার, পয়েন্ট, সময়
+                    _coinsFill('coinsAdcoinBody', adcoin, 3, function(r) {
+                        return '<td>' + _coinsUserCell(r) + '</td><td><b style="color:#4ADE80;">+' + bnNum(r.coins || 0) + '</b></td><td><small>' + _coinsTime(r.at) + '</small></td>';
+                    });
+                    // 🪙 কয়েন-খরচ (৭ দিন): ইউজার, মুভি, খরচ, সময়
+                    _coinsFill('coinsSpendBody', spend, 4, function(r) {
+                        return '<td>' + _coinsUserCell(r) + '</td><td>' + (r.detail || '—') + '</td><td><b style="color:#F87171;">-' + bnNum(r.coins || 0) + '</b></td><td><small>' + _coinsTime(r.at) + '</small></td>';
+                    });
+                } catch(e) {}
             }
 
             /* ═══ 📊 STATS + FUNNEL ═══ */
@@ -4114,6 +4801,8 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 // 🆕 ১১শ রাউন্ড: দুই গেটের সুইচ + কয়েন-সেটিং + মনিটেক-পুল
                 document.getElementById('monetagToggle').checked = !!(d.monetag && d.monetag.enabled);
                 document.getElementById('directGateToggle').checked = d.direct_ads_enabled !== false;
+                // 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): Watch Now গেট ON/OFF
+                document.getElementById('watchGateToggle').checked = d.watch_gate_enabled !== false;
                 document.getElementById('coinPerQualityInp').value = d.coin_per_quality || 10;
                 document.getElementById('adcoinRewardInp').value = d.adcoin_reward || 5;
                 document.getElementById('adcoinDailyInp').value = d.adcoin_daily || 3;
@@ -4165,13 +4854,23 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 tb.innerHTML = schedRows.map(function(s) {
                     const wait = s.status === 'waiting';
                     const act = s.action === 'bcast' ? '🚀 ব্রডকাস্ট + লগ' : '📝 শুধু লগ';
-                    const st = wait ? '<span class="badge b-blue">⏳ অপেক্ষমাণ</span>' : '<span class="badge b-green">✅ পাবলিশড</span>';
+                    /* 🆕 পাবলিশড-আইটেমেও লগ-পোস্টের ফল দেখাবে — ব্যর্থ হলে ⚠️ লাল ব্যাজ + সমাধান-ইঙ্গিত +
+                       🔁 লগ-আবার বাটন (অটো-রিট্রাই ওয়ার্কার প্রতি ৫ মিনিটে নিজেও চেষ্টা করে — সফল হলে ব্যাজ সবুজ) */
+                    const _hint = (s.log_err ? _logHintClient(String(s.log_err)) : '');
+                    const st = wait ? '<span class="badge b-blue">⏳ অপেক্ষমাণ</span>'
+                                    : (s.log_ok === false
+                                        ? '<span class="badge b-red" title="' + _esc(String(s.log_err || '')) + '">⚠️ লগ-পোস্ট ব্যর্থ</span>' + (_hint ? '<div style="font-size:10.5px; color:#FCA5A5; margin-top:3px; max-width:230px; line-height:1.4;">💡 ' + _hint + '</div>' : '')
+                                        : (s.log_fixed_at ? '<span class="badge b-green">✅ পাবলিশড (লগ পরে সফল)</span>' : '<span class="badge b-green">✅ পাবলিশড</span>'));
                     const cd = wait ? '<b style="color:#C4B5FD;">' + _fmtSchedRemain(s.remaining_sec) + '</b> <small style="color:var(--mut)">(সেট: ' + s.minutes + ' মিনিট)</small>' : (s.published_at ? '<small style="color:var(--mut)">পাবলিশ: ' + new Date(s.published_at).toLocaleString() + '</small>' : '—');
+                    /* 🆕 মালিকের নির্দেশ: পাবলিশড রেকর্ডেও ডিলিট বাটন — ৭-দিন অটো-ক্লিনের অপেক্ষা
+                       না করে নিজের থেকে মুছে ফেলা যাবে; অপেক্ষমাণ আইটেমে টাইম-বদল + এখনই-পাবলিশ + বাতিল;
+                       লগ-ফেলড আইটেমে 🔁 লগ-আবার বাটন */
+                    const _logBtn = (!wait && s.log_ok === false) ? '<button class="btn btn-grad btn-mini" onclick="schedLogRetry(\'' + s._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-rotate-right"></i> লগ আবার</button>' : '';
                     const ctl = wait
                         ? '<button class="btn btn-ghost btn-mini" onclick="schedTime(\'' + s._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-clock"></i> টাইম বদলান</button>' +
                           '<button class="btn btn-grad btn-mini" onclick="schedPublish(\'' + s._id + '\')" style="margin-right:6px;">▶ এখনই পাবলিশ</button>' +
                           '<button class="btn btn-del btn-mini" onclick="schedDelete(\'' + s._id + '\')">🗑 বাতিল</button>'
-                        : '<small style="color:var(--mut)">—</small>';
+                        : _logBtn + '<button class="btn btn-del btn-mini" onclick="schedDelete(\'' + s._id + '\')">🗑 ডিলিট</button>';
                     return '<tr>' +
                         '<td><strong>' + (s.title || '') + '</strong></td>' +
                         '<td><small>' + (s.quals && s.quals.length ? s.quals.join(', ') : 'HD') + '</small></td>' +
@@ -4192,9 +4891,23 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 try { const res = await fetch('/api/admin/schedule/publish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id }) });
                     const d = await res.json(); if (d.ok) { showToast(d.log_ok ? '✅ পাবলিশ হয়ে গেছে! লগ পোস্টও হয়েছে' : '⚠️ পাবলিশ হয়েছে, কিন্তু লগ পোস্ট ব্যর্থ: ' + (d.log_err || ''), d.log_ok); loadSchedule(); } else showToast('❌ ' + (d.msg || 'পাবলিশ হয়নি'), false); } catch(e) { showToast('❌ এরর', false); } }
             // 🗑 শিডিউল বাতিল
-            async function schedDelete(id) { if (!confirm('🗑 এই শিডিউলটা বাতিল করবেন?')) return;
+            async function schedDelete(id) { if (!confirm('🗑 এই শিডিউল-রেকর্ডটা ডিলিট করবেন? (পাবলিশড হলে শুধু রেকর্ডটা মুছবে — পোস্ট গেছে থাকবে)')) return;
                 try { const res = await fetch('/api/admin/schedule/' + id, { method: 'DELETE' }); const d = await res.json();
                     if (d.ok) { schedRows = schedRows.filter(x => x._id !== id); renderSchedule(); showToast('🗑️ শিডিউল বাতিল হয়েছে', true); } else showToast('❌ ' + (d.msg || 'বাতিল হয়নি'), false); } catch(e) { showToast('❌ এরর', false); } }
+            /* 🩺 লগ-ফেল-এরর থেকে ছোট ইঙ্গিত (সার্ভারের _log_err_hint এর ক্লায়েন্ট-ভার্সন — প্যানেলে সাথে সাথে দেখায়) */
+            function _esc(x) { return String(x == null ? '' : x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+            function _logHintClient(e) { e = String(e || '').toLowerCase();
+                if (e.indexOf('chat not found') > -1 || e.indexOf('chat_id is empty') > -1) return 'লগ-চ্যানেল পাওয়া যাচ্ছে না — চ্যানেল থেকে একটা মেসেজ ফরোয়ার্ড করে /setlogchannel দিন';
+                if (e.indexOf('not enough rights') > -1 || (e.indexOf('admin') > -1 && e.indexOf('required') > -1) || e.indexOf('chat_admin') > -1) return 'বটের অ্যাডমিন-পারমিশন নেই — লগ-চ্যানেলে বটকে অ্যাডমিন বানান';
+                if (e.indexOf('kicked') > -1 || e.indexOf('blocked') > -1) return 'বট চ্যানেল থেকে বাদ পড়েছে — আবার যোগ করুন';
+                if (e.indexOf('flood') > -1 || e.indexOf('retry after') > -1) return 'ফ্লাড-লিমিট — কিছুক্ষণ পরে অটো-রিট্রাই হবে';
+                if (e.indexOf('file') > -1 && (e.indexOf('identifier') > -1 || e.indexOf('invalid') > -1)) return 'পোস্টার-ফাইল মান্য নয় — মুভি এডিট করে নতুন পোস্টার দিন';
+                if (e.indexOf('timeout') > -1 || e.indexOf('network') > -1 || e.indexOf('connection') > -1) return 'নেটওয়ার্ক-ঝিমকা — প্রতি ৫ মিনিটে অটো-রিট্রাই হবে';
+                return 'নিচের 🔁 লগ আবার বাটনে চাপুন — অটো-রিট্রাইও চলছে'; }
+            /* 🔁 ফেলড লগ-পোস্ট এখনই আবার চালাও (অটো-রিট্রাই ওয়ার্কারও ৫ মিনিটে চেষ্টা করতে থাকে) */
+            async function schedLogRetry(id) { if (!confirm('🔁 লগ-পোস্ট এখনই আবার চেষ্টা করবেন?')) return;
+                try { const res = await fetch('/api/admin/schedule/logretry', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: id }) });
+                    const d = await res.json(); if (d.ok) { showToast(d.log_ok ? '✅ লগ-পোস্ট সফল! চ্যানেলে চলে গেছে' : '⚠️ আবারও ব্যর্থ: ' + (d.err || '') + (d.hint ? '\n💡 ' + d.hint : ''), d.log_ok); loadSchedule(); } else showToast('❌ ' + (d.msg || 'ব্যর্থ'), false); } catch(e) { showToast('❌ এরর', false); } }
             function renderPool(elId, links, pool) {
                 const el = document.getElementById(elId);
                 if (!links.length) { el.innerHTML = '<div class="empty">পুল খালি — উপরে লিংক যোগ করুন</div>'; return; }
@@ -4228,30 +4941,101 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     const d = await res.json(); if (d.ok) showToast('✅ গেট সেটিংস সেভ হয়েছে — এখনই সব ইউজারের জন্য চালু', true); else showToast('❌ ব্যর্থ', false);
                 } catch(e) { showToast('❌ এরর', false); } }
 
+            /* 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): Watch Now গেট ON/OFF —
+               ON = নরমাল প্রসেস (অ্যাড-পেজ → পোস্টার); OFF = Watch Now ক্লিকেই সরাসরি পোস্টার */
+            async function saveWatchGate(on) { try {
+                const res = await fetch('/api/admin/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({watch_gate_enabled: !!on}) });
+                const d = await res.json(); if (d.ok) showToast(on ? '🎬 Watch Now গেট চালু — নরমাল প্রসেস (অ্যাড-পেজ → পোস্টার)' : '🚫 Watch Now গেট বন্ধ — Watch Now ক্লিকেই সরাসরি মুভি-পোস্টার', true); else showToast('❌ ব্যর্থ', false);
+            } catch(e) { showToast('❌ এরর', false); } }
+
             /* ═══ 🆕 ১১শ রাউন্ড: মনিটেক-ম্যানেজার + ডাইরেক্ট-গেট সুইচ + কয়েন-সেটিং + লাইভ-স্ট্যাট ═══ */
             function _escAdmin(s) { return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
             async function fetchMonetag() { try {
                 const res = await fetch('/api/admin/monetag'); const d = await res.json(); if (!d.ok) return;
                 const el = document.getElementById('monetagPool');
-                if (!(d.entries || []).length) { el.innerHTML = '<div class="empty">পুল খালি — উপরে কোড/লিঙ্ক যোগ করুন (রোটেশনে ঘুরবে)</div>'; return; }
-                el.innerHTML = d.entries.map(function(e) {
+                const _sw = document.getElementById('adBrowserSw');  /* 🧩 ২৬শ রাউন্ড: মিনি-ব্রাউজার ON/OFF সুইচ */
+                if (_sw) _sw.checked = (d.open_mode !== 'external');  /* OFF = external (আগের সিস্টেম), ON = মিনি-ব্রাউজার (auto/inapp) */
+                const _asw = document.getElementById('adultBrowserSw');  /* 🔴 ২৭শ রাউন্ড: ১৮+ অ্যাডের নিজস্ব সুইচ */
+                if (_asw) _asw.checked = (d.adult_open_mode !== 'external');  /* ON = auto (মিনি-ব্রাউজার সিস্টেমে), OFF = external */
+                /* 🆕 নতুন অ্যাড-ফ্লো টগল — ডাইরেক্ট-লিঙ্ক থেকে ফিরলে টেলিগ্রাম-মিনি অ্যাড → ক্লোজে ফাইল */
+                const _mf = document.getElementById('miniFlowToggle'); if (_mf) _mf.checked = !!d.mini_flow;
+                /* 🆕 ৩০শ রাউন্ড: প্রতি নেটওয়ার্কের আলাদা ON/OFF সুইচ-স্টেট */
+                const _swm = document.getElementById('swMonetagToggle'); if (_swm) _swm.checked = d.sw_monetag !== false;
+                const _swt = document.getElementById('swTadsToggle'); if (_swt) _swt.checked = d.sw_tads !== false;
+                const _swta = document.getElementById('swTadsAdultToggle'); if (_swta) _swta.checked = d.sw_tads_adult !== false;
+                /* 🆕 TADS Placement (Widget) ID — ইনপুটে বসিয়ে দাও */
+                const _tp = document.getElementById('tadsPlacementInp'); if (_tp && !_tp.value) _tp.value = String(d.tads_placement || '');
+                /* 🆕 ২৯শ রাউন্ড: ১৮+ অ্যাডাল্ট TADS Placement ID — অ্যাডাল্ট কার্ডের ইনপুটে বসাও */
+                const _tpa = document.getElementById('tadsPlacementAdultInp'); if (_tpa && !_tpa.value) _tpa.value = String(d.tads_placement_adult || '');
+                /* 🩺 ডায়াগনস্টিক (গত ২৪ ঘণ্টা): মনিটেক-অ্যাড কেন আসছে না — এখন প্যানেলেই দৃশ্যমান */
+                const _diag = d.diag || {};
+                const _diagKeys = Object.keys(_diag);
+                const _de = document.getElementById('monetagDiag');
+                if (_de) {
+                    if (!_diagKeys.length) { _de.style.display = 'none'; }
+                    else {
+                        const _lbl = { ad_ok: '✅ অ্যাড চলেছে', sdk_missing: '⚠️ SDK ফাংশন তৈরি হয়নি (জোন দিলে স্ট্যান্ডার্ড-ডোমেইন স্ক্রিপ্ট লোড ব্যর্থ)', sdk_script_error: '⚠️ SDK স্ক্রিপ্ট নেটওয়ার্ক-এরর', ad_not_seen: '⏳ show_ কল হয়েছে, অ্যাড-ইনভেন্টরি আসেনি', no_entries: '🚫 মনিটেক-পুল খালি', tads_ok: '✅ TADS অ্যাড চলেছে (ইমপ্রেশন গোনা হয়েছে)', tads_no_placement: '🎯 TADS Widget ID বসানো হয়নি — প্যানেলে Placement ID দিন', tads_no_placement_adult: '🎯 ১৮+ TADS Widget ID বসানো হয়নি — অ্যাডাল্ট কার্ডে Adult Placement ID দিন', tads_sdk_missing: '⚠️ TADS স্ক্রিপ্ট (tads global) লোড হয়নি', tads_not_found: '⏳ TADS-এ এখন অ্যাড নেই (onAdsNotFound)', tads_err: '⚠️ TADS অ্যাড-init এরর' };
+                        _de.style.display = 'block';
+                        _de.innerHTML = '<b>🩺 অ্যাড-ডায়াগনস্টিক (গত ২৪ ঘণ্টা):</b><br>' + _diagKeys.map(function(k) {
+                            return (_lbl[k] || k) + ' × ' + bnNum(_diag[k]); }).join('<br>') +
+                            (_diag.sdk_missing || _diag.sdk_script_error ? '<br>💡 সমাধান: জোন-নম্বর শুধু না দিয়ে Monetag ড্যাশবোর্ড থেকে <b>পুরো &lt;script&gt; ট্যাগ</b> পেস্ট করুন (আপনার অ্যাকাউন্টের SDK-ডোমেইন ভিন্ন হতে পারে)।' : '');
+                    }
+                }
+                /* 🆕 ২৯শ রাউন্ড: নরমাল + ১৮+ দুই পুলই একই রেন্ডার-ফাংশনে */
+                el.innerHTML = _miniPoolHtml(d.entries || []) || '<div class="empty">পুল খালি — উপরে স্ক্রিপ্ট/লিঙ্ক যোগ করুন (রোটেশনে ঘুরবে)</div>';
+                const _ael = document.getElementById('adultMiniPool');
+                if (_ael) _ael.innerHTML = _miniPoolHtml(d.adult_entries || []) || '<div class="empty">১৮+ পুল খালি — শুধু TADS স্ক্রিপ্ট যোগ করুন (১৮+ তে মনিটেক নেই)</div>';
+            } catch(e) {} }
+            /* 🆕 মিনি-অ্যাড পুল-আইটেমের কমন HTML (label: SDK-জোন / TADS নেটিভ / জেনেরিক স্ক্রিপ্ট / লিঙ্ক) */
+            function _miniPoolHtml(entries) {
+                return (entries || []).map(function(e) {
                     const v = e.value || '';
-                    const label = e.type === 'code' ? '📺 SDK কোড' : '🔗 ডাইরেক্ট লিঙ্ক';
+                    let label = '🔗 ডাইরেক্ট লিঙ্ক';
+                    if (e.type === 'code') label = /show_\d+/.test(v) ? '📺 SDK স্ক্রিপ্ট (জোন)' : (/tads\.me/i.test(v) ? '🎯 TADS স্ক্রিপ্ট (নেটিভ)' : '🧩 মিনি-অ্যাপ স্ক্রিপ্ট');
                     return '<div class="pool-item"><div><div class="url">' + _escAdmin(v.slice(0, 90)) + '</div><div class="meta">' + label + '</div></div>' +
                         '<button class="btn btn-del btn-mini" onclick="delMonetagEntry(this)" data-v="' + _escAdmin(v) + '" data-t="' + e.type + '"><i class="fa-solid fa-trash"></i></button></div>';
                 }).join('');
-            } catch(e) {} }
+            }
             async function monetagPost(body, okMsg) { try {
                 const res = await fetch('/api/admin/monetag', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
                 const d = await res.json(); if (d.ok) { fetchMonetag(); if (okMsg) showToast(okMsg, true); } else showToast('❌ ' + (d.msg || 'ব্যর্থ'), false);
             } catch(e) { showToast('❌ এরর', false); } }
-            function saveMonetagToggle(on) { monetagPost({action: 'toggle', enabled: on}, on ? '📺 মনিটেক গেট চালু' : '🚫 মনিটেক গেট বন্ধ'); }
-            async function addMonetagCode() { const i = document.getElementById('monetagCodeInp'); const v = (i.value || '').trim(); if (!v) { showToast('কোড লিখুন', false); return; } await monetagPost({action: 'add_code', value: v}, '✅ মনিটেক কোড যোগ হয়েছে'); i.value = ''; }
+            function saveMonetagToggle(on) { monetagPost({action: 'toggle', enabled: on}, on ? '📺 টেলিগ্রাম মিনি গেট চালু' : '🚫 টেলিগ্রাম মিনি গেট বন্ধ'); }
+            /* 🆕 নতুন অ্যাড-ফ্লো সুইচ: ON = ডাইরেক্ট-লিঙ্ক থেকে ফিরলে মিনি-অ্যাড → ক্লোজে ফাইল; OFF = আগের নরমাল প্রসেস */
+            function saveMiniFlow(on) { monetagPost({action: 'set_mini_flow', enabled: on}, on ? '🔁 নতুন অ্যাড-ফ্লো চালু — ডাইরেক্ট-লিঙ্ক থেকে ফিরলে টেলিগ্রাম-মিনি অ্যাড চলবে, ক্লোজ করলে ফাইল' : '🔗 নতুন অ্যাড-ফ্লো বন্ধ — আগের নরমাল প্রসেসে চলবে'); }
+            /* 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): প্রতি নেটওয়ার্কের আলাদা ON/OFF — মনিটেক / TADS-নরমাল / TADS-১৮+ */
+            function saveSwMonetag(on) { monetagPost({action: 'set_sw_monetag', enabled: on}, on ? '📺 মনিটেক মিনি-অ্যাড চালু' : '🚫 মনিটেক মিনি-অ্যাড বন্ধ — মনিটেকের অ্যাড আর চলবে না'); }
+            function saveSwTads(on) { monetagPost({action: 'set_sw_tads', enabled: on}, on ? '🎯 TADS মিনি-অ্যাড (নরমাল) চালু' : '🚫 TADS মিনি-অ্যাড (নরমাল) বন্ধ — নরমাল মুভিতে TADS আর চলবে না'); }
+            function saveSwTadsAdult(on) { monetagPost({action: 'set_sw_tads_adult', enabled: on}, on ? '🎯 TADS মিনি-অ্যাড (১৮+) চালু' : '🚫 TADS মিনি-অ্যাড (১৮+) বন্ধ — ১৮+ মুভিতে TADS আর চলবে না'); }
+            async function addMonetagCode() { const i = document.getElementById('monetagCodeInp'); const v = (i.value || '').trim(); if (!v) { showToast('স্ক্রিপ্ট লিখুন', false); return; } await monetagPost({action: 'add_code', value: v}, '✅ টেলিগ্রাম মিনি স্ক্রিপ্ট যোগ হয়েছে'); i.value = ''; }
             async function addMonetagLink() { const i = document.getElementById('monetagLinkInp'); const v = (i.value || '').trim(); if (!v) { showToast('লিঙ্ক লিখুন', false); return; } await monetagPost({action: 'add_link', value: v}, '✅ মনিটেক ডাইরেক্ট লিঙ্ক যোগ হয়েছে'); i.value = ''; }
             async function delMonetagEntry(btn) { const v = btn.getAttribute('data-v'); if (!confirm('এই এন্ট্রি মুছে ফেলবেন?')) return; await monetagPost({action: 'del', value: v}, '🗑️ মুছে ফেলা হয়েছে'); }
+            /* 🆕 ২৯শ রাউন্ড: ১৮+ অ্যাডাল্ট-পুলের আলাদা ম্যানেজার (নরমাল পুল থেকে সম্পূর্ণ আলাদা ডেটা) */
+            async function addMonetagCodeAdult() { const i = document.getElementById('monetagCodeAdultInp'); const v = (i.value || '').trim(); if (!v) { showToast('স্ক্রিপ্ট লিখুন', false); return; } await monetagPost({action: 'add_code_adult', value: v}, '✅ ১৮+ TADS স্ক্রিপ্ট যোগ হয়েছে'); i.value = ''; }
+            /* 🔞 ৩৩শ রাউন্ড: addMonetagLinkAdult বাদ — ১৮+ তে মনিটেক লিঙ্ক আর নেওয়া হয় না (সার্ভারও রিজেক্ট করে) */
+            async function delMonetagEntryAdult(btn) { const v = btn.getAttribute('data-v'); if (!confirm('এই ১৮+ এন্ট্রি মুছে ফেলবেন?')) return; await monetagPost({action: 'del_adult', value: v}, '🗑️ মুছে ফেলা হয়েছে'); }
+            /* 🆕 TADS Widget placement সেভ — tads.ads.init({placement}) নেটিভ fullscreen-অ্যাডের জন্য */
+            async function saveTadsPlacement() { const i = document.getElementById('tadsPlacementInp'); const v = (i.value || '').trim();
+                if (v && !/^[A-Za-z0-9_-]+$/.test(v)) { showToast('Placement ID-তে স্পেস/স্পেশাল-ক্যারেক্টার চলবে না', false); return; }
+                await monetagPost({action: 'set_tads_placement', value: v}, v ? '✅ TADS Placement ID সেভ হয়েছে: ' + v : '✅ Placement খালি করা হলো — অ্যাড-প্লে স্কিপ হবে'); }
+            /* 🆕 ২৯শ রাউন্ড: ১৮+ অ্যাডাল্ট TADS Widget placement সেভ — ১৮+ মুভির অ্যাডে এই ID চলবে */
+            async function saveTadsPlacementAdult() { const i = document.getElementById('tadsPlacementAdultInp'); const v = (i.value || '').trim();
+                if (v && !/^[A-Za-z0-9_-]+$/.test(v)) { showToast('Placement ID-তে স্পেস/স্পেশাল-ক্যারেক্টার চলবে না', false); return; }
+                await monetagPost({action: 'set_tads_placement_adult', value: v}, v ? '✅ ১৮+ TADS Placement ID সেভ হয়েছে: ' + v : '✅ ১৮+ Placement খালি করা হলো — নরমাল ID ব্যবহার হবে'); }
             function saveDirectGateToggle(on) {
                 fetch('/api/admin/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({direct_ads_enabled: on}) })
                     .then(r => r.json()).then(d => showToast(d.ok ? (on ? '🔗 ডাইরেক্ট-লিঙ্ক গেট চালু' : '🚫 ডাইরেক্ট-লিঙ্ক গেট বন্ধ') : '❌ ব্যর্থ', d.ok)); }
+            /* 🧩 ২৬শ রাউন্ড (মালিকের হুকুম — ON/OFF সুইচ): ON = মিনি-ব্রাউজার সিস্টেম ('auto' —
+               Android-এ অ্যাপের ভিতরে, iPhone/Mac/পিসিতে সিস্টেম-ব্রাউজারে);
+               OFF = সরাসরি ডিফল্ট ব্রাউজারে ('external' — আগের সিস্টেম)।
+               ১৮+ অ্যাড দুই অবস্থাতেই ডিফল্ট ব্রাউজারেই যাবে (ফ্রেমে রেন্ডার হয় না — ইনকাম-নিরাপত্তা) */
+            function saveBrowserSw(on) { monetagPost({action: 'set_open_mode', value: on ? 'auto' : 'external'},
+                on ? '🧩 মিনি-ব্রাউজার সিস্টেম চালু — অ্যাড অ্যাপের ভিতরে খুলবে (ডিভাইস বুঝে নেবে)' : '🌐 মিনি-ব্রাউজার বন্ধ — সব অ্যাড সরাসরি ডিফল্ট ব্রাউজারে খুলবে'); }
+            /* 🔴 ২৭শ রাউন্ড (মালিকের হুকুম — ১৮+-এর আলাদা সুইচ): ON = ১৮+ অ্যাড মিনি-ব্রাউজার
+               সিস্টেমে ('auto' — ডিভাইস বুঝে: Android ভেতরে, iPhone/Mac/পিসি সিস্টেম-ব্রাউজারে);
+               OFF = সরাসরি ডিফল্ট ব্রাউজারে ('external')। মূল সুইচ থেকে স্বাধীন — শুধু ১৮+ লিঙ্কে প্রযোজ্য */
+            function saveAdultBrowserSw(on) { monetagPost({action: 'set_adult_open_mode', value: on ? 'auto' : 'external'},
+                on ? '🔴 ১৮+ অ্যাড মিনি-ব্রাউজার সিস্টেমে চলবে (ডিভাইস বুঝে নেবে)' : '🌐 ১৮+ অ্যাড সরাসরি ডিফল্ট ব্রাউজারে খুলবে'); }
             async function saveCoinCfg() {
                 const body = { coin_per_quality: parseInt(document.getElementById('coinPerQualityInp').value || '0', 10) || null,
                                adcoin_reward: parseInt(document.getElementById('adcoinRewardInp').value || '0', 10) || null,
@@ -4338,6 +5122,38 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     '<button class="btn btn-ghost btn-mini" data-pin="' + encodeURIComponent(m.title || '') + '" onclick="togglePin(this)" style="margin-right:6px;">📌</button>' +
                     '<button class="btn btn-del btn-mini" onclick="deleteMovie(\'' + m._id + '\')"><i class="fa-solid fa-trash"></i></button></td></tr>').join('');
                 markPinnedRows(); }
+            /* ═══ 👑 VIP ম্যানেজার (মালিকের নতুন সেকশন): প্ল্যানের দাম প্যানেল থেকে বদলানো — সেভ করলেই অ্যাপে চলে যায় ═══ */
+            let vipPlansCache = [];
+            async function loadVipPlans() {
+                try { const res = await fetch('/api/admin/vip-plans'); const d = await res.json(); vipPlansCache = d.plans || []; renderVipPlans(); }
+                catch(e) { showToast('❌ VIP প্ল্যান লোড ব্যর্থ', false); }
+            }
+            function renderVipPlans() {
+                const tb = document.getElementById('vipPlansAdminBody');
+                if (!tb) return;
+                if (!vipPlansCache.length) { tb.innerHTML = '<tr><td colspan="4" class="empty">কোনো প্ল্যান নেই</td></tr>'; return; }
+                tb.innerHTML = vipPlansCache.map(function(p) {
+                    return '<tr>' +
+                        '<td><code style="color:var(--acc)">' + p.key + '</code></td>' +
+                        '<td><input type="text" id="vipName_' + p.key + '" value="' + (p.name || '').replace(/"/g, '&quot;') + '" style="width:95%;"></td>' +
+                        '<td>' + p.days + ' দিন</td>' +
+                        '<td><input type="number" id="vipPrice_' + p.key + '" value="' + (p.price || 0) + '" min="0" style="width:110px;"></td>' +
+                        '</tr>';
+                }).join('');
+            }
+            async function saveVipPlans() {
+                const plans = vipPlansCache.map(function(p) {
+                    const nm = document.getElementById('vipName_' + p.key), pr = document.getElementById('vipPrice_' + p.key);
+                    return { key: p.key, days: p.days, price: pr ? parseInt(pr.value || '0', 10) || 0 : p.price, name: nm ? nm.value.trim() : (p.name || '') };
+                });
+                try {
+                    const res = await fetch('/api/admin/vip-plans', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ plans: plans }) });
+                    const d = await res.json();
+                    if (d.ok) { vipPlansCache = d.plans || plans; renderVipPlans(); showToast('✅ VIP দাম সেভ হয়েছে — অ্যাপে সাথে সাথেই নতুন দাম দেখা যাবে', true); }
+                    else showToast('❌ ' + (d.detail || 'এরর'), false);
+                } catch(e) { showToast('❌ এরর', false); }
+            }
+
             /* ═══ 📌 পিন ম্যানেজার (নতুন): পিন করা মুভি মিনি-অ্যাপের "পিন করা মুভি" স্লাইডারে বসে — সর্বোচ্চ ৫টা ═══ */
             let pinnedTitles = [];
             async function loadPinned() { try { const res = await fetch('/api/admin/pinned'); pinnedTitles = (await res.json()).map(x => x.title || ''); } catch(e) { pinnedTitles = []; } }
@@ -4369,6 +5185,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 document.getElementById('editId').value = m._id; document.getElementById('editTitle').value = m.title || '';
                 document.getElementById('editPhoto').value = m.photo_id || ''; document.getElementById('editQuality').value = m.quality || '';
                 document.getElementById('editCategories').value = (m.categories || []).join(', ');
+                document.getElementById('editReplaceCode').value = '';  // 🔧 ফাইল-রিপ্লেস কোড প্রতি বার ফাঁকা শুরু
                 document.getElementById('editAds').value = (m.ads_required && parseInt(m.ads_required, 10)) ? parseInt(m.ads_required, 10) : '';
                 /* 🆕 ১১শ রাউন্ড: অ্যাডস-আনলক সুইচ (অটো/চালু/বন্ধ) */
                 document.getElementById('editAdsUnlock').value = (m.ads_unlock === true) ? 'true' : (m.ads_unlock === false) ? 'false' : '';
@@ -4384,10 +5201,11 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     categories: document.getElementById('editCategories').value.split(',').map(s => s.trim()).filter(Boolean),
                     tag: currentEditTag,
                     ads_required: parseInt(document.getElementById('editAds').value || '0', 10) || 0,
-                    ads_unlock: _adsUnlock };
+                    ads_unlock: _adsUnlock,
+                    replace_code: (document.getElementById('editReplaceCode').value || '').trim() };  // 🔧 ফাইল-রিপ্লেস কোড (খালি থাকলে সার্ভার ইগনোর করে)
                 try { const res = await fetch('/api/admin/movie/' + id, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) });
                     const r = await res.json();
-                    if (r.ok) { showToast('✅ মুভি আপডেট হয়েছে', true); document.getElementById('editModal').style.display = 'none'; fetchMovies(); }
+                    if (r.ok) { showToast(r.replace_msg || '✅ মুভি আপডেট হয়েছে', true); document.getElementById('editModal').style.display = 'none'; fetchMovies(); }
                     else showToast('❌ ' + (r.detail || 'এরর'), false); } catch(e) { showToast('❌ এরর', false); } }
 
             /* ═══ 📩 মুভি রিকোয়েস্ট ম্যানেজার (নতুন) ═══ */
@@ -4563,6 +5381,7 @@ async def get_trending_movies():
             try: m["files"] = sort_series_files(m["files"])
             except Exception: pass
             m["_id"] = str(m["_id"])
+        await attach_likes_to(movies)  # ❤️ ট্রেন্ডিং-কার্ডেও 👁 ভিউয়ের পাশে ❤️ লাইক
         return movies
     except Exception as e:
         return []
@@ -4574,9 +5393,63 @@ async def get_recent_movies():
         movies = await db.movies.find({"$nor": ADULT_MATCH_OR}).sort("created_at", -1).limit(10).to_list(10)
         for m in movies:
             m["_id"] = str(m["_id"])
+        await attach_likes_to(movies)  # ❤️ লাইক-কাউন্ট জুড়ে দেওয়া
         return movies
     except Exception as e:
         return []
+
+# ==========================================
+# 🆕 মুভি-পোস্টের "আরো কন্টেন্ট" লিস্ট v3 (মালিকের নতুন নির্দেশ — মিক্স-মোড):
+# মুভি পোস্টে ডাউনলোড-কোয়ালিটি সেকশনের নিচে কোনো ক্যাটাগরি-হেডার/সেকশন নেই —
+# বাংলা + হিন্দি ডাব + ওয়েব সিরিজ + ইংলিশ + কে-ড্রামা + অ্যানিমে + হরর — সবগুলো ক্যাটাগরি মিলিয়ে
+# মোট ১০০টা মুভি র‍্যান্ডমলি মিক্স করা একটাই লিস্ট; হোম-ফিডের কার্ডের মতো বড় পোস্টার-কার্ড
+# একটার নিচে আরেকটা; ইউজার স্ক্রল করলেই ২০টা করে অটো-লোড হবে (১৮+ বাদ, বর্তমান মুভিটাও বাদ)
+# ==========================================
+MORE_CONTENT_TOTAL = 100   # মিক্স-লিস্টে মোট কতটা মুভি যাবে (মালিকের নির্দেশ: টোটাল ১০০টা)
+
+async def _more_mixed_rows(exclude_title: str = "", n: int = MORE_CONTENT_TOTAL, adult_hint: bool = False):
+    """🎲 ৩৩শ রাউন্ড (মালিকের হুকুম — "১৮+ পোস্টারের সাজেস্টে শুধু ১৮+ কনটেন্ট; হিন্দি ডাব/বাংলা-টাংলা এসব আসবে না"):
+    • ১৮+ মুভি খুললে নিচের মিক্স-লিস্টে থাকবে শুধু ১৮+ মুভি (বর্তমান মুভিটা বাদ) — নরমাল ক্যাটাগরির কিছুই আসবে না।
+    • নরমাল মুভির লিস্টে (আগের নিয়মই) কোনো ১৮+ মুভি আসবে না — দুই জগৎ সম্পূর্ণ আলাদা।
+    ১৮+ কি না সার্ভার নিজে টাইটেল দিয়ে ডাটাবেজ থেকে বের করে (ক্লায়েন্টের adult_hint শুধু ফলব্যাক —
+    টাইটেল ডাটাবেজে না পাওয়া গেলে)। ($sample = র‍্যান্ডম বাছাই; $group = একই টাইটেল লিস্টে একবারই)"""
+    _is18 = bool(adult_hint)
+    if exclude_title:
+        try:
+            _doc = await db.movies.find_one({"title": exclude_title}, {"categories": 1, "title": 1})
+            if _doc: _is18 = is_adult_movie(_doc)
+        except Exception:
+            pass
+    if _is18:
+        match = {"$or": ADULT_MATCH_OR}   # 🔞 ১৮+ পোস্টার → শুধু ১৮+ কনটেন্ট
+    else:
+        match = {"$nor": ADULT_MATCH_OR}  # নরমাল পোস্টার → ১৮+ বাদ (আগের নিয়ম)
+    if exclude_title:
+        match["title"] = {"$ne": exclude_title}
+    pipeline = [
+        {"$match": match},
+        {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"},
+                    "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"},
+                    "year": {"$first": "$year"}, "categories": {"$first": "$categories"},
+                    "doc_id": {"$first": {"$toString": "$_id"}},
+                    "quality": {"$first": {"$ifNull": ["$quality", "HD"]}},
+                    "qualities": {"$addToSet": {"$ifNull": ["$quality", "HD"]}}}},
+        {"$sample": {"size": int(n)}},
+        {"$project": {"_id": 0, "title": "$_id", "photo_id": 1, "views": 1,
+                      "created_at": 1, "year": 1, "categories": 1, "doc_id": 1,
+                      "quality": 1, "qualities": 1}},
+    ]
+    try:
+        rows = await db.movies.aggregate(pipeline).to_list(int(n))
+        await attach_likes_to(rows)  # ❤️ মিক্স-লিস্টের কার্ডেও 👁 ভিউয়ের পাশে ❤️ লাইক
+        return rows
+    except Exception: return []
+
+@app.get("/api/movies/more")
+async def more_content_movies(title: str = "", adult: int = 0):
+    """🎲 ডিটেইলস-পেজের নিচের মিক্স-লিস্টের ডাটা — ১৮+ পোস্টারে শুধু ১৮+ মুভি, নরমাল পোস্টারে
+    নরমাল মুভি (১৮+ বাদ); ফ্রন্টএন্ড ইউজারের স্ক্রল অনুযায়ী ২০টা করে ব্যাচে রেন্ডার করে (ইনফিনিট-লোড)।"""
+    return {"ok": True, "items": await _more_mixed_rows((title or "").strip(), MORE_CONTENT_TOTAL, bool(int(adult or 0)))}
 
 @app.get("/api/admin/movies")
 async def admin_movies(auth: bool = Depends(verify_admin)):
@@ -4603,11 +5476,72 @@ async def user_ping(request: Request):
         pass
     return Response(status_code=204)
 
+def _norm_quality_label(q):
+    """🔧 কোয়ালিটি-লেবেল নরমালাইজার — '480 p'/'480P'/'480p' সব এক হবে (ফাইল-রিপ্লেস ম্যাচিংয়ের জন্য)।"""
+    return re.sub(r"\s+", "", str(q or "")).upper()
+
 @app.put("/api/admin/movie/{movie_id}")
 async def update_movie(movie_id: str, movie_data: dict = Body(...), auth: bool = Depends(verify_admin)):
     # 🏷️ ট্যাগ (নতুন ফিচার): পুরো সিরিজের (একই টাইটেল) উপর প্রযোজ্য — series_tags কালেকশনে সেভ,
     # মুভি ডকে লেখা হয় না। সেভ করলেই সব ইউজারের কাছে সাথে সাথে দেখা যায় (লিস্ট API-তে এমবেড)।
     doc = await db.movies.find_one({"_id": ObjectId(movie_id)})
+
+    # 🔧 ফাইল-রিপ্লেস (মালিকের সবচেয়ে গুরুত্বপূর্ণ নতুন সিস্টেম): বটের /qualitychange থেকে পাওয়া কোড
+    # এডিট-মোডালের "ফাইল রিপ্লেস" বক্সে বসিয়ে সেভ করলেই ওই কোয়ালিটির পুরনো ভুল ফাইল নতুন ফাইলে বদলে যায় —
+    # পোস্টার-চেঞ্জ সিস্টেমেরই ফাইল-ভার্সন (কোড → প্যানেল → সেভ → অটো-রিপ্লেস)।
+    replace_msg = None
+    # 🔧 v2: বট এখন প্রতিটা কোয়ালিটির আলাদা আলাদা কোড দেয় — তাই বক্সে একাধিক কোডও চলবে
+    # (স্পেস/কমা/সেমিকোলন/নতুন-লাইন দিয়ে আলাদা করা); পুরনো ফরম্যাটের (এক কোডে একাধিক ফাইল) সেশনও এখনো কাজ করবে।
+    replace_raw = str(movie_data.pop("replace_code", "") or "").strip().upper()
+    if replace_raw:
+        if not doc: raise HTTPException(status_code=404, detail="Movie not found")
+        codes = [c for c in re.split(r"[\s,;]+", replace_raw) if c]
+        ok_codes, skipped = [], []
+        _rep_total, _add_all = 0, []
+        for replace_code in codes:
+            sess = await db.file_replace.find_one({"code": replace_code, "status": "pending"})
+            if not sess:
+                skipped.append(replace_code + " (পাওয়া যায়নি/আগেই ব্যবহৃত)"); continue
+            if (sess.get("title") or "").strip().lower() != (doc.get("title") or "").strip().lower():
+                skipped.append(replace_code + " (অন্য মুভির — " + str(sess.get("title") or "") + ")"); continue
+            # নতুন ফরম্যাট: এক সেশন = এক ফাইল (quality/file_id); পুরনো ফরম্যাট: এক সেশনে files-লিস্ট
+            _files = list(sess.get("files") or [])
+            _single = {"quality": sess.get("quality"), "file_id": sess.get("file_id"), "file_type": sess.get("file_type")}
+            if _single.get("file_id"): _files.append(_single)
+            _rep, _add = 0, []
+            for _f in _files:
+                q_new = str(_f.get("quality") or "").strip()
+                if not q_new or not _f.get("file_id"): continue
+                _qn = _norm_quality_label(q_new)
+                _same_ids = []
+                async for _d2 in db.movies.find({"title": doc["title"]}, {"quality": 1}):
+                    if _norm_quality_label(_d2.get("quality")) == _qn: _same_ids.append(_d2["_id"])
+                if _same_ids:
+                    # 🔁 ওই কোয়ালিটির পুরনো (ভুল) ফাইল → নতুন আসল ফাইল; ইউজার এখন থেকে এটাই পাবে
+                    await db.movies.update_many({"_id": {"$in": _same_ids}}, {"$set": {
+                        "file_id": _f["file_id"], "file_type": _f.get("file_type") or "video",
+                        "file_replaced_at": datetime.datetime.utcnow(), "replaced_code": replace_code}})
+                    _rep += 1
+                else:
+                    # ➕ ওই কোয়ালিটি আগে ছিল না — নতুন কোয়ালিটি হিসেবে যোগ হবে
+                    await db.movies.insert_one({"title": doc["title"], "quality": q_new,
+                        "photo_id": doc.get("photo_id"), "file_id": _f["file_id"],
+                        "file_type": _f.get("file_type") or "video", "year": doc.get("year", "N/A"),
+                        "categories": doc.get("categories") or [], "clicks": 0, "views": 0,
+                        "created_at": datetime.datetime.utcnow(), "added_via": "quality_change"})
+                    _add.append(q_new)
+            await db.file_replace.update_one({"_id": sess["_id"]}, {"$set": {
+                "status": "applied", "applied_at": datetime.datetime.utcnow(),
+                "applied_title": doc.get("title"), "replaced": _rep, "added": _add}})
+            ok_codes.append(replace_code); _rep_total += _rep; _add_all += _add
+        if ok_codes:
+            replace_msg = ("📁 ফাইল রিপ্লেস সফল — " + str(_rep_total) + "টা কোয়ালিটির ফাইল বদলাল"
+                           + (" • নতুন যোগ: " + ", ".join(_add_all) if _add_all else "")
+                           + (" • ⚠️ বাদ গেছে: " + "; ".join(skipped) if skipped else "")
+                           + " — অ্যাপে এখন থেকে সঠিক ফাইলই যাবে ✅")
+        elif skipped:
+            raise HTTPException(status_code=400, detail="কোনো কোডই কাজ করেনি — " + "; ".join(skipped) + " — বটে আবার /qualitychange দিয়ে নতুন কোড নিন")
+
     had_tag = "tag" in movie_data
     if had_tag:
         title_for_tag = (movie_data.get("title") or "").strip() or (doc.get("title", "") if doc else "")
@@ -4649,8 +5583,10 @@ async def update_movie(movie_id: str, movie_data: dict = Body(...), auth: bool =
     # ডাটাবেস আপডেট (বাকি ফিল্ড — যেমন quality — এই ডকেই)
     result = await db.movies.update_one({"_id": ObjectId(movie_id)}, {"$set": update_data}) if update_data else None
 
-    if (result and result.modified_count > 0) or did_shared or had_tag:
-        return {"ok": True, "message": "Movie updated successfully"}
+    if (result and result.modified_count > 0) or did_shared or had_tag or (replace_msg is not None):
+        _resp = {"ok": True, "message": "Movie updated successfully"}
+        if replace_msg: _resp["replace_msg"] = replace_msg  # 🔧 ফাইল-রিপ্লেসের রিপোর্ট (প্যানেল টোস্টে দেখাবে)
+        return _resp
     raise HTTPException(status_code=400, detail="Failed to update movie")
 
 # 🏷️ সিরিজ ট্যাগ (NEW/END) — অ্যাডমিন প্যানেল/বট থেকে সেট/সরানো; পুরো সিরিজ (একই টাইটেল) একটাই ট্যাগ
@@ -4684,6 +5620,47 @@ async def set_admin_contact(data: dict = Body(...), auth: bool = Depends(verify_
     return {"ok": True, "username": u}
     return {"ok": True, "title": title, "tag": tag}
 
+# ==========================================
+# 👑 VIP প্ল্যান-ম্যানেজার (মালিকের নতুন নির্দেশ — আলাদা VIP সেকশন):
+# অ্যাডমিন প্যানেলের "VIP" ট্যাব থেকে প্রতিটা প্ল্যানের দাম (আর নাম) নিজের মতো বদলানো যায় —
+# সেভ করলেই settings → vip_plans-এ বসে যায়, মিনি-অ্যাপের VIP-কিনুন লিস্ট + /api/vip/buy সেটাই ব্যবহার করে।
+# মানে "১ দিন ৫০ কয়েন" চাইলে ১০০ করা যাবে — কোনো কোড-চেঞ্জ লাগবে না।
+# ==========================================
+@app.get("/api/admin/vip-plans")
+async def admin_vip_plans_get(auth: bool = Depends(verify_admin)):
+    _plans = await get_vip_plans()
+    out = [{"key": k, "days": int(v.get("days", 1)), "price": int(v.get("price", 0)),
+            "name": v.get("name") or (str(v.get("days", 1)) + " দিন")}
+           for k, v in sorted(_plans.items(), key=lambda kv: int(kv[1].get("days", 1)))]
+    return {"ok": True, "plans": out}
+
+class VipPlanModel(BaseModel):
+    key: str
+    days: int = 1
+    price: int = 0
+    name: str = ""
+
+class VipPlansModel(BaseModel):
+    plans: list[VipPlanModel] = []
+
+@app.post("/api/admin/vip-plans")
+async def admin_vip_plans_set(d: VipPlansModel, auth: bool = Depends(verify_admin)):
+    clean = {}
+    for p in d.plans:
+        key = str(p.key or "").strip()
+        if not key: continue
+        try: days = max(1, int(p.days))
+        except Exception: continue
+        try: price = max(0, int(p.price))
+        except Exception: price = 0
+        clean[key] = {"days": days, "price": price,
+                      "name": str(p.name or "").strip() or (str(days) + " দিন")}
+    if not clean: raise HTTPException(status_code=400, detail="plans empty")
+    await db.settings.update_one({"id": "vip_plans"}, {"$set": {"value": clean}}, upsert=True)
+    out = [{"key": k, "days": int(v["days"]), "price": int(v["price"]), "name": v["name"]}
+           for k, v in sorted(clean.items(), key=lambda kv: int(kv[1]["days"]))]
+    return {"ok": True, "plans": out}
+
 # 🎬 সিরিজ পেজিনেশন সেটিং — ডাউনলোড পপ-আপে প্রতি পেজে কতগুলো এপিসোড দেখাবে
 @app.post("/api/admin/series-per-page")
 async def set_series_per_page(value: int = Body(..., embed=True), auth: bool = Depends(verify_admin)):
@@ -4712,6 +5689,42 @@ async def set_display_settings(d: dict = Body(...), auth: bool = Depends(verify_
     if d.get("auto_flip_on_new") is not None:
         await db.settings.update_one({"id": "auto_flip_on_new"}, {"$set": {"value": bool(d["auto_flip_on_new"])}}, upsert=True)
     return {"ok": True}
+
+# 🎨 কালার-কাস্টমাইজ API (অ্যাডমিন প্যানেলের "কালার" ট্যাব — মালিকের নতুন নির্দেশ):
+# GET = বর্তমান রং (ডিফল্ট+ওভাররাইড মিলিয়ে); POST = রং সেভ/ডিফল্টে ফেরানো।
+# ডিফল্ট-মান সেভ করলে ওভাররাইড থেকে মুছে যায় → বিল্ট-ইন রংই (হুবহু আগেরটা) চলে।
+@app.get("/api/admin/theme-colors")
+async def get_theme_colors_api(auth: bool = Depends(verify_admin)):
+    ov = await get_theme_colors()
+    return {"ok": True, "colors": ov,
+            "defaults": {k: v["default"] for k, v in THEME_COLOR_DEFAULTS.items()},
+            "groups": THEME_COLOR_GROUPS}
+
+@app.post("/api/admin/theme-colors")
+async def set_theme_colors_api(d: dict = Body(...), auth: bool = Depends(verify_admin)):
+    if d.get("reset_all"):
+        # ↩️ সব ডিফল্টে ফিরিয়ে দিন — ওভাররাইড-ডক খালি; এরপর বিল্ট-ইন ডিফল্টই পুরো অ্যাপে চলে
+        await db.settings.update_one({"id": "theme_colors"},
+                                     {"$set": {"colors": {}, "updated_at": datetime.datetime.utcnow()}}, upsert=True)
+        return {"ok": True, "colors": {}}
+    doc = await db.settings.find_one({"id": "theme_colors"})
+    cur = dict(doc.get("colors") or {}) if doc else {}
+    saved, rejected = 0, 0
+    for k, v in (d.get("colors") or {}).items():
+        if k not in THEME_COLOR_DEFAULTS:
+            continue
+        n = _hex_norm(v)
+        if not n:
+            rejected += 1
+            continue
+        if n == THEME_COLOR_DEFAULTS[k]["default"].lower():
+            cur.pop(k, None)  # ডিফল্ট-মান = ওভাররাইড মুছে দেওয়া (আগের রং হুবহু ফিরে আসে)
+        else:
+            cur[k] = n
+        saved += 1
+    await db.settings.update_one({"id": "theme_colors"},
+                                 {"$set": {"colors": cur, "updated_at": datetime.datetime.utcnow()}}, upsert=True)
+    return {"ok": True, "colors": cur, "saved": saved, "rejected": rejected}
 
 # ==========================================
 # 🎬 সিরিজ পেজিনেশন + 🏷️ সিরিজ ট্যাগ (নতুন ফিচার — আগের সব কমান্ড অক্ষত)
@@ -4824,6 +5837,309 @@ async def fallback_photoid(m: types.Message):
     await m.answer("⚠️ শুধুমাত্র <b>ছবি (Photo)</b> পাঠান, অথবা বাতিল করতে /cancel লিখুন।", parse_mode="HTML")
 
 # ==========================================
+# 🔧 7.10 ফাইল/কোয়ালিটি চেঞ্জ সিস্টেম v2 — সিম্পল ফ্লো (মালিকের নতুন নির্দেশ, স্ক্রিনশট ১-৩-এর সমস্যা ফিক্স):
+# আগের ভার্সনে "পরবর্তী/বাতিল" বাটন বারবার চাপতে হতো, একসাথে ৩টা ফাইল দিলে বট মাঝপথে আটকে যেত,
+# ৪৮ ঘণ্টা পরে মেয়াদোত্তীর্ণ-বাটন এররও আসত। নতুন সিস্টেমে কোনো বাটনই নেই — একবারে সিম্পল:
+#   ১) বটে /qualitychange দিন → বট বলবে "আপনার মুভির টাইটেল দিন"
+#   ২) টাইটেল পেস্ট করুন — "রামায়ণ 2026"-এর মতো নাম+সাল দিলেও হবে → বট নিজে ডিটেক্ট করে নেয়;
+#      হুবহু না মিললে কাছাকাছি মুভিগুলোর নাম্বার-লিস্ট দেখায় — নাম্বার লিখে বেছে নিলেই সেট হয়ে যাবে
+#   ৩) বট বলবে "সব ফাইল একসাথে শেয়ার করুন" — ১টা/৩টা/১০টা যা খুশি, একসাথে (অ্যালবাম) দেওয়া যাবে
+#   ৪) প্রতিটা ফাইলের কোয়ালিটি অটো-ডিটেক্ট হবে (480p/720p/1080p...); ফাইল আসা বন্ধ হওয়ার ~৮ সেকেন্ড পর
+#      বট নিজে থেকেই প্রতিটা কোয়ালিটির আলাদা আলাদা রিপ্লেস-কোড দিয়ে দিবে — কোনো পরবর্তী/বাতিল বাটন নেই
+#   ৫) অ্যাডমিন প্যানেল → মুভি → এডিট → "📁 ফাইল রিপ্লেস" বক্সে কোড(গুলো) বসিয়ে সেভ →
+#      ওই কোয়ালিটির পুরনো ভুল ফাইল অটোমেটিক রিপ্লেস (পোস্টার-চেঞ্জ সিস্টেমের মতোই, পুরো কন্ট্রোল মালিকের হাতে)
+# 🛡 অ্যালবাম-সেফ: প্রতিটা ফাইল আসার সাথে সাথে বাফারে জমে, ডিবাউন্স-টাইমার রিসেট হয়; শেষ ফাইলের ৮
+#   সেকেন্ড পর একবারেই কোড-মেসেজ — তাই একসাথে ৩টা ফাইল দিলেও বট আর মাঝপথে আটকাবে না,
+#   বাটন-মেয়াদ (৪৮ ঘণ্টা) এররও আর আসবে না।
+# ==========================================
+QC_FINALIZE_DELAY = 8.0   # শেষ ফাইলের কত সেকেন্ড পর অটো-ফাইনাল (কোড-ইস্যু) হবে
+_qc_locks: dict = {}      # chat_id -> asyncio.Lock — অ্যালবামের একাধিক আপডেট সিরিয়াল রাখতে
+_qc_timers: dict = {}     # chat_id -> asyncio.Task — ডিবাউন্স ফাইনালাইজ-টাইমার
+
+def _qc_reset(chat_id):
+    """চলমান ডিবাউন্স-টাইমার বাতিল (নতুন ফাইল এলে আবার শুরু হবে)"""
+    t = _qc_timers.pop(chat_id, None)
+    if t and not t.done():
+        try: t.cancel()
+        except Exception: pass
+
+def _qc_new_file_doc(m: types.Message) -> dict:
+    """আপলোড-সিস্টেমের মতোই ফাইল-ডক (file_id + টাইপ); কোয়ালিটি ডিটেক্ট না হলে None থাকবে"""
+    ftype = "video" if m.video else "document"
+    name = ""
+    if m.document is not None and getattr(m.document, "file_name", None): name = str(m.document.file_name)
+    elif m.video is not None and getattr(m.video, "file_name", None): name = str(m.video.file_name)
+    if not name and getattr(m, "caption", None): name = str(m.caption)
+    return {"quality": _detect_quality_from(m), "file_id": (m.video.file_id if m.video else m.document.file_id),
+            "file_type": ftype, "fname": name[:70]}
+
+@dp.message(Command("qualitychange", "filechange", "moviechange"))
+async def qualitychange_cmd(m: types.Message, state: FSMContext):
+    """🔧 ভুল ফাইল রিপ্লেস সেশন শুরু — প্রথম ধাপ: মুভির টাইটেল (বাটন-মুক্ত সিম্পল সিস্টেম)"""
+    if m.from_user.id not in admin_cache: return
+    _qc_reset(m.chat.id)
+    await state.clear()
+    await state.set_state(AdminStates.waiting_for_qc_title)
+    await m.answer(
+        "🔧 <b>ফাইল/কোয়ালিটি চেঞ্জ সিস্টেম</b>\n\n"
+        "📝 যে মুভি/সিরিজের ভুল ফাইল ঠিক করতে চান, তার <b>টাইটেলটা</b> লিখে পাঠান —\n"
+        "পুরো টাইটেল হোক বা নামের সাথে সাল (যেমন: <b>রামায়ণ 2026</b>) — যেভাবে দিবেন, আমি ডিটেক্ট করে নিব।\n\n"
+        "❌ বাতিল করতে /cancel লিখুন।", parse_mode="HTML")
+
+async def _qc_found_movie(m: types.Message, state: FSMContext, title: str):
+    """✅ মুভি ডিটেক্ট হয়ে গেলে — ফাইল-শেয়ার ধাপে যাওয়া (কোনো বাটন নেই)"""
+    quals = []
+    async for _d in db.movies.find({"title": title}, {"quality": 1, "_id": 0}):
+        quals.append(str(_d.get("quality") or "HD"))
+    await state.update_data(qc_title=title, qc_files=[], qc_choices=None)
+    await state.set_state(AdminStates.waiting_for_qc_file)
+    _qc_reset(m.chat.id)
+    await m.answer(
+        "✅ <b>ডিটেক্ট হয়েছে:</b> 🎬 <b>" + title + "</b>\n"
+        "📁 এই মুহূর্তে আছে: " + (", ".join(quals) if quals else "—") + "\n\n"
+        "📥 এবার <b>সঠিক ফাইলগুলো একসাথে শেয়ার করুন</b> (ভিডিও/ডকুমেন্ট) — একটা দিন বা একসাথে ৩-১০টা (অ্যালবাম) দিন, <b>যত খুশি</b>।\n"
+        "🤖 কোয়ালিটি ফাইলের নাম/ক্যাপশন থেকে <b>অটোমেটিক ডিটেক্ট</b> হবে (480p / 720p / 1080p...)।\n\n"
+        "⏱ <b>শেষ ফাইলের ~৮ সেকেন্ড পর</b> আমি নিজে থেকেই প্রতিটা কোয়ালিটির <b>আলাদা আলাদা রিপ্লেস-কোড</b> দিয়ে দিব — "
+        "কোনো পরবর্তী/বাতিল বাটন চাপতে হবে না।\n"
+        "❌ বাতিল করতে /cancel লিখুন।", parse_mode="HTML")
+
+async def _qc_suggest_movies(m: types.Message, state: FSMContext, raw: str, rows: list):
+    """🔎 হুবহু না মিললে কাছাকাছি মুভিগুলোর নাম্বার-লিস্ট — ইউজার নাম্বার লিখলেই সেট (ভুল মুভিতে ফাইল যাওয়া আটকাতে)"""
+    choices = []
+    lines = []
+    for i, r in enumerate(rows[:5], 1):
+        t = str(r.get("title") or "")
+        if not t: continue
+        choices.append(t)
+        lines.append(str(i) + ". 🎬 <b>" + t + "</b>" + ((" (" + str(r.get("year")) + ")") if r.get("year") and str(r.get("year")) != "N/A" else ""))
+    if not choices:
+        await m.answer("❌ এই নামে কোনো মুভি/সিরিজ পাওয়া যায়নি।\n\nটাইটেলটা ঠিক করে আবার পাঠান, অথবা /cancel দিন।", parse_mode="HTML")
+        return
+    await state.update_data(qc_choices=choices, qc_files=[], qc_title=None)
+    await m.answer(
+        "❓ হুবহু এই টাইটেল পাওয়া যায়নি — তবে কাছাকাছি এগুলো পাওয়া গেছে:\n\n" + "\n".join(lines) +
+        "\n\n🔢 <b>কোন মুভির ফাইল বদলাবেন, সেটার নাম্বারটা লিখুন</b> (যেমন: 1)।\n"
+        "নাকি টাইটেলটা আবার নতুন করে পেস্ট করুন। বাতিল করতে /cancel।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_qc_title, F.text)
+async def receive_qc_title(m: types.Message, state: FSMContext):
+    raw = (m.text or "").strip()
+    if raw.startswith("/"):
+        await m.answer("⚠️ আগে মুভির <b>টাইটেল</b> লিখুন (অথবা /cancel দিয়ে বাতিল করুন)।", parse_mode="HTML")
+        return
+    data = await state.get_data()
+    choices = data.get("qc_choices") or []
+    if choices and raw.isdigit() and 1 <= int(raw) <= len(choices):
+        # 🔢 সাজেশন-লিস্ট থেকে নাম্বার-বাছাই — সরাসরি ফাইল-ধাপে
+        await _qc_found_movie(m, state, choices[int(raw) - 1])
+        return
+    # ১) হুবহু মিল (কেস-ইনসেনসিটিভ) — সবচেয়ে নিরাপদ পথ
+    doc = await db.movies.find_one({"title": {"$regex": "^" + re.escape(raw) + "$", "$options": "i"}}, sort=[("created_at", -1)])
+    if doc:
+        await _qc_found_movie(m, state, doc["title"])
+        return
+    # ২) নাম+সাল ডিটেক্ট — "রামায়ণ 2026" / "Ramayana (2026)" টাইপ ইনপুট: সাল আলাদা করে নামে খোঁজা,
+    #    সাল মেলা ক্যান্ডিডেটকে অগ্রাধিকার (সাল না মিললেও নামের লিস্ট দেখাবে — ভুল মুভিতে ফাইল যাবে না)
+    try:
+        rows = await search_movies_smart(raw, limit=6, enforce_digits=False)
+    except Exception:
+        rows = []
+    myear = re.search(r"\b(19|20)\d{2}\b", raw)
+    if rows and myear:
+        y = myear.group(0)
+        matched = [r for r in rows if str(r.get("year") or "") == y]
+        if len(matched) == 1:
+            await _qc_found_movie(m, state, matched[0]["title"])
+            return
+        if matched: rows = matched
+    if len(rows) == 1 and rows[0].get("title"):
+        await _qc_found_movie(m, state, rows[0]["title"])
+        return
+    if rows:
+        await _qc_suggest_movies(m, state, raw, rows)
+        return
+    # ৩) কিছুই না মিললে — নাম-অংশ রেখে আরেকবার ('Ramayana (2026) Hindi...' এর বদলে 'Ramayana')
+    if myear:
+        base = re.sub(r"\b(19|20)\d{2}\b", " ", raw)
+        base = re.sub(r"[\(\)\-_.]+", " ", base).strip()
+        if base and len(base) >= 2:
+            try: rows2 = await search_movies_smart(base, limit=6, enforce_digits=False)
+            except Exception: rows2 = []
+            if len(rows2) == 1 and rows2[0].get("title"):
+                await _qc_found_movie(m, state, rows2[0]["title"])
+                return
+            if rows2:
+                await _qc_suggest_movies(m, state, base, rows2)
+                return
+    await m.answer("❌ এই নামে কোনো মুভি/সিরিজ পাওয়া যায়নি।\n\nটাইটেলটা ঠিক করে আবার পাঠান (নাম+সাল দিলেও হবে), অথবা /cancel দিন।", parse_mode="HTML")
+
+async def _qc_ack(m: types.Message, files: list, just: dict):
+    """প্রতিটা ফাইল নেওয়ার ছোট কনফার্মেশন — বাটন নেই, কাউন্টসহ এক লাইন"""
+    n = len(files)
+    q = str(just.get("quality") or "").strip()
+    if q:
+        txt = "✅ <b>Download " + q + "</b> — ফাইলটা নিয়ে নেওয়া হয়েছে (কোয়ালিটি অটো-ডিটেক্ট) • এখন পর্যন্ত জমা: " + str(n) + "টা"
+    else:
+        txt = "📥 ফাইলটা নেওয়া হয়েছে • এখন পর্যন্ত জমা: " + str(n) + "টা (একটা ফাইলের কোয়ালিটি এখনো বোঝা যায়নি — শেষে জিজ্ঞেস করব)"
+    txt += "\n⏱ আরো ফাইল থাকলে এখনই পাঠান — শেষ ফাইলের ~৮ সেকেন্ড পর কোডগুলো নিজে থেকেই আসবে।"
+    await m.answer(txt, parse_mode="HTML")
+
+async def _qc_handle_file(m: types.Message, state: FSMContext):
+    """📥 ফাইল বাফারে জমা + ডিবাউন্স-টাইমার রিসেট — অ্যালবাম/একসাথে-৩টা ফাইলও ধারাবাহিকভাবে নেয়"""
+    chat_id = m.chat.id
+    lock = _qc_locks.setdefault(chat_id, asyncio.Lock())
+    async with lock:
+        fdoc = _qc_new_file_doc(m)
+        data = await state.get_data()
+        files = list(data.get("qc_files") or [])
+        files.append(fdoc)
+        await state.update_data(qc_files=files)
+        await _qc_ack(m, files, fdoc)
+    # 🕒 টাইমার রিসেট — শেষ ফাইলের ৮ সেকেন্ড পর ফাইনাল
+    _qc_reset(chat_id)
+    _qc_timers[chat_id] = asyncio.create_task(_qc_finalize_later(chat_id, state))
+
+async def _qc_finalize_later(chat_id, state: FSMContext):
+    try:
+        await asyncio.sleep(QC_FINALIZE_DELAY)
+    except asyncio.CancelledError:
+        return
+    try:
+        await _qc_finalize(chat_id, state)
+    except Exception as e:
+        try: await bot.send_message(chat_id, "⚠️ সেশন ফাইনাল করতে সমস্যা হলো: " + str(e)[:120])
+        except Exception: pass
+
+async def _qc_finalize(chat_id, state: FSMContext):
+    """🎉 অটো-ফাইনাল (কোনো বাটন নেই): সব ফাইলের কোয়ালিটি জানা থাকলে সরাসরি কোড-ইস্যু;
+    অজানা কোয়ালিটি থাকলে শুধু সেইগুলোর লেবেল জিজ্ঞেস করে, লিখে দিলেই কোড চলে আসবে"""
+    lock = _qc_locks.setdefault(chat_id, asyncio.Lock())
+    async with lock:
+        data = await state.get_data()
+        title = str(data.get("qc_title") or "")
+        files = list(data.get("qc_files") or [])
+        if not files or not title:
+            return  # সেশন মাঝপথে বাতিল হয়েছে — কিছু করার নেই
+        unknown = [f for f in files if not str(f.get("quality") or "").strip()]
+        if unknown:
+            await state.update_data(qc_files=files)
+            await state.set_state(AdminStates.waiting_for_qc_quality)
+            lst = "\n".join("• " + str(f.get("fname") or "ফাইল") for f in unknown)
+            await bot.send_message(chat_id,
+                "🤔 <b>" + str(len(unknown)) + "টা ফাইলের কোয়ালিটি ফাইলনাম/ক্যাপশন থেকে বোঝা যায়নি:</b>\n" + lst +
+                "\n\n✍️ এবার <b>শুধু কোয়ালিটি-লেবেলগুলো</b> একটা একটা করে লিখে পাঠান (যেমন: 480p) —\n"
+                "সবগুলো লিখে দিলেই সাথে সাথে রিপ্লেস-কোড তৈরি হয়ে যাবে।", parse_mode="HTML")
+            return
+        await _qc_emit_codes(chat_id, state, title, files)
+
+async def _qc_emit_codes(chat_id, state: FSMContext, title: str, files: list):
+    """🔐 প্রতিটা ফাইলের জন্য আলাদা আলাদা রিপ্লেস-কোড — '480p তে যায় এই কোডটা বসান...' ফরম্যাটে"""
+    blocks, used_q = [], {}
+    ok_any = False
+    for f in files:
+        q = str(f.get("quality") or "HD").strip()
+        code = "QC-" + secrets.token_hex(3).upper()
+        try:
+            await db.file_replace.insert_one({"code": code, "title": title, "admin_id": chat_id,
+                                              "quality": q, "file_id": f.get("file_id"),
+                                              "file_type": f.get("file_type") or "video",
+                                              "status": "pending", "created_at": datetime.datetime.utcnow()})
+            ok_any = True
+        except Exception:
+            code = None
+        qn = _norm_quality_label(q)
+        used_q[qn] = used_q.get(qn, 0) + 1
+        if code:
+            blocks.append("▪️ <b>" + q + "</b> তে যায় — এই কোডটা বসান:\n<code>" + code + "</code>")
+        else:
+            blocks.append("▪️ <b>" + q + "</b> — ⚠️ কোড সেভ করা যায়নি, আবার চেষ্টা করুন")
+    await state.clear()
+    _qc_reset(chat_id)
+    dup_note = ""
+    if any(v > 1 for v in used_q.values()):
+        dup_note = "\n\nℹ️ একই কোয়ালিটির একাধিক ফাইল দেওয়া হয়েছে — যেকোনো একটা কোড বসালেই সেই কোয়ালিটি বদলে যাবে (সবগুলো বসালে শেষেরটাই থাকবে)।"
+    await bot.send_message(chat_id,
+        "🎉 <b>সব রেডি!</b> 🎬 <b>" + title + "</b>\n\n🔐 <b>আপনার ফাইল-রিপ্লেস কোডগুলো:</b>\n\n" +
+        "\n\n".join(blocks) + dup_note +
+        "\n\n📌 <b>এখন যা করবেন:</b>\n"
+        "অ্যাডমিন প্যানেল → <b>মুভি</b> ট্যাব → এই মুভির <b>এডিট</b> → নিচের <b>📁 ফাইল রিপ্লেস</b> বক্সে কোডটা বসিয়ে <b>সেভ</b> চাপুন —\n"
+        "যে কোয়ালিটির কোড বসাবেন, সেই কোয়ালিটির পুরনো ভুল ফাইল অটোমেটিক বদলে নতুন ফাইল বসে যাবে — "
+        "ইউজার এখন থেকে ডাউনলোড করলে আসল ফাইলটাই পাবে ✅\n\n"
+        "💡 সবগুলো কোড একসাথেও বসাতে পারবেন (স্পেস/কমা দিয়ে আলাদা করুন)।\n"
+        "⏳ প্রতিটা কোড একবারই ব্যবহার করা যাবে।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_qc_file, F.content_type.in_({'video', 'document'}))
+async def receive_qc_file(m: types.Message, state: FSMContext):
+    """📥 সঠিক ফাইল নেওয়া — কোয়ালিটি অটো-ডিটেক্ট (আগের আপলোড-সিস্টেমের একই ডিটেক্টর)"""
+    await _qc_handle_file(m, state)
+
+@dp.message(AdminStates.waiting_for_qc_file)
+async def fallback_qc_file(m: types.Message):
+    # ফাইল ছাড়া অন্য কিছু (ছবি/স্টিকার/টেক্সট) — বাটন নেই, শুধু নরম ইঙ্গিত; /cancel আগেই হ্যান্ডেল হয়
+    if m.photo or m.sticker or m.audio or m.video_note:
+        await m.answer("⚠️ এই ধাপে <b>ভিডিও/ডকুমেন্ট ফাইল</b> পাঠান (একসাথে অনেকগুলাও চলবে)। বাতিল করতে /cancel।", parse_mode="HTML")
+    else:
+        await m.answer("📥 ফাইলগুলো পাঠাতে থাকুন (একসাথে যত খুশি) — শেষ ফাইলের ~৮ সেকেন্ড পর কোডগুলো নিজে থেকেই আসবে। বাতিল করতে /cancel।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_qc_quality, F.text)
+async def receive_qc_quality(m: types.Message, state: FSMContext):
+    """✍️ অটো-ডিটেক্ট না হওয়া ফাইলের কোয়ালিটি — একটা একটা করে বসায়; সব বসলেই কোড-ইস্যু"""
+    q = (m.text or "").strip()
+    if not q or q.startswith("/"):
+        await m.answer("⚠️ কোয়ালিটি/লেবেল <b>লিখুন</b> (যেমন: 480p / EP 5), অথবা /cancel দিন।", parse_mode="HTML")
+        return
+    chat_id = m.chat.id
+    lock = _qc_locks.setdefault(chat_id, asyncio.Lock())
+    async with lock:
+        data = await state.get_data()
+        title = str(data.get("qc_title") or "")
+        files = list(data.get("qc_files") or [])
+        if not title or not files:
+            await m.answer("⚠️ সেশন ডাটা পাওয়া যায়নি — আবার /qualitychange দিন।", parse_mode="HTML")
+            return
+        idx = next((i for i, f in enumerate(files) if not str(f.get("quality") or "").strip()), -1)
+        if idx < 0:
+            await _qc_emit_codes(chat_id, state, title, files)
+            return
+        files[idx]["quality"] = q
+        remain = sum(1 for f in files if not str(f.get("quality") or "").strip())
+        if remain <= 0:
+            await state.update_data(qc_files=files)
+            await _qc_emit_codes(chat_id, state, title, files)
+        else:
+            await state.update_data(qc_files=files)
+            await m.answer("✅ <b>" + q + "</b> সেট হলো • আরো <b>" + str(remain) + "টা</b> ফাইলের কোয়ালিটি লিখুন।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_qc_quality, F.content_type.in_({'video', 'document'}))
+async def qc_quality_stage_file(m: types.Message, state: FSMContext):
+    """📥 কোয়ালিটি-লেখার ধাপেও নতুন ফাইল এলে সেটাও নেবে (অ্যালবাম-মিক্স সেফ)"""
+    chat_id = m.chat.id
+    lock = _qc_locks.setdefault(chat_id, asyncio.Lock())
+    async with lock:
+        fdoc = _qc_new_file_doc(m)
+        data = await state.get_data()
+        title = str(data.get("qc_title") or "")
+        files = list(data.get("qc_files") or [])
+        if not title:
+            await m.answer("⚠️ সেশন ডাটা পাওয়া যায়নি — আবার /qualitychange দিন।", parse_mode="HTML")
+            return
+        files.append(fdoc)
+        await state.update_data(qc_files=files)
+        remain = sum(1 for f in files if not str(f.get("quality") or "").strip())
+        if remain <= 0:
+            await _qc_emit_codes(chat_id, state, title, files)
+        elif fdoc.get("quality"):
+            await m.answer("✅ <b>Download " + str(fdoc["quality"]) + "</b> — নিয়ে নেওয়া হয়েছে • এখন পর্যন্ত জমা: " + str(len(files)) + "টা।\n"
+                           "🤔 আরো <b>" + str(remain) + "টা</b> ফাইলের কোয়ালিটি লিখতে হবে।", parse_mode="HTML")
+        else:
+            await m.answer("📥 ফাইলটা নেওয়া হয়েছে (কোয়ালিটি বোঝা যায়নি) • আরো <b>" + str(remain) + "টা</b> ফাইলের কোয়ালিটি লিখুন।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_qc_quality)
+async def fallback_qc_quality(m: types.Message):
+    await m.answer("⚠️ কোয়ালিটি/লেবেল <b>টেক্সটে লিখুন</b> (যেমন: 480p), অথবা /cancel দিন।", parse_mode="HTML")
+
+
+# ==========================================
 # 🛡️ স্ট্যাবিলিটি-লেয়ার ৩: ফাইনাল ক্যাচ-অল হ্যান্ডলার
 # ⚠️ এই দুটি হ্যান্ডলার অবশ্যই সব-শেষে রাখতে হবে (নিচের সব হ্যান্ডলারের পরে) —
 #    আগে রাখলে ওপরের হ্যান্ডলারগুলো আর কাজ করবে না।
@@ -4859,6 +6175,9 @@ async def admin_state_catchall(m: types.Message, state: FSMContext):
         "upc photo": "<b>আপকামিং-পোস্টার ছবি</b> পাঠান",
         "upc title": "<b>আপকামিং মুভির নাম</b> লিখুন",
         "upc date": "<b>রিলিজ ডেট</b> লিখুন",
+        "qc title": "ফাইল-চেঞ্জ সেশনে আছেন — <b>মুভির টাইটেল</b> লিখুন (নাম+সাল দিলেও ডিটেক্ট হবে)",
+        "qc file": "ফাইল-চেঞ্জ সেশনে আছেন — <b>সঠিক ভিডিও/ডকুমেন্ট ফাইল</b> পাঠান (একসাথে অনেকগুলাও চলবে); শেষ ফাইলের ৮ সেকেন্ড পর কোড নিজে থেকেই আসবে",
+        "qc quality": "যেসব ফাইলের কোয়ালিটি অটো-ডিটেক্ট হয়নি — <b>কোয়ালিটি/লেবেল লিখুন</b> (যেমন: 480p / EP 5)",
     }.get(step, "ওই ধাপের নির্দেশনা অনুযায়ী মেসেজ দিন")
     await m.answer(
         f"⚠️ আপনি এখন <b>{step}</b> ধাপে আছেন — {hint}।\n\n"
@@ -4873,12 +6192,252 @@ async def stale_callback_catchall(c: types.CallbackQuery):
     except Exception: pass
 
 # ==========================================
+# 🎨 8.5 থিম-কালার কাস্টমাইজ (অ্যাডমিন প্যানেলের "কালার" ট্যাব — মালিকের নতুন নির্দেশ):
+#   মিনি-অ্যাপের প্রত্যেকটা জিনিসের রং প্যানেল থেকে কালার-কোড দিয়ে বদলানো যায় —
+#   প্রতিটার পাশে "সেভ" + "ডিফল্ট" বাটন। ডিফল্ট = বটের **বর্তমান** রং (এই কোডে যেটা আছে);
+#   মালিক ভুল রং দিলে "ডিফল্ট" চাপলেই হুবহু আগের রং ফিরে আসে।
+#   • স্টোরেজ: db.settings → {"id": "theme_colors", "colors": {key: "#hex"}} — শুধু বদলানো
+#     কী-গুলোই জমে; ডিফল্টে ফিরালে ওই কী-টা ওভাররাইড-লিস্ট থেকে মুছে যায় → বিল্ট-ইন রংই চলে।
+#   • অ্যাপ্লাই ২ ভাবে: (১) পেজ-সার্ভের সময় <style> ঢোকানো (ETag-এর আগে → ক্যাশ অটো-ভাঙে),
+#     (২) /api/settings/public-এ রানটাইম জুড়ে দেওয়া — ক্যাশড পেজেও ৫ মিনিটের মাথায় রং বদলায়।
+# ==========================================
+THEME_COLOR_GROUPS = [
+    {"name": "ওয়েলকাম স্ক্রিন (অ্যাপ খুললে যে অ্যানিমেশন আসে)", "icon": "🎬", "keys": ["welcome_brand", "welcome_sub"]},
+    {"name": "হোম ও ক্যাটাগরি", "icon": "🏠", "keys": ["cat_active", "cat_border", "cat_text", "nav_active"]},
+    {"name": "মুভি কার্ড (হোম + ক্যাটাগরি + Recently Added)", "icon": "🎞", "keys": ["title", "date_text", "view_icon", "like_icon", "dub_badge", "quality_pill", "new_badge"]},
+    {"name": "সেকশন হেডার", "icon": "📰", "keys": ["recently_head", "recently_icon", "trending_head", "trending_icon"]},
+    {"name": "আপকামিং ফিচার", "icon": "📅", "keys": ["upcoming_head", "upcoming_btn"]},
+    {"name": "ডিটেইল পেজ — ❤️ লাইক + 👁 ভিউ + 🔗 শেয়ার বক্স", "icon": "❤️", "keys": ["detail_like", "detail_view", "detail_share"]},
+    {"name": "বাটন ও হেডার", "icon": "🔘", "keys": ["watch_btn", "request_btn", "logo"]},
+]
+
+# ডিফল্ট = বটের বর্তমান কালার (কোডে যেটা আছে — মালিক: "বর্তমানে যে কালারটা আছে ওইটা ডিফল্ট হিসেবে দিবা")
+THEME_COLOR_DEFAULTS = {
+    "welcome_brand": {"label": "'Movie Box' বড় লেখা (অ্যানিমেটেড)", "default": "#A78BFA"},
+    "welcome_sub":   {"label": "'মুভি বক্স জগতে স্বাগতম' লেখা", "default": "#CBD5E1"},
+    "cat_active":    {"label": "ক্যাটাগরি সিলেক্ট-চিপ (যেটা চাপা হয়ে আছে)", "default": "#8B5CF6"},
+    "cat_border":    {"label": "ক্যাটাগরি চিপের বর্ডার", "default": "#A78BFA"},
+    "cat_text":      {"label": "ক্যাটাগরি চিপের লেখা", "default": "#E2E8F0"},
+    "nav_active":    {"label": "নিচের নেভ-বারের সিলেক্ট-আইকন", "default": "#22D3EE"},
+    "title":         {"label": "মুভির টাইটেল (কার্ডের নিচের লেখা)", "default": "#F8FAFC"},
+    "date_text":     {"label": "'কতক্ষণ আগে • তারিখ' লেখা (যেমন 2 days ago)", "default": "#A5B4FC"},
+    "view_icon":     {"label": "👁 ভিউ আইকন + সংখ্যা (কার্ডে)", "default": "#f59e0b"},
+    "like_icon":     {"label": "❤️ লাইক আইকন + সংখ্যা (কার্ডে)", "default": "#f59e0b"},
+    "dub_badge":     {"label": "পোস্টারের 'Hindi Dubbed' ব্যাজ", "default": "#F1EFFB"},
+    "quality_pill":  {"label": "কোয়ালিটি পিল লেখা (480p/720p/1080p)", "default": "#FFFFFF"},
+    "new_badge":     {"label": "নতুন আপলোডের 'NEW' ব্যাজ", "default": "#f59e0b"},
+    "recently_head": {"label": "'Recently Added' হেডার লেখা", "default": "#FFFFFF"},
+    "recently_icon": {"label": "'Recently Added' হেডার আইকন", "default": "#ff4b2b"},
+    "trending_head": {"label": "ট্রেন্ডিং হেডার লেখা", "default": "#FBD38D"},
+    "trending_icon": {"label": "ট্রেন্ডিং হেডার আইকন", "default": "#F59E0B"},
+    "upcoming_head": {"label": "'আপকামিং মুভি' হেডার লেখা", "default": "#22D3EE"},
+    "upcoming_btn":  {"label": "আপকামিং Alert বাটন", "default": "#22D3EE"},
+    "detail_like":   {"label": "ডিটেইল পেজে ❤️ লাইক চিপ", "default": "#f87171"},
+    "detail_view":   {"label": "ডিটেইল পেজে 👁 ভিউ চিপ", "default": "#f59e0b"},
+    "detail_share":  {"label": "ডিটেইল পেজে 🔗 শেয়ার চিপ", "default": "#4ade80"},
+    "watch_btn":     {"label": "পিন-স্লাইডারের 'Watch' বাটন", "default": "#8B5CF6"},
+    "request_btn":   {"label": "হেডারের 'Request' বাটন", "default": "#8B5CF6"},
+    "logo":          {"label": "হেডারের 'Movie Box' লোগো", "default": "#A78BFA"},
+}
+
+def _hex_norm(v):
+    """🎨 কালার-কোড নরমালাইজ: #RGB/#RRGGBB গ্রহণ → ছোট-হাতের #rrggbb; ভুল হলে None।"""
+    try:
+        s = str(v or "").strip()
+        if not s: return None
+        if not s.startswith("#"): s = "#" + s
+        if len(s) == 4:
+            s = "#" + "".join(ch * 2 for ch in s[1:])
+        if len(s) != 7 or any(ch not in "0123456789abcdefABCDEF" for ch in s[1:]):
+            return None
+        return s.lower()
+    except Exception:
+        return None
+
+def _hex_rgb(c):
+    c = _hex_norm(c) or "#000000"
+    return int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16)
+
+def _hex_shift(c, factor):
+    """🎨 এক রং-কোড থেকে গ্রেডিয়েন্টের দ্বিতীয় রং: factor<1 = গাঢ়, >1 = হালকা।"""
+    r, g, b = _hex_rgb(c)
+    f = max(0.0, min(2.0, float(factor)))
+    def cl(x):
+        return max(0, min(255, int(round(x * f))))
+    return f"#{cl(r):02x}{cl(g):02x}{cl(b):02x}"
+
+def _hex_luma(c):
+    r, g, b = _hex_rgb(c)
+    return (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+
+def _hex_text(c):
+    """🎨 রঙের উপর লেখার অটো-কনট্রাস্ট: হালকা রঙে গাঢ় লেখা, গাঢ় রঙে সাদা লেখা।"""
+    return "#0b1220" if _hex_luma(c) > 0.62 else "#ffffff"
+
+async def get_theme_colors():
+    """🎨 ওভাররাইড-ম্যাপ রিডার: {key: '#hex'} — শুধু বদলানো কী-গুলো (ডিফল্ট এখানে নেই)।"""
+    try:
+        d = await db.settings.find_one({"id": "theme_colors"})
+        out = {}
+        for k, v in (d.get("colors") or {}).items() if d else []:
+            n = _hex_norm(v)
+            if n and k in THEME_COLOR_DEFAULTS:
+                out[k] = n
+        return out
+    except Exception as e:
+        print(f"⚠️ theme-color read warning: {e}")
+        return {}
+
+def build_theme_color_css(overrides):
+    """🎨 ওভাররাইড → CSS। শুধু বদলানো কী-গুলোর রুল জেনারেট হয় —
+    ফলে যে-কী ডিফল্টেই আছে সেটা হুবহু আগের মতোই দেখায় (কোনো সাইড-এফেক্ট নেই)।"""
+    ov = {}
+    for k, v in (overrides or {}).items():
+        n = _hex_norm(v)
+        if not n or k not in THEME_COLOR_DEFAULTS:
+            continue
+        if n == THEME_COLOR_DEFAULTS[k]["default"].lower():
+            continue  # ডিফল্ট-সমান মান → রুল জেনারেটই হবে না: বিল্ট-ইন রং (গ্রেডিয়েন্ট/অ্যানিমেশনসহ) হুবহু চলে
+        ov[k] = n  # নরমালাইজড (#00ff00-স্টাইল) — #0f0-জাতীয় ছোট কোডও সঠিকভাবে বসে
+    if not ov:
+        return ""
+    rules = []
+    def dk(k, f=0.62): return _hex_shift(ov[k], f)          # গাঢ়-শেড
+    def lt(k, f=1.38): return _hex_shift(ov[k], f)          # হালকা-শেড
+    def gl(k, a): return _hex_shift(ov[k], 1.0) + a          # অ্যালফা-গ্লো
+    # ── ওয়েলকাম স্ক্রিন ──
+    if "welcome_brand" in ov:
+        rules.append(f".ws-brand{{background-image:linear-gradient(90deg,{ov['welcome_brand']},{lt('welcome_brand')},{ov['welcome_brand']})!important;background-size:400% 100%!important;-webkit-background-clip:text!important;}}")
+    if "welcome_sub" in ov:
+        rules.append(f".ws-bn{{color:{ov['welcome_sub']}!important;}}")
+    # ── হোম ও ক্যাটাগরি ──
+    if "logo" in ov:
+        rules.append(f".logo{{background-image:linear-gradient(45deg,{ov['logo']},{lt('logo')},{dk('logo')})!important;}}")
+    if "cat_active" in ov:
+        rules.append(f".cat-chip.active{{background:linear-gradient(135deg,{ov['cat_active']},{dk('cat_active')})!important;border-color:transparent!important;color:#fff!important;box-shadow:0 4px 16px {gl('cat_active','59')}!important;}}")
+    if "cat_border" in ov:
+        rules.append(f".cat-chip{{border-color:{gl('cat_border','66')}!important;}}")
+    if "cat_text" in ov:
+        rules.append(f".cat-chip{{color:{ov['cat_text']}!important;}}")
+    if "nav_active" in ov:
+        rules.append(f".nav-item.active{{color:{ov['nav_active']}!important;}}")
+    # ── মুভি কার্ড ──
+    if "title" in ov:
+        rules.append(f".movie-title,.mini-title,.detail-title,.spot-title,.hist-title,.upc-title,.sug-title{{color:{ov['title']}!important;}}")
+    if "date_text" in ov:
+        rules.append(f".time-ago,.mini-meta,.hist-meta,.spot-meta{{color:{ov['date_text']}!important;}}")
+    if "view_icon" in ov:
+        rules.append(f".cstat.cs-view{{color:{ov['view_icon']}!important;}}")
+    if "like_icon" in ov:
+        rules.append(f".cstat.cs-like{{color:{ov['like_icon']}!important;}}")
+    if "dub_badge" in ov:
+        rules.append(f".poster-cat:not(.adult){{background:{ov['dub_badge']}!important;color:{_hex_text(ov['dub_badge'])}!important;border-color:{gl('dub_badge','99')}!important;}}")
+    if "quality_pill" in ov:
+        rules.append(f".quality-pills,.mini-pills{{color:{ov['quality_pill']}!important;}}")
+    if "new_badge" in ov:
+        rules.append(f".mini-new{{background:linear-gradient(135deg,{ov['new_badge']},{dk('new_badge')})!important;}}")
+    # ── সেকশন হেডার ──
+    if "recently_head" in ov:
+        rules.append(f"#recentlyHeaderText{{color:{ov['recently_head']}!important;}}")
+    if "recently_icon" in ov:
+        rules.append(f"#recentlyHeaderIcon{{color:{ov['recently_icon']}!important;}}")
+    if "trending_head" in ov:
+        rules.append(f".trending-section-wrapper .section-header{{color:{ov['trending_head']}!important;}}")
+    if "trending_icon" in ov:
+        rules.append(f".trending-section-wrapper .section-header i{{color:{ov['trending_icon']}!important;}}")
+    # ── আপকামিং ──
+    if "upcoming_head" in ov:
+        rules.append(f".upc-head-txt{{background-image:linear-gradient(90deg,{ov['upcoming_head']},{dk('upcoming_head')})!important;}}")
+    if "upcoming_btn" in ov:
+        rules.append(f".upc-alert-btn,.upc-alert{{background-image:linear-gradient(90deg,{ov['upcoming_btn']},{dk('upcoming_btn')})!important;color:{_hex_text(ov['upcoming_btn'])}!important;}}")
+    # ── ডিটেইল চিপ (liked-অবস্থা অক্ষত রাখা হয়েছে — লাইক দিলে লাল গ্রেডিয়েন্টই থাকবে) ──
+    if "detail_like" in ov:
+        rules.append(f".dvs-like{{color:{ov['detail_like']}!important;border-color:{gl('detail_like','80')}!important;}}.dvs-like b{{color:{ov['detail_like']}!important;}}.dvs-like.liked{{color:#fff!important;background:linear-gradient(45deg,#ef4444,#b91c1c)!important;border-color:#ef4444!important;}}.dvs-like.liked b{{color:#fff!important;}}")
+    if "detail_view" in ov:
+        rules.append(f".dvs-view{{color:{ov['detail_view']}!important;border-color:{gl('detail_view','8c')}!important;}}.dvs-view b{{color:{ov['detail_view']}!important;}}")
+    if "detail_share" in ov:
+        rules.append(f".dvs-share{{color:{ov['detail_share']}!important;border-color:{gl('detail_share','80')}!important;}}")
+    # ── বাটন ──
+    if "watch_btn" in ov:
+        rules.append(f".spot-watch{{background-image:linear-gradient(135deg,{ov['watch_btn']},{dk('watch_btn')})!important;box-shadow:0 5px 14px {gl('watch_btn','42')}!important;}}")
+    if "request_btn" in ov:
+        rules.append(f".hdr-request-btn{{background-image:linear-gradient(135deg,{ov['request_btn']},{dk('request_btn')})!important;box-shadow:0 4px 14px {gl('request_btn','45')}!important;}}")
+    return " ".join(r for r in rules if r)
+
+# ==========================================
 # 9. Main Web App UI
 # ==========================================
 @app.get("/", response_class=HTMLResponse)
 async def web_ui(request: Request):
     dl_cfg = await db.settings.find_one({"id": "direct_links"}); direct_links = dl_cfg.get('links', []) if dl_cfg else []; dl_json = json.dumps(direct_links)
     adl_cfg = await db.settings.find_one({"id": "adult_direct_links"}); adult_direct_links = adl_cfg.get('links', []) if adl_cfg else []; adl_json = json.dumps(adult_direct_links)
+
+    # ═══ 🆕 টেলিগ্রাম-মিনি অ্যাড-স্ক্রিপ্ট: পেজের <head>-এই টপ-লেভেল লোড (মালিকের মূল ফিক্স) ═══
+    # আগে Monetag SDK/tads widget JS-ওভারলে ("মিনি-ব্রাউজার")-তে ডাইনামিক ইনজেক্ট হত —
+    # ফলে ১) TADS-এর "signed open" কোনোদিন গোনা হত না (তাদের নিয়ম: widget.js হতে হবে
+    # telegram-web-app.js-এর ঠিক পরে <head>-এ — তখনই ওরা Telegram-সাইনড initData দেখে
+    # ওপেন ভেরিফাই করে) → ভেরিফিকেশন 0/50-এ আটকে "Waiting"; ২) অ্যাড-কনফিগ fetch ফেল
+    # হলে পুল খালি → ডাইরেক্ট-লিঙ্ক থেকে ফিরেই ফাইল চলে যেত।
+    # এখন: স্ক্রিপ্টগুলো সার্ভার থেকেই HTML-এর head-এ বসে যায় + পুল/সুইচ/placement একটা
+    # MINI_ADS_SRV JS-কনফিগ হিসেবে পেজের সাথেই চলে আসে — fetch-ফেল হলেও সিস্টেম চলবে।
+    _mini_head = ""
+    _mini_cfg_js = json.dumps({"mini_flow": False, "tads_placement": "", "tads_placement_adult": "",
+                               "enabled": False, "sw_monetag": True, "sw_tads": True, "sw_tads_adult": True,
+                               "pool": [], "adult_pool": []})
+    try:
+        _mtcfg = await monetag_get_cfg()
+        # 🆕 ২৯শ রাউন্ড: দুই আলাদা পুল — entries (নরমাল মুভি) + adult_entries (১৮+ মুভি)।
+        # স্ক্রিপ্ট-ট্যাগ দুই পুলেরই head-এ বসে (SDK একবারই লোড হয় — একই ট্যাগ ডুপ্লিকেট হয় না);
+        # কোন পুল চলবে সেটা রানটাইমে মুভি নরমাল না ১৮+ সেটাই ঠিক করে, TADS placement-ও সেই মতো।
+        def _classify_pool(_entries, _seen, _adult=False):
+            # 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): প্রতি নেটওয়ার্কের আলাদা ON/OFF — মনিটেক / TADS-নরমাল / TADS-১৮+।
+            # OFF নেটওয়ার্কের এন্ট্রি মিনি-অ্যাপের প্লে-পুলেই যাবে না (head-স্ক্রিপ্ট তবু লোড থাকে —
+            # TADS-এর "signed open" গোনা চালু থাকে, শুধু অ্যাড-প্লে হয় না)। সব অফ = মিনি-অ্যাড কিছুই চলবে না।
+            _sm = bool(_mtcfg.get("sw_monetag", True))
+            _st = bool(_mtcfg.get("sw_tads_adult", True)) if _adult else bool(_mtcfg.get("sw_tads", True))
+            _out = []
+            for _e in (_entries or []):
+                if _e.get("type") != "code": continue
+                _tag = (_monetag_script_tag(_e.get("value") or "") or "").strip()
+                if not _tag or "<script" not in _tag.lower(): continue
+                if _tag.lower() in _seen: continue  # এই পুলের ভেতরে ডুপ্লিকেট এন্ট্রি বাদ
+                _tl = _tag.lower()
+                _zm = re.search(r"show_(\d+)", _tag)
+                _is_tads = "tads.me" in _tl
+                _is_mt = bool(_zm) or (not _is_tads and ("monetag" in _tl or "fpyf8.top" in _tl or "sdk.js" in _tl))
+                if _adult and not _is_tads:
+                    continue  # 🔞 ৩৩শ রাউন্ড (মালিকের হুকুম): ১৮+ পুলে মনিটেক একেবারেই নয় — শুধু TADS;
+                              # মনিটেক স্ক্রিপ্ট ১৮+ পুল থেকে head-এও লোড হবে না (সাপোর্ট নেই — রিস্ক)
+                if _is_tads and not _st: continue  # 🆕 TADS-সুইচ OFF → বাদ
+                if _is_mt and not _sm: continue    # 🆕 মনিটেক-সুইচ OFF → বাদ
+                _seen.add(_tl)
+                if _zm: _out.append({"type": "zone", "zone": _zm.group(1)})
+                elif "tads.me" in _tl: _out.append({"type": "tads", "tag": _tag})
+                else: _out.append({"type": "script", "tag": _tag})
+            return _out
+        _pool = _classify_pool(_mtcfg.get("entries"), set(), False)
+        _adult_pool = _classify_pool(_mtcfg.get("adult_entries"), set(), True)
+        # 🔞 ৩৪শ রাউন্ড (মালিকের হুকুম): head-এ এখন শুধু TADS widget-স্ক্রিপ্ট বসে (TADS-এর
+        # signed-open গোনার নিয়ম) — মনিটেক SDK সহ অন্য কোনো অ্যাড-স্ক্রিপ্ট পেজ-লোডে অটো-লোড
+        # হবেই না (১৮+ পেজেও ঢুকবে না); মনিটেক জোন নরমাল মুভির মিনি-অ্যাড চলার মুহূর্তে
+        # ক্লায়েন্টে লেজি-লোড হয় (_mtSlotRun / runMonetagRewarded)
+        _seen_head = set()
+        for _p in (list(_pool) + list(_adult_pool)):
+            if _p.get("type") != "tads": continue  # 🔞 শুধু TADS head-এ যাবে
+            if _p.get("tag") and _p["tag"].lower() not in _seen_head:
+                _seen_head.add(_p["tag"].lower())
+                _mini_head += _p["tag"] + "\n        "
+        _mini_cfg_js = json.dumps({"mini_flow": bool(_mtcfg.get("mini_flow")),
+                                   "tads_placement": str(_mtcfg.get("tads_placement") or ""),
+                                   "tads_placement_adult": str(_mtcfg.get("tads_placement_adult") or ""),
+                                   "enabled": bool(_mtcfg.get("enabled")),
+                                   # 🆕 ৩০শ রাউন্ড: প্রতি নেটওয়ার্কের আলাদা ON/OFF সুইচ — পেজ-লোডেই বসে যাবে
+                                   "sw_monetag": bool(_mtcfg.get("sw_monetag", True)),
+                                   "sw_tads": bool(_mtcfg.get("sw_tads", True)),
+                                   "sw_tads_adult": bool(_mtcfg.get("sw_tads_adult", True)),
+                                   "pool": _pool, "adult_pool": _adult_pool})
+    except Exception as _me:
+        print(f"⚠️ mini-ads head inject warning: {_me}")
 
     html_code = '''
     <!DOCTYPE html>
@@ -4888,6 +6447,10 @@ async def web_ui(request: Request):
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
         <title>Movie Box</title>
         <script src="https://telegram.org/js/telegram-web-app.js"></script>
+        <!-- ═══ 🆕 টেলিগ্রাম-মিনি অ্যাড-স্ক্রিপ্ট টপ-লেভেল লোড (TADS-নিয়ম: Telegram-script-এর ঠিক পরে) ═══
+             প্রতিবার অ্যাপ Telegram-এর ভিতরে খুললেই এখান থেকে TADS "signed open" যায় → ভেরিফিকেশনের ৫০ ওপেন জমে;
+             Monetag SDK-ও পেজ-লোডেই রেডি → show_<zone>() সাথে সাথে কল করা যায় (বাইরের ব্রাউজার-ট্যাবে TADS কিছুই পাঠায় না) -->
+        __MINI_ADS_HEAD__
         <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
         <style>
             @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
@@ -5023,6 +6586,37 @@ async def web_ui(request: Request):
             .detail-views-line { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; color: #94A3B8; font-size: 12.5px; margin: 2px 0 12px 0; }
             .detail-views-line b { color: #E2E8F0; }
             .dvl-item { display: inline-flex; align-items: center; gap: 5px; }
+            /* ❤️👁🔗 ডিটেইল-বক্স (মালিকের নির্দেশ — BD Viral Box-এর স্ক্রিনশট-২ সেম-টু-সেম): লাইক/ভিউ/শেয়ার তিন-চিপ রো।
+               🆕 ২৩শ রাউন্ড: কালার এখন BD Viral Box-এর হুবহু — লাইক=লাল-গোলাপি (#f87171), ভিউ=কমলা (#f59e0b),
+               শেয়ার=সবুজ (#4ade80) — আমাদের থিম-কালার নয় (মালিক: "ওই কমলার কালারটাই হবে")। */
+            .detail-views-line.dvs-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin: 6px 0 26px 0; position: relative; }
+            .dvs-chip { display: flex; align-items: center; justify-content: center; gap: 7px; background: rgba(15,23,42,.65); border: 1px solid rgba(148,163,184,.16); border-radius: 12px; padding: 11px 6px; font-size: 12.5px; font-weight: 800; color: #94A3B8; cursor: pointer; transition: transform .15s ease, background .2s ease, border-color .2s ease, color .2s ease; font-family: inherit; }
+            .dvs-chip svg { flex-shrink: 0; }
+            .dvs-chip b { color: #E2E8F0; font-size: 14px; font-variant-numeric: tabular-nums; }
+            .dvs-chip:active { transform: scale(.94); }
+            .dvs-like { border-color: rgba(239,68,68,.5); color: #f87171; }
+            .dvs-like b { color: #f87171; }
+            .dvs-like.liked { color: #fff; border-color: #ef4444; background: linear-gradient(45deg,#ef4444,#b91c1c); animation: likeGlow .6s ease; }
+            .dvs-like.liked b { color: #fff; }
+            .dvs-view { cursor: default; border-color: rgba(245,158,11,.55); color: #f59e0b; }
+            .dvs-view b { color: #f59e0b; }
+            .dvs-share { color: #4ade80; border-color: rgba(34,197,94,.5); }
+            /* 👉 হাত (BD Viral Box-এর সেম অ্যানিমেশন — মালিক: "বারবার ইশারা দিয়ে লাইক করার জন্য ইউজারদেরকে"):
+               লাইক-চিপের ঠিক নিচে বসে 👉 উল্টো ঘুরিয়ে (rotate -90°) উপরের দিকে তাকিয়ে বারবার বাউন্স করে —
+               ইউজারকে "লাইক দাও" ইশারা; লাইক দিলেই সরে যায়, প্রতি মুভিতে আবার ফিরে আসে। */
+            .like-hand { position: absolute; left: 24px; bottom: -24px; font-size: 22px; animation: handPointUp 1.1s ease-in-out infinite; filter: drop-shadow(0 2px 6px rgba(0,0,0,.6)); z-index: 2; pointer-events: none; }
+            @keyframes handPointUp { 0%,100% { transform: rotate(-90deg) translateY(0) scale(1); } 50% { transform: rotate(-90deg) translateY(-6px) scale(1.15); } }
+            @media (prefers-reduced-motion: reduce) { .like-hand { animation: none !important; } }
+            /* 🎬 কার্ড-স্ট্যাট (মালিকের নির্দেশ — BD Viral Box-এর স্ক্রিনশট-১ সেম-টু-সেম কালার):
+               👁 চোখ + ❤️ হার্ট = BD Viral-এর কমলা (#f59e0b) — থিম/ধূসর কালার নয়;
+               "কত-মিনিট-আগে" ও তারিখ আগের কালারেই থাকবে (.time-ago অক্ষত)। */
+            .cstat { display: inline-flex; align-items: center; gap: 4px; color: #f59e0b; font-weight: 800; font-size: 11.5px; }
+            .cstat i { font-size: .95em; }
+            .cstat + .cstat { margin-left: 11px; }
+            /* ⏳ প্রতি-ফাইল আনলক কাউন্টডাউন টাইমার (ডাউনলোড-বাটনের ভিতরে, BD Viral Box-স্টাইল) */
+            .dl-timer { display: inline-flex; align-items: center; gap: 5px; background: rgba(16,185,129,.13); border: 1px solid rgba(16,185,129,.45); color: #34D399; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: .4px; box-shadow: 0 0 10px rgba(16,185,129,.12); }
+            .dl-timer .tl-ico { font-size: 12px; animation: timerPulse 2s ease-in-out infinite; }
+            @keyframes timerPulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .55; transform: scale(1.12); } }
             .dvl-dot { color: #475569; }
             .dvl-sub { color: #64748B; font-size: 11px; }
             .sound-help-box { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: linear-gradient(135deg, rgba(251, 191, 36, 0.14), rgba(251, 191, 36, 0.05)); border: 1px solid rgba(251, 191, 36, 0.55); color: #FDE68A; border-radius: 14px; padding: 12px 14px; font-size: 12.5px; cursor: pointer; margin-bottom: 12px; font-family: 'Hind Siliguri', 'Inter', sans-serif; }
@@ -5745,7 +7339,17 @@ async def web_ui(request: Request):
             .upc-chip b { background: rgba(167, 139, 250, 0.18); border-radius: 99px; padding: 1px 7px; font-size: 10px; font-weight: 800; margin-left: 2px; color: #C4B5FD; }
             .upc-chip.active b { background: rgba(255, 255, 255, 0.3); color: #fff; }
 
+            /* 🆕 মুভি-পোস্টের "আরো কন্টেন্ট" লিস্ট v3 (মালিকের নতুন নির্দেশ — মিক্স-মোড):
+               ডাউনলোড-সেকশনের নিচে কোনো ক্যাটাগরি-হেডার নেই — বাংলা + হিন্দি + ওয়েব সিরিজ সব মিলিয়ে
+               র‍্যান্ডম ১০০টা মুভি; কার্ড-স্টাইল হোম-ফিডের .movie-card রিইউজ (বড় পোস্টার-কার্ড,
+               একটার নিচে আরেকটা); স্ক্রল করামাত্র ২০টা করে অটো-লোড (ইনফিনিট-লোড) */
+            #moreContentRows { display: flex; flex-direction: column; gap: 15px; margin-top: 20px; }
+            #moreContentRows .movie-card { margin: 0; }
+            .mcr-end { text-align: center; color: #64748B; padding: 14px 0 6px; font-size: 11px; font-weight: 700; }
+            .mcr-loading { text-align: center; color: #64748B; padding: 22px 0; font-size: 12px; font-weight: 600; }
+
         </style>
+        <!--__THEME_COLOR_CSS__-->  <!-- 🎨 অ্যাডমিন-প্যানেলের "কালার" ট্যাবের ওভাররাইড-CSS এখানেই ঢোকে (সব CSS-এর পরে → রং জিতে যায়) -->
     </head>
     <body>
         <div id="welcomeScreen"><div class="ws-brand">Movie Box</div><div class="ws-bn">মুভি বক্স জগতে স্বাগতম</div><div class="ws-spinner"></div></div>
@@ -5761,7 +7365,7 @@ async def web_ui(request: Request):
         <div id="topAdBar">
             <!-- 🧠 CPM: অ্যাডাল্ট ক্যাটাগরির ব্যানার খালি — ক্যাটাগরি সুইচে JS দিয়ে মাউন্ট হয় (loadHomeMovies)।
                  পেজ-লোডে লুকানো অবস্থায় লোড হলে ইউজার কিছু না দেখেই মৃত ইম্প্রেশন জমত। -->
-            <div id="homeBannerNormal">__BANNER_320__</div>
+            <div id="homeBannerNormal"></div>
             <div id="homeBannerAdult" style="display:none;"></div>
         </div>
 
@@ -5797,11 +7401,7 @@ async def web_ui(request: Request):
                  ক্যাটাগরি চিপে ক্লিক করলেই পুরোটা সাথে সাথে লুকিয়ে গিয়ে নিচে ক্যাটাগরির মুভি লিস্ট চলে আসবে —
                  ২৪ ঘণ্টা/আজকের পোস্ট স্ক্রল করে খুঁজতে হবে না (মালিকের নির্দেশ) -->
             <div id="homeFeedExtras">
-            <!-- 📅 আসন্ন মুভি ব্যানার (নতুন): ক্লিক করলে আসন্ন ক্যাটালগ মোডাল — Alert অন করলে মুভি আপলোড হতেই বটে নোটিফিকেশন -->
-            <div class="upc-banner" id="upcBanner" onclick="openUpcModal()">
-                <div class="upc-banner-txt">📅 <b id="upcBannerCount">আসন্ন নতুন মুভি</b> আসছে (বাংলা/হিন্দি/তামিল/ইংরেজি/সাউথ) — এখনই Alert অন করে রাখুন!</div>
-                <button class="upc-alert-btn" onclick="event.stopPropagation(); openUpcModal()">🔔 Alert</button>
-            </div>
+            <!-- 🚫 মালিকের নতুন নির্দেশ: "২টা আসন্ন মুভি — নতুন মুভি আসছে" অ্যালার্ট-ব্যানারটা বিরক্তকর — পুরোপুরি ডিলিট (রাখা হয়নি) -->
 
             <!-- 📌 পিন করা মুভি (সর্বোচ্চ ৫টা) — অটো-স্লাইড + ‹› অ্যারো + ডট; ফ্রেন্ড-স্টাইল ফ্ল্যাট —
                  কোনো বক্স-লেআউট নেই; পোস্টারের নিচে টাইটেল + ছোট Watch পিল (মালিকের নির্দেশ) -->
@@ -5844,7 +7444,7 @@ async def web_ui(request: Request):
             <div id="tmdb-upcoming-root" style="font-family: 'Inter', system-ui, sans-serif; color: #fff; padding: 6px 4px 14px 4px; box-sizing: border-box; width: 100%; position: relative;">
               <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; padding: 0 4px;">
                 <div style="display: flex; align-items: center; gap: 6px;">
-                  <span style="font-size: 13px; font-weight: 800; background: linear-gradient(90deg, #22D3EE, #818CF8); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">🔥 আপকামিং মুভি</span>
+                  <span class="upc-head-txt" style="font-size: 13px; font-weight: 800; background: linear-gradient(90deg, #22D3EE, #818CF8); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">🔥 আপকামিং মুভি</span>
                 </div>
                 <button onclick="event.stopPropagation(); openUpcModal()" style="font-size: 10px; font-weight: 800; color: #67E8F9; background: rgba(34, 211, 238, 0.12); padding: 4px 10px; border-radius: 99px; border: 1px solid rgba(34, 211, 238, 0.4); cursor: pointer; white-space: nowrap; font-family: 'Inter', sans-serif;">ক্লিক করে বিস্তারিত দেখুন →</button>
               </div>
@@ -6227,7 +7827,7 @@ async def web_ui(request: Request):
         <div class="bottom-nav">
             <button class="nav-item active" onclick="switchTab('home', this)"><i class="fa-solid fa-house"></i>Home</button>
             <button class="nav-item" onclick="switchTab('history', this)"><i class="fa-solid fa-clock-rotate-left"></i>History</button>
-            <button class="nav-item" onclick="switchTab('search', this)"><i class="fa-solid fa-magnifying-glass"></i>Search</button>
+            <button class="nav-item" id="navSearchBtn" onclick="switchTab('search', this)"><i class="fa-solid fa-magnifying-glass"></i>Search</button>
             <button class="nav-item" onclick="switchTab('fav', this)"><i class="fa-solid fa-heart"></i>Saved</button>
             <button class="nav-item" onclick="switchTab('profile', this)"><i class="fa-solid fa-user"></i>Profile</button>
         </div>
@@ -6418,6 +8018,92 @@ async def web_ui(request: Request):
                 <div style="text-align:center; margin-top:10px;"><span onclick="adGateAbort()" style="font-size:12.5px; color:#64748b; font-weight:700; cursor:pointer;">বাতিল করুন</span></div>
             </div>
         </div>
+        <!-- 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার (মালিকের নতুন সিস্টেম — মনিটেগ-স্টাইল রেফারেন্স):
+             ডাইরেক্ট-লিঙ্ক অ্যাড আর Chrome/বাইরের ব্রাউজারে নিয়ে যায় না — মিনি-অ্যাপের ভিতরেই
+             একটা ওয়েবসাইট-ভিউ খোলে। টপ-বারে: ছোট "Ad" ব্যাজ + আমাদের লোগো + বটের নাম +
+             কাউন্টডাউন + ✕ বাটন। কাউন্টডাউন শেষ হলে ✕ চালু হয় (আগে চাপলে বাধা দেয়) এবং
+             সময় শেষ হলে অটোমেটিক ভেরিফাই → আনলক/ফাইল ডেলিভারি। iframe-এ অ্যাড-নেটওয়ার্ক
+             না খুললে নিচের "ব্রাউজারে খুলুন" ফলব্যাক — সেক্ষেত্রে পুরনো away/back হিসাব চলে। -->
+        <style>
+            #inappAdBrowser { position:fixed; inset:0; z-index:99999; background:#0B0F1F; display:none; flex-direction:column; }
+            #inappAdBar { display:flex; align-items:center; gap:8px; padding:9px 12px; background:#111827; border-bottom:1px solid #1F2A44; flex:0 0 auto; min-height:52px; box-sizing:border-box; }
+            .inapp-ad-badge { background:#FBBF24; color:#111; font-size:12px; font-weight:900; padding:3px 9px; border-radius:7px; letter-spacing:.4px; flex:0 0 auto; }
+            .inapp-ad-logo { width:26px; height:26px; border-radius:8px; background:linear-gradient(45deg,#ff416c,#ff4b2b); color:#fff; font-weight:900; font-size:15px; display:flex; align-items:center; justify-content:center; flex:0 0 auto; }
+            .inapp-ad-name { font-size:15px; font-weight:800; color:#F3F4F6; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:0 1 auto; }
+            #inappAdTimerChip { font-size:12px; font-weight:800; color:#C4B5FD; background:rgba(124,108,255,.16); border:1px solid rgba(124,108,255,.35); padding:4px 10px; border-radius:999px; white-space:nowrap; flex:0 0 auto; }
+            #inappAdTimerChip.done { color:#4ADE80; background:rgba(74,222,128,.14); border-color:rgba(74,222,128,.4); }
+            #inappAdCloseBtn { width:34px; height:34px; border-radius:50%; background:#EF4444; color:#fff; font-size:16px; font-weight:900; border:none; cursor:pointer; flex:0 0 auto; display:flex; align-items:center; justify-content:center; opacity:.45; }
+            #inappAdCloseBtn.done { opacity:1; animation:inappPulse 1.4s infinite; }
+            #inappAdCloseBtn.shake { animation:inappShake .45s; opacity:1; }
+            /* 🆕 ২৫শ রাউন্ড: ← ব্যাক + ⟳ রিলোড — ইউজার ব্যাক দিয়ে অ্যাড থেকে বেরিয়ে আসতে পারে,
+               রিলোড দিয়ে ফাঁকা/আটকে-থাকা অ্যাড-পেজ নিজেই রিফ্রেশ করতে পারে */
+            #inappAdBackBtn, #inappAdReloadBtn { width:32px; height:32px; border-radius:50%; background:rgba(148,163,184,.16); color:#CBD5E1; font-size:17px; font-weight:900; border:1px solid rgba(148,163,184,.35); cursor:pointer; flex:0 0 auto; display:flex; align-items:center; justify-content:center; }
+            #inappAdBackBtn:active, #inappAdReloadBtn:active { background:rgba(148,163,184,.34); }
+            @keyframes inappPulse { 0%,100% { box-shadow:0 0 0 0 rgba(239,68,68,.55); } 50% { box-shadow:0 0 0 8px rgba(239,68,68,0); } }
+            @keyframes inappShake { 0%,100% { transform:translateX(0); } 20% { transform:translateX(-5px); } 40% { transform:translateX(5px); } 60% { transform:translateX(-4px); } 80% { transform:translateX(4px); } }
+            #inappAdProg { height:3px; background:#1F2A44; flex:0 0 auto; }
+            #inappAdProg i { display:block; height:100%; width:100%; background:linear-gradient(90deg,#7C6CFF,#22D3EE); transition:width .25s linear; }
+            #inappAdFrame { flex:1 1 auto; width:100%; border:none; background:#fff; }
+            /* 🧹 মালিকের হুকুম (২৪শ রাউন্ড): ওভারলে ফুটার (🔒 নোট + 🌐 ব্রাউজার-বাটন) সম্পূর্ণ বাদ —
+               পেজ ক্লিন; iframe-ই এখন পুরো নিচের অংশ দখল করে */
+        </style>
+        <div id="inappAdBrowser">
+            <div id="inappAdBar">
+                <button id="inappAdBackBtn" onclick="inappAdBack_()" title="ফিরে যান (বিজ্ঞাপন বাদ)">←</button>
+                <span class="inapp-ad-badge">Ad</span>
+                <span class="inapp-ad-logo">M</span>
+                <span class="inapp-ad-name">__BOT_NAME__</span>
+                <span style="flex:1 1 auto;"></span>
+                <span id="inappAdTimerChip">⏳ ...</span>
+                <button id="inappAdReloadBtn" onclick="inappAdReload_()" title="অ্যাড-পেজ রিলোড">⟳</button>
+                <button id="inappAdCloseBtn" onclick="inappAdCloseClick_()">✕</button>
+            </div>
+            <div id="inappAdProg"><i id="inappAdProgBar"></i></div>
+            <iframe id="inappAdFrame" src="about:blank" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms allow-top-navigation-by-user-activation" allow="autoplay; fullscreen; encrypted-media; picture-in-picture; clipboard-write; storage-access" referrerpolicy="no-referrer-when-downgrade"></iframe>
+            <!-- 🧹 ফুটার বাদ (মালিকের হুকুম): 🔒 নোট + 🌐 ব্রাউজার-খোলা বাটন সরানো হয়েছে — ক্লিন পেজ -->
+        </div>
+        <!-- ═══ 🆕 নতুন অ্যাড-ফ্লো: টেলিগ্রাম মিনি অ্যাড-ওভারলে (মালিকের নতুন নির্দেশ) ═══
+             • ডাইরেক্ট-লিঙ্ক থেকে ব্যাক আসার সাথে সাথে (নতুন-অ্যাড-ফ্লো ON হলে) এই ওভারলেতে
+               স্ক্রিপ্ট-পুল থেকে র‍্যান্ডম একটা MiniApp অ্যাড-স্ক্রিপ্ট চলে (যেমন w.tads.me widget);
+               ইউজার ✕ (ক্লোজ) চাপলেই সাথে সাথে ফাইল ডেলিভারি।
+             • মনিটেক/SDK-অ্যাড চলে শেষ হলেও পরের জেনেরিক স্ক্রিপ্টগুলো এই ওভারলেতেই চলবে — তারপর ফাইল।
+             • SDK-জোন পিক হলে ওভারলে নয় — show_<zone>() rewarded-interstitial কল হয় (প্রমিস/টাইমআউট)। -->
+        <style>
+            #miniAdModal { position:fixed; inset:0; z-index:100001; background:rgba(2,6,23,.88); display:none; align-items:center; justify-content:center; padding:14px; box-sizing:border-box; }
+            #miniAdModal .mini-box { width:100%; max-width:420px; background:#0B0F1F; border:1px solid rgba(124,108,255,.4); border-radius:18px; overflow:hidden; display:flex; flex-direction:column; max-height:86vh; box-shadow:0 18px 60px rgba(0,0,0,.55); }
+            .mini-ad-bar { display:flex; align-items:center; gap:8px; padding:10px 12px; background:#111827; border-bottom:1px solid #1F2A44; flex:0 0 auto; }
+            .mini-ad-title { font-size:14.5px; font-weight:900; color:#F3F4F6; flex:1 1 auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+            .mini-ad-sub { font-size:10.5px; color:#94A3B8; font-weight:700; }
+            #miniAdCloseBtn { min-width:64px; height:32px; padding:0 12px; border-radius:999px; background:linear-gradient(90deg,#EF4444,#F43F5E); color:#fff; font-size:14px; font-weight:900; border:none; cursor:pointer; flex:0 0 auto; display:flex; align-items:center; justify-content:center; }
+            #miniAdCloseBtn:active { transform:scale(.94); }
+            #miniAdStage { flex:1 1 auto; min-height:300px; background:#fff; position:relative; overflow:hidden; }
+            #miniAdStage iframe { width:100%; height:100%; border:none; display:block; }
+            #miniAdWait { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; background:#0B0F1F; color:#CBD5E1; font-size:13.5px; font-weight:800; text-align:center; padding:18px; }
+            #miniAdWait .spin { width:34px; height:34px; border-radius:50%; border:3px solid rgba(124,108,255,.25); border-top-color:#7C6CFF; animation:miniSpin 1s linear infinite; }
+            @keyframes miniSpin { to { transform:rotate(360deg); } }
+            /* 🆕 ২৮শ রাউন্ড: জেনেরিক স্ক্রিপ্ট-অ্যাডের সুন্দর লোডিং-লেয়ার (tads widget ইত্যাদি) —
+               স্ক্রিপ্ট কিছু রেন্ডার না করা পর্যন্ত "বিজ্ঞাপন লোড হচ্ছে…" দেখায়; ৭ সে-র পরও না
+               এলে "✕ চেপে ফাইল নিন" মেসেজ — ইউজার খালি-সাদা-বাক্সে আটকে থাকবে না */
+            #miniAdHost { position:relative; z-index:1; width:100%; height:100%; }
+            #miniAdHost iframe { width:100%; height:100%; border:none; display:block; }
+            #miniAdBg { position:absolute; inset:0; z-index:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:9px; background:linear-gradient(160deg,#F8FAFC,#EEF2FF); color:#1E293B; font-size:14px; font-weight:900; text-align:center; padding:18px; }
+            #miniAdBg .mini-ad-bg-ic { width:52px; height:52px; border-radius:16px; background:#0B0F1F; color:#fff; display:flex; align-items:center; justify-content:center; font-size:26px; box-shadow:0 10px 26px rgba(11,15,31,.28); animation:miniAdPulse 1.6s ease-in-out infinite; }
+            #miniAdBg .mini-ad-bg-sub { font-size:11px; color:#64748B; font-weight:700; }
+            @keyframes miniAdPulse { 0%,100% { transform:scale(1); } 50% { transform:scale(1.08); } }
+        </style>
+        <div id="miniAdModal">
+            <div class="mini-box">
+                <div class="mini-ad-bar">
+                    <span class="inapp-ad-badge">Ad</span>
+                    <div style="flex:1 1 auto; min-width:0;">
+                        <div class="mini-ad-title">📺 টেলিগ্রাম মিনি অ্যাড</div>
+                        <div class="mini-ad-sub">বিজ্ঞাপন শেষ? ✕ চাপলেই ফাইল পেয়ে যাবেন</div>
+                    </div>
+                    <button id="miniAdCloseBtn" onclick="miniAdCloseClick_()">✕</button>
+                </div>
+                <div id="miniAdStage"></div>
+            </div>
+        </div>
         <!-- 🆕 ১২শ রাউন্ড: থিম-ম্যাচ সতর্ক-মোডাল — ডাউনলোড/ওয়াচ গেটে ১০(৫) সেকেন্ডের আগে ফিরে এলে
              টেলিগ্রাম-alert-এর বদলে আমাদের নিজের সুন্দর ডিজাইন: ⏰ + লাল-বক্স মেসেজ + আবার-দেখা বাটন -->
         <!-- 🆕 ১৫শ রাউন্ড: আগের (রিপো) ফ্লো ফিরেছে — সতর্ক-বার্তা adModal/adGateModal-এই, আগে-ফেরার সতর্কতা টোস্টে -->
@@ -6499,6 +8185,12 @@ async def web_ui(request: Request):
                     </div>
                     <div class="ai-story-body" id="aiStoryBody" style="display:none;"></div>
                 </div>
+
+                <!-- 🆕 আরো কন্টেন্ট লিস্ট v3 (মালিকের নতুন নির্দেশ — মিক্স-মোড): ডাউনলোড ক্যাটাগরির নিচে কোনো
+                     ক্যাটাগরি-হেডার/সেকশন নেই — বাংলা + হিন্দি + ওয়েব সিরিজ সব মিলিয়ে র‍্যান্ডম ১০০টা মুভি;
+                     হোম-পেজের কার্ডের মতোই বড় পোস্টার-কার্ড একটার নিচে আরেকটা;
+                     স্ক্রল করলেই ২০টা করে অটো-লোড হবে (JS: loadMoreContent → renderMoreBatch) -->
+                <div id="moreContentRows"></div>
             </div>
         </div>
 
@@ -6605,6 +8297,10 @@ async def web_ui(request: Request):
 
             let tg = window.Telegram.WebApp; tg.expand();
             const DIRECT_LINKS = __DL_JSON__; const ADULT_DIRECT_LINKS = __ADL_JSON__; const INIT_DATA = tg.initData || "";
+            /* 🆕 সার্ভার-ইনজেক্টেড মিনি-অ্যাড কনফিগ (পেজের সাথেই আসে): mini_flow সুইচ + TADS placement + পুরো অ্যাড-পুল।
+               /api/web/ads/monetag fetch কোনো কারণে ফেল হলেও (নেটওয়ার্ক/auth) এখান থেকে পুল পাওয়া যায় —
+               তাই ডাইরেক্ট-লিঙ্ক থেকে ব্যাক আসার পর মিনি-অ্যাড "সাইলেন্ট-স্কিপ" হয়ে ফাইল সাথে সাথে চলে যাওয়ার বাগ আর নেই */
+            const MINI_ADS_SRV = __MINI_ADS_CFG__;
             const BOT_USERNAME = "__BOT_USERNAME__";
             /* ═══ 🆕 ২১শ রাউন্ড (মালিকের স্ক্রিনশট-১/৩/৫/৬-এর সব বাগের মূল-ফিক্স) ═══
                ছোট টোস্ট, উপর-থেকে-নামা বার্তা-বার, ৩-সেকেন্ড অটো-ক্লোজ সাকসেস-পপআপ —
@@ -6670,7 +8366,7 @@ async def web_ui(request: Request):
             let activeCat = "Home"; let userFavs = []; let active18Btn = null; let activeFileId = null; let activeIsAdult = false; let adStartTime = 0; let currentViewMovies = [];
             // 🔙 ডিটেইলস খোলার আগের ট্যাব + স্ক্রল পজিশন — ব্যাক করলে সেখানেই ফেরা যাবে
             let detailsReturnTab = 'home'; let detailsReturnScroll = 0;
-            let adRound = 0; let adCountdownTimer = null; let adSettings = {ad_count: 1, ad_wait: 10, series_per_page: 10, series_default_order: 'old', combo_position: 'bottom', auto_flip_on_new: true, active_link: '', active_adult_link: ''}; let adAwayMs = 0; let adAwayStart = null; let adWasHidden = false;
+            let adRound = 0; let adCountdownTimer = null; let adSettings = {ad_count: 1, ad_wait: 10, series_per_page: 10, series_default_order: 'old', combo_position: 'bottom', auto_flip_on_new: true, active_link: '', active_adult_link: '', watch_gate: true}; let adAwayMs = 0; let adAwayStart = null; let adWasHidden = false;
             /* 🆕 ১৭শ রাউন্ড: old-adModal গেট কোন কাজে চলছে — 'file' = old-রিপোর হুবহু ফাইল-ডেলিভারি;
                'file_q' = প্রতি-কোয়ালিটি আনলক-সেভ + ফাইল; 'unlock_count' = "৪ অ্যাড দেখে সব আনলক"-কাউন্ট;
                'adcoin' = বিজ্ঞাপন দেখে কয়েন — ভেরিফাই শেষে এই অনুযায়ী অ্যাকশন (old-সেম মোডাল/টাইমিং) */
@@ -6825,7 +8521,7 @@ async def web_ui(request: Request):
                             <div class="mini-rank">#${rank}</div>
                             <div class="mini-title">${m.title}</div>
                             ${tpills ? `<div class="mini-pills"><i class="fa-solid fa-film"></i> ${tpills}</div>` : ''}
-                            <div class="mini-meta">👁 ${m.views || 0}${timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : ''}</div>
+                            <div class="mini-meta"><span class="cstat cs-view"><i class="fa-solid fa-eye"></i> ${m.views || 0}</span>${m.likes ? ' <span class="cstat cs-like"><i class="fa-solid fa-heart"></i> ' + fmtCount(m.likes) + '</span>' : ''}${timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : ''}</div>
                         </div>
                         `;
                     }).join('');
@@ -7005,14 +8701,15 @@ async def web_ui(request: Request):
                 /* 🛠 মালিকের রিকোয়েস্ট: "+N" পিল বাদ — যতগুলো ক্যাটাগরি আছে সবগুলোই ট্যাগ হিসেবে দেখাবে */
                 let catPills = catList.map(function(c) { return '<span class="poster-cat' + (c === '18+' ? ' adult' : '') + '">' + c + '</span>'; }).join('');
                 let pills = qualityPillsFrom(filesArr.map(function(f) { return f.quality; }), m.quality);
-                // ⏱ মেটা-লাইন: আগে "👁 ভিউ", এরপর "X মিনিট আগে", শেষে "৬ ডিসেম্বর, ২০২৬"
+                // ⏱ মেটা-লাইন (🆕 ২৩শ রাউন্ড — মালিকের নির্দেশ, BD Viral Box-এর স্ক্রিনশট-১ সেম-টু-সেম):
+                // বামে 👁 চোখ + ❤️ হার্ট — দুটোই BD Viral-এর কমলা (#f59e0b), থিম-কালার নয়;
+                // ভিউ ১০০% রিয়েল (আগের মতোই)। ডানে "X মিনিট আগে • তারিখ" — আগের কালারেই (.time-ago অক্ষত)।
                 // (ভিউ = পোস্টার/পোস্ট খুললেই কাউন্ট হয় — openDetail-এ countView আগে থেকেই আছে)
-                let metaBits = [];
-                metaBits.push('👁 ' + (m.views || 0));
                 let agoTxt = timeAgo(m.created_at);
-                if (agoTxt) metaBits.push(agoTxt);
                 let dateTxt = bnFullDate(m.created_at);
-                if (dateTxt) metaBits.push(dateTxt);
+                let cardStats = '<span class="cstat cs-view"><i class="fa-solid fa-eye"></i> ' + (m.views || 0) + '</span>' +
+                    '<span class="cstat cs-like"><i class="fa-solid fa-heart"></i> ' + fmtCount(m.likes || 0) + '</span>';
+                let cardRight = [agoTxt, dateTxt].filter(Boolean).join(' • ');
 
     return `<div class="movie-card" ${clickAction}>
                 <div style="position: relative; flex-shrink: 0;">
@@ -7024,9 +8721,8 @@ async def web_ui(request: Request):
                 <div class="movie-info">
                     <div class="movie-title">${m.title}</div>
                     <div class="movie-meta-row">
-                        <div class="left-meta">
-                            ${metaBits.length ? `<span class="time-ago">${metaBits.join(' • ')}</span>` : ''}
-                        </div>
+                        <div class="left-meta">${cardStats}</div>
+                        ${cardRight ? `<div class="right-meta"><span class="time-ago">${cardRight}</span></div>` : ''}
                     </div>
                 </div>
                 <button class="fav-btn ${isFav ? 'active' : ''}" onclick="event.stopPropagation(); toggleFav('${m._id}', this)"><i class="fa-solid fa-heart"></i></button>
@@ -7099,7 +8795,7 @@ async def web_ui(request: Request):
                     let isFree = f.is_unlocked || isUserVip || unlockState.unlocked || clientUnlockedFiles.has(String(f.id));
                     let fq = (f.quality && f.quality !== 'Main') ? f.quality : 'HD';
                     let tagBadge = (st.tag && f.id === newEpId) ? `<span class="ep-tag-badge ${st.tag === 'NEW' ? 'tag-new' : 'tag-end'}">${st.tag}</span>` : '';
-                    return `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" style="animation-delay:${(i * 0.05).toFixed(2)}s" onclick="handleFileClick('${f.id}', ${isFree ? 'true' : 'false'}, ${st.isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${fq}</span>${tagBadge}<i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
+                    return `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" style="animation-delay:${(i * 0.05).toFixed(2)}s" onclick="handleFileClick('${f.id}', ${isFree ? 'true' : 'false'}, ${st.isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${fq}</span>${dlTimerChip(f.id, fileUnlockExp[String(f.id)])}${tagBadge}<i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
                 }).join('');
                 // ১টার বেশি পেজ হলে উপরে পেজ-চিপস + ‹ › তীর + ⇅ ক্রম-টগল বসবে; ১ পেজ হলে বাটনগুলোই শুধু (আগের মতো)
                 if (totalPages > 1) {
@@ -7132,7 +8828,7 @@ async def web_ui(request: Request):
                     const comboHtml = comboFiles.map(function(f) {
                         let isFree = f.is_unlocked || isUserVip || unlockState.unlocked || clientUnlockedFiles.has(String(f.id));
                         let fq = (f.quality && f.quality !== 'Main') ? f.quality : 'HD';
-                        return `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" onclick="handleFileClick('${f.id}', ${isFree ? 'true' : 'false'}, ${st.isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${fq}</span><i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
+                        return `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" onclick="handleFileClick('${f.id}', ${isFree ? 'true' : 'false'}, ${st.isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${fq}</span>${dlTimerChip(f.id, fileUnlockExp[String(f.id)])}<i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
                     }).join('');
                     btnsHtml = (comboPos === 'top') ? (comboHtml + btnsHtml) : (btnsHtml + comboHtml);
                 }
@@ -7176,7 +8872,7 @@ async def web_ui(request: Request):
             async function countView(m) { try { let mid = detailMovieId(m); if (!mid || mid === 'undefined' || mid === 'null') return; const res = await fetch('/api/web/view', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: mid, initData: INIT_DATA})}); const d = await res.json(); if (d && d.ok && typeof d.views === 'number') { let el = document.getElementById('detailViewsNum'); if (el) el.innerText = d.views; } } catch(e) {} }
             function closeDetails() {
                 // 🔙 আগের ট্যাবে (হোম/সার্চ/ফেভ...) ফেরা + স্ক্রল হুবহু আগের জায়গায় — ফিড আর রিলোড হয় না
-                let navMap = {home:0, search:1, history:2, fav:3, favorites:3, saved:3, profile:4};  // Surprise ট্যাব সরানো হয়েছে — নতুন নেভ: Home, Search, History, Saved, Profile
+                let navMap = {home:0, history:1, search:2, fav:3, favorites:3, saved:3, profile:4};  // 🛠 নেভ-বাটনের আসল ক্রম: Home, History, Search, Saved, Profile — আগে search:1/history:2 ভুল বাটন হাইলাইট করত
                 let navs = document.querySelectorAll('.nav-item');
                 let idx = (navMap[detailsReturnTab] !== undefined) ? navMap[detailsReturnTab] : 0;
                 switchTab(detailsReturnTab || 'home', navs[idx] || null, {noReload: true, noScrollTop: true});
@@ -7221,7 +8917,20 @@ async def web_ui(request: Request):
                 let epMeta = epRangeLabel(quals);
                 let qualsShow = epMeta ? quals.filter(function(q) { return !/^(?:EP|AP|Episode)\\s*[._\\-#]?\\s*\\d/i.test(String(q)); }) : quals;
                 let qualsText = epMeta ? [epMeta].concat(qualsShow).join(' • ') : quals.join(' • ');
-                document.getElementById('detailViewsLine').innerHTML = `<span class="dvl-item"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg> <b id="detailViewsNum">${m.views || 0}</b> বার দেখা হয়েছে</span> <span class="dvl-dot">•</span> <span class="dvl-item"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5"/></svg> ${bnDigit(quals.length || 1)} টি কোয়ালিটি${qualsText ? ' <span class="dvl-sub">(' + qualsText + ')</span>' : ''}</span>`;
+                /* ❤️👁🔗 ডিটেল-বক্স (মালিকের নতুন নির্দেশ — BD Viral Box-এর মতো):
+                   "N বার দেখা হয়েছে • N টি কোয়ালিটি" লাইনের বদলে এই বক্সেই ❤️ লাইক (পপ+হার্ট-বার্স্ট অ্যানিমেশনসহ) + 👁 ভিউ + 🔗 শেয়ার — তিনটা চিপ */
+                document.getElementById('detailViewsLine').classList.add('dvs-row');
+                document.getElementById('detailViewsLine').innerHTML = `
+                    <button id="likeBtn" class="dvs-chip dvs-like ${m.liked ? 'liked' : ''}" onclick="event.stopPropagation(); toggleLike()">
+                        <i class="fa-${m.liked ? 'solid' : 'regular'} fa-heart"></i> <b id="likeCount">${fmtCount(m.likes || 0)}</b> লাইক
+                    </button>
+                    <span class="dvs-chip dvs-view"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg> <b id="detailViewsNum">${m.views || 0}</b> ভিউ</span>
+                    <button class="dvs-chip dvs-share" onclick="event.stopPropagation(); shareMovie()">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11z"/></svg> শেয়ার
+                    </button>
+                    <span class="like-hand" id="likeHand" style="display:${m.liked ? 'none' : 'block'}">👉</span>`;
+                // ⏳ এই মুভির আনলক-হওয়া ফাইলগুলোর মেয়াদ (ডিটেইলস API থেকে) — ডাউনলোড-বাটনের টাইমার চিপে বসবে
+                (filesArr || []).forEach(function(f) { if (f && f.is_unlocked && f.unlock_exp) fileUnlockExp[String(f.id)] = f.unlock_exp; });
                 // 📁 ক্যাটাগরি-ফোল্ডার চিপ (মালিক: "ফোল্ডারের ভিতর জিনিসটা সুন্দর লাগে") — মুভি#-চিপ নেই (দরকার নেই)
                 let _cats = (m.categories || []).filter(function(c) { return c && c !== 'Adult Content'; });
                 document.getElementById('detailFolderChip').innerHTML = _cats.length ? _cats.slice(0, 3).map(function(c) { return `<span class="folder-cat-chip"><svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg> ${catDisp(c)}</span>`; }).join('') : '';
@@ -7255,7 +8964,7 @@ async def web_ui(request: Request):
                     renderSeriesPage(1);
                 } else {
                     let isFree = isUserVip || unlockState.unlocked || clientUnlockedFiles.has(String(m._id));
-                    btnsHtml = `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" onclick="handleFileClick('${m._id}', ${isFree ? 'true' : 'false'}, ${isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${quals[0]}</span><i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
+                    btnsHtml = `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" onclick="handleFileClick('${m._id}', ${isFree ? 'true' : 'false'}, ${isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${quals[0]}</span>${dlTimerChip(m._id, fileUnlockExp[String(m._id)])}<i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
                 }
 
                 if (filesArr.length === 0) document.getElementById('fileButtonsContainer').innerHTML = btnsHtml;
@@ -7265,6 +8974,98 @@ async def web_ui(request: Request):
                 document.querySelectorAll('#dlBannerNormal, #dlBannerAdult, #detailBannerNormal, #detailBannerAdult').forEach(function(el) { if (el) { el.style.display = 'none'; el.innerHTML = ''; } });
                 { let _sq = document.getElementById('dlSquareSlot'); if (_sq) { _sq.style.display = 'none'; _sq.innerHTML = ''; } }
                 setSaveUI(false);
+                // 🆕 আরো কন্টেন্ট রো (মালিকের নতুন নির্দেশ — মিক্স-মোড): ডাউনলোড সেকশনের নিচে ক্যাটাগরি মিক্স করা
+                // র‍্যান্ডম ১০০টা মুভি-কার্ড — একই টাইটেলে বারবার রেন্ডার হলে (স্ট্যাট-আপডেট) আবার ফিচ না করে আগের রো-ই থাকে
+                /* 🔞 ৩৩শ রাউন্ড: মিক্স-সাজেস্ট ১৮+ হলে শুধু ১৮+ মুভি — সার্ভারকে জানাই */
+                loadMoreContent(detailTitle(m), isAdult);
+            }
+
+            /* 🆕 আরো কন্টেন্ট লিস্ট v3 (মালিকের নতুন নির্দেশ — মিক্স-মোড): ডাউনলোড-সেকশনের নিচে কোনো
+               ক্যাটাগরি-হেডার/সেকশন নেই — বাংলা + হিন্দি + ওয়েব সিরিজ + ইংলিশ + কে-ড্রামা + অ্যানিমে + হরর
+               সবগুলো মিলিয়ে র‍্যান্ডম টোটাল ১০০টা মুভি, হোম-ফিডের createMovieCard-এর হুবহু একই লুকে
+               বড় পোস্টার-কার্ড একটার নিচে আরেকটা।
+               • ইনফিনিট-লোড: প্রথমে ২০টা, স্ক্রল করামাত্র পরের ২০টা নিজে থেকেই চলে আসবে (অটো-রিলোড)
+               (ইউজার-কমেন্ট সেকশন ইচ্ছা করেই রাখা হয়নি — মালিকের নির্দেশ) */
+            const MORE_TOTAL = 100, MORE_BATCH = 20;  /* টোটাল ১০০টা (মালিকের নির্দেশ), প্রতি স্ক্রল-ব্যাচে ২০টা */
+            let __moreFor = '', __moreItems = [], __moreRendered = 0, __moreBusy = false, __moreEnd = false, __moreObs = null;
+            function __moreReset() {
+                if (__moreObs) { try { __moreObs.disconnect(); } catch(e) {} }
+                __moreObs = null; __moreRendered = 0; __moreBusy = false; __moreEnd = false; __moreItems = [];
+            }
+            async function loadMoreContent(title, adult) {
+                if (!title || __moreFor === title) return;  // একই মুভির রি-রেন্ডারে (স্ট্যাট-আপডেট) আবার ফিচ নয়
+                __moreFor = title;
+                __moreReset();
+                const wrap = document.getElementById('moreContentRows'); if (!wrap) return;
+                wrap.innerHTML = '<div id="mcrSentinel" style="height:1px;"></div>';
+                try {
+                    const res = await fetch('/api/movies/more?title=' + encodeURIComponent(title) + (adult ? '&adult=1' : ''));  /* 🔞 ৩৩শ রাউন্ড: ১৮+ হলে শুধু ১৮+ সাজেস্ট */
+                    const d = await res.json();
+                    __moreItems = (d && d.items) ? d.items.slice(0, MORE_TOTAL) : [];
+                } catch(e) { __moreItems = []; }
+                if (!__moreItems.length) { wrap.innerHTML = ''; return; }
+                /* 🌊 ইনফিনিট-লোড: সেন্টিনেল ভিউপোর্টে চলে আসলেই পরের ২০টা লোড হবে (৭০০px আগে থেকে) */
+                __moreObs = new IntersectionObserver(function(entries) {
+                    entries.forEach(function(en) { if (en.isIntersecting) renderMoreBatch(); });
+                }, { rootMargin: '700px 0px' });
+                __moreObs.observe(document.getElementById('mcrSentinel'));
+                renderMoreBatch();
+            }
+            function renderMoreBatch() {
+                if (__moreBusy || __moreEnd) return;
+                const wrap = document.getElementById('moreContentRows');
+                const sentinel = document.getElementById('mcrSentinel');
+                if (!wrap || !sentinel) return;
+                __moreBusy = true;
+                const batch = __moreItems.slice(__moreRendered, __moreRendered + MORE_BATCH);
+                if (batch.length) {
+                    const frag = document.createElement('div');
+                    frag.innerHTML = batch.map(function(m, k) { return moreCardHTML(m, __moreRendered + k); }).join('');
+                    while (frag.firstChild) wrap.insertBefore(frag.firstChild, sentinel);
+                    __moreRendered += batch.length;
+                }
+                if (__moreRendered >= __moreItems.length) {
+                    __moreEnd = true;
+                    try { __moreObs.disconnect(); } catch(e) {}
+                    const em = document.createElement('div'); em.className = 'mcr-end'; em.innerText = '— আর কোনো মুভি নেই —';
+                    wrap.replaceChild(em, sentinel);
+                }
+                __moreBusy = false;
+            }
+            /* 🆕 মিক্স-লিস্টের কার্ড — হোম-ফিডের কার্ডের হুবহু একই লুক: বড় 16:9 পোস্টার + ক্যাটাগরি-পিল +
+               কোয়ালিটি-পিল (480p • 720p • 1080p) + টাইটেল + "👁 ভিউ • সময় • তারিখ" + হার্ট-বাটন;
+               শুধু ক্লিক-হ্যান্ডলার আলাদা (openMoreMovie — মিক্স-লিস্টের নিজের ডাটা থেকে খোলে) */
+            function moreCardHTML(m, i) {
+                let isFav = userFavs.indexOf(m.doc_id) !== -1;
+                let catList = (m.categories || []).map(function(c) { return catDisp(c); });
+                let catPills = catList.map(function(c) { return '<span class="poster-cat">' + escHtml(c) + '</span>'; }).join('');
+                let pills = qualityPillsFrom(m.qualities || [], m.quality);
+                /* 🆕 ২৩শ রাউন্ড (মালিকের নির্দেশ — BD Viral Box সেম): কমলা 👁+❤️ বামে,
+                   "কত-মিনিট-আগে • তারিখ" আগের কালারে (.time-ago) ডানে */
+                let agoTxt = timeAgo(m.created_at);
+                let dateTxt = bnFullDate(m.created_at);
+                let mStats = '<span class="cstat cs-view"><i class="fa-solid fa-eye"></i> ' + fmtCount(m.views || 0) + '</span>' +
+                    '<span class="cstat cs-like"><i class="fa-solid fa-heart"></i> ' + fmtCount(m.likes || 0) + '</span>';
+                let mRight = [agoTxt, dateTxt].filter(Boolean).join(' • ');
+                return '<div class="movie-card" onclick="openMoreMovie(' + i + ')">' +
+                    '<div style="position: relative; flex-shrink: 0;">' +
+                    '<img src="/api/image/' + (m.photo_id || '') + '" style="width: 100%; aspect-ratio: 16/9; object-fit: cover;" loading="lazy">' +
+                    '<div class="poster-cats">' + (isNewUpload(m) ? '<span class="mini-new">NEW</span>' : '') + catPills + '</div>' +
+                    (pills ? '<div class="quality-pills"><i class="fa-solid fa-film"></i> ' + pills + '</div>' : '') +
+                    '</div>' +
+                    '<div class="movie-info"><div class="movie-title">' + escHtml(m.title) + '</div>' +
+                    '<div class="movie-meta-row"><div class="left-meta">' + mStats + '</div>' +
+                    (mRight ? '<div class="right-meta"><span class="time-ago">' + mRight + '</span></div>' : '') +
+                    '</div></div>' +
+                    '<button class="fav-btn ' + (isFav ? 'active' : '') + '" onclick="event.stopPropagation(); toggleFav(\\'' + (m.doc_id || '') + '\\', this)"><i class="fa-solid fa-heart"></i></button>' +
+                    '</div>';
+            }
+            function openMoreMovie(i) {
+                const m = __moreItems[i]; if (!m) return;
+                // একই openDetail ফ্লো — লিস্টের মুভিতে ক্লিক করলেই ওই মুভির পোস্ট খুলবে (নতুন পোস্টের নিচে আবার নতুন মিক্স-লিস্ট)
+                openDetail(-1, 'suggest', { title: m.title, photo_id: m.photo_id, quality: m.quality, year: m.year,
+                    categories: m.categories || [], views: m.views || 0,
+                    files: (m.doc_id ? [{ id: m.doc_id, quality: m.quality || 'Main' }] : []) });
             }
 
             async function loadDetailsStats(m) {
@@ -7279,6 +9080,9 @@ async def web_ui(request: Request):
                        আনলক করা 480p/720p আবার ঢুকলেও এখন 🔓 দেখাবে, আনলক-মোডাল আর আসবে না */
                     try { (d.movie.files || []).forEach(function(f) { if (f.is_unlocked) clientUnlockedFiles.add(String(f.id)); }); } catch(e2) {}
                     renderDetailsPage(activeDetailMovie);
+                    // ❤️ লাইক/শেয়ার স্ট্যাট আপডেট (ডিটেইলস API) — লাইক-চিপ সাথে সাথে ফ্রেশ
+                    if (typeof d.likes === 'number') { detailStats.likes = d.likes; setLikeUI(!!d.liked, d.likes); }
+                    if (typeof d.shares === 'number') detailStats.shares = d.shares;
                     // 👁 ডিটেইলস API-র আসল ভিউ কাউন্ট দিয়ে ভিউ-লাইন আপডেট (১০ম রাউন্ডে স্ট্যাট-রো সরানো — শুধু ভিউ+কোয়ালিটি লাইন)
                     if (typeof d.views === 'number') { let vEl = document.getElementById('detailViewsNum'); if (vEl) vEl.innerText = d.views; }
                 } catch(e) {}
@@ -7309,11 +9113,17 @@ async def web_ui(request: Request):
                 el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump');
             }
             function setLikeUI(liked, count) {
+                /* ❤️ লাইক-চিপ (ডিটেল-বক্স) আপডেট — হার্ট সলিড/রেগুলার + কাউন্ট-বাম্প */
                 let b = document.getElementById('likeBtn');
+                if (!b) return;
                 b.classList.toggle('liked', !!liked);
-                b.innerHTML = `<i class="fa-${liked ? 'solid' : 'regular'} fa-heart"></i> ${liked ? 'Liked' : 'Like'} · ${fmtCount(count)}`;
-                let sl = document.getElementById('statLikes');
-                if (sl.innerText !== fmtCount(count)) { sl.innerText = fmtCount(count); bumpStat('statLikes'); }
+                let ic = b.querySelector('i');
+                if (ic) ic.className = 'fa-' + (liked ? 'solid' : 'regular') + ' fa-heart';
+                let c = document.getElementById('likeCount');
+                if (c && c.innerText !== fmtCount(count)) { c.innerText = fmtCount(count); c.classList.remove('bump'); void c.offsetWidth; c.classList.add('bump'); }
+                /* 👉 হাত (BD Viral Box-এর মতো): লাইক দিলেই সরে যায়, না দিলে বারবার ইশারা করতেই থাকে — প্রতি মুভিতে আবার ফিরে আসে */
+                let hand = document.getElementById('likeHand');
+                if (hand) hand.style.display = liked ? 'none' : 'block';
             }
             async function toggleLike() {
                 if (!activeDetailMovie) return;
@@ -7324,9 +9134,8 @@ async def web_ui(request: Request):
                     if (d.ok) {
                         setLikeUI(d.liked, d.likes); detailStats.likes = d.likes;
                         let b = document.getElementById('likeBtn');
-                        b.classList.remove('like-pop'); void b.offsetWidth; b.classList.add('like-pop');
-                        if (d.liked) heartBurst(b);
-                        if (tg.HapticFeedback && tg.HapticFeedback.impactOccurred) { try { tg.HapticFeedback.impactOccurred('light'); } catch(e) {} }
+                        if (b) { b.classList.remove('like-pop'); void b.offsetWidth; b.classList.add('like-pop'); if (d.liked) heartBurst(b); }
+                        if (tg.HapticFeedback && tg.HapticFeedback.impactOccurred) { try { tg.HapticFeedback.impactOccurred('light'); } catch(e2) {} }
                     }
                 } catch(e) {}
             }
@@ -7453,16 +9262,51 @@ async def web_ui(request: Request):
             // (আনলকড হোক বা না হোক), তারপর বিজ্ঞাপন দেখে ফাইল পাবে। 💎 VIP সরাসরি ফাইল পায়।
             // 🔓 আনলক-স্টেট (মালিকের ১০ম রাউন্ড): এই মুভি/সিরিজে সব কোয়ালিটি আনলক কি না —
             // ৪টা অ্যাড (ডিফল্ট, অ্যাডমিন বদলাতে পারে) / ৩০ কয়েন / VIP — সার্ভার থেকে সিঙ্ক হয়
-            let unlockState = {unlocked: false, n: 0, target: 4, vip: false, coins: 0, busy: false, ads_allowed: false, price: 10, all_price: 30, qcount: 1};
+            let unlockState = {unlocked: false, n: 0, target: 4, vip: false, coins: 0, busy: false, ads_allowed: false, price: 10, all_price: 30, qcount: 1, unlock_exp: 0};
             /* 🛠 ফিক্স (মালিকের স্ক্রিনশট-১ — "আনলক করেও আবার লক দেখায়"): সেশন-আনলক সেট —
                এই সেশনে যে কোয়ালিটি আনলক হয়েছে (অ্যাড/কয়েন/ডেলিভারি) তার তালা সাথে সাথে খোলে;
                পেজে ফিরে এলে সার্ভারের ফ্রেশ অবস্থাও (unlocked_files/unlocked_movies) এই সেটে বসে —
                একবার আনলক = বাটন পারমানেন্ট 🔓, আর কখনো লক ফিরে আসবে না */
             let clientUnlockedFiles = new Set();
-            function markFilesUnlocked(ids) {
-                (ids || []).forEach(function(i) { if (i) clientUnlockedFiles.add(String(i)); });
+            let fileUnlockExp = {};  /* ⏳ fileId → আনলক-মেয়াদ (epoch ms) — ডাউনলোড-বাটনের কাউন্টডাউন */
+            function markFilesUnlocked(ids, expMs) {
+                let _e = (expMs && expMs > Date.now()) ? expMs : (Date.now() + 24 * 3600 * 1000);
+                (ids || []).forEach(function(i) { if (i) { clientUnlockedFiles.add(String(i)); if (!isUserVip) fileUnlockExp[String(i)] = _e; } });
                 try { renderSeriesPage(seriesState.page || 1); } catch(e) {}
             }
+            /* ⏳ কাউন্টডাউন টাইমার (BD Viral Box-ের মতো, প্রতি ফাইলের নিজের মেয়াদ): প্রতি সেকেন্ডে সব .dl-timer আপডেট;
+               মেয়াদ শেষ হলে ফাইল আপনি-আপনি আবার লক (সার্ভারের ২৪-ঘণ্টা নিয়মের সাথে মিলে) */
+            function fmtHMS(ms) {
+                if (ms < 0) ms = 0;
+                let s = Math.floor(ms / 1000);
+                let h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+                return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m + ':' + (sec < 10 ? '0' : '') + sec;
+            }
+            function dlTimerChip(fid, exp) {
+                if (!isUserVip && exp && exp > Date.now()) return '<span class="dl-timer" data-exp="' + exp + '" data-fid="' + (fid || '') + '"><span class="tl-ico">⏳</span><span class="tl-txt">' + fmtHMS(exp - Date.now()) + '</span></span>';
+                return '';
+            }
+            function tickDlTimers() {
+                let anyExpired = false, movieExpired = false;
+                document.querySelectorAll('.dl-timer[data-exp]').forEach(function(el) {
+                    let exp = parseInt(el.getAttribute('data-exp') || '0', 10);
+                    if (!exp) return;
+                    let left = exp - Date.now();
+                    let t = el.querySelector('.tl-txt');
+                    if (t) t.innerText = fmtHMS(left);
+                    if (left <= 0) {
+                        anyExpired = true;
+                        let fid = el.getAttribute('data-fid') || '';
+                        if (fid) { clientUnlockedFiles.delete(fid); delete fileUnlockExp[fid]; }
+                        else movieExpired = true;
+                    }
+                });
+                if (anyExpired || movieExpired) {
+                    if (movieExpired) { unlockState.unlocked = false; unlockState.unlock_exp = 0; try { renderUnlockZone(); } catch(e2) {} }
+                    try { renderSeriesPage(seriesState.page || 1); } catch(e3) {}
+                }
+            }
+            setInterval(tickDlTimers, 1000);
             function bnNum(n) { return bnDigit(n); }
             async function loadUnlockState(m) {
                 try {
@@ -7474,6 +9318,11 @@ async def web_ui(request: Request):
                         unlockState.unlocked = !!d.unlocked; unlockState.vip = !!d.vip; unlockState.n = d.n || 0; unlockState.target = d.target || 4; unlockState.coins = d.coins || 0;
                         // 🆕 ১১শ রাউন্ড: কার্ড-রেন্ডারের নতুন ডাটা — অ্যাডস-অপশন ৩+ কোয়ালিটিতে (বা ম্যানুয়াল সুইচে), প্রতি-কোয়ালিটি কয়েন
                         unlockState.ads_allowed = !!d.ads_allowed; unlockState.price = d.price || 10; unlockState.all_price = d.all_price || 30; unlockState.qcount = d.qcount || 1;
+                        /* ⏳ সব-আনলকের মেয়াদ → সব ফাইলের টাইমার বসবে (VIP-ে টাইমার নেই) */
+                        if (d.unlock_exp && !unlockState.vip) {
+                            unlockState.unlock_exp = d.unlock_exp;
+                            (activeDetailMovie.files || []).forEach(function(f) { if (f) fileUnlockExp[String(f.id)] = d.unlock_exp; });
+                        }
                     }
                     else { unlockState.unlocked = isUserVip; }  // API ফেইল করলে VIP-এর কমপক্ষে আনলক থাকবে
                 } catch(e) { if (typeof isUserVip !== 'undefined') unlockState.unlocked = isUserVip; }
@@ -7483,6 +9332,7 @@ async def web_ui(request: Request):
                 let z = document.getElementById('unlockZone'); if (!z) return;
                 if (unlockState.unlocked) {
                     z.innerHTML = `<div class="unlock-banner unlocked"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg> <span>${unlockState.vip ? '👑 VIP — সব কোয়ালিটি আনলকড (অ্যাড-ফ্রি)' : '✅ সব কোয়ালিটি আনলকড — এখন যেকোনোটা ডাউনলোড করুন!'}</span></div>`;
+                    { let _bch = dlTimerChip('', unlockState.unlock_exp || 0); if (_bch) { let _bnr = z.querySelector('.unlock-banner.unlocked'); if (_bnr) _bnr.insertAdjacentHTML('beforeend', _bch); } }
                     renderSeriesPage(seriesState.page || 1);
                     return;
                 }
@@ -7653,32 +9503,384 @@ async def web_ui(request: Request):
                (tg.showAlert) + সতর্ক-বার্তা মোডাল খোলা থাকবে; আলাদা সতর্ক-পেজ-মোডাল সরিয়ে দেওয়া হয়েছে */
             /* ═══ 🆕 মালিকের ১১শ রাউন্ড: মনিটেক-গেট + ডাইরেক্ট-লিঙ্ক গেট (দুই আলাদা গেট) +
                প্রতি-কোয়ালিটি আনলক-মোডাল + বন্ধু-শেয়ার আনলক + বিজ্ঞাপন-দেখে-কয়েন ═══ */
-            let monetagState = { enabled: false, codes: [], links: [], loaded: false };
+            let monetagState = { enabled: false, codes: [], scripts: [], links: [], loaded: false, open_mode: 'auto', adult_open_mode: 'auto', mini_flow: false, tads_placement: '', tads_placement_adult: '', adult_scripts: [], sw_monetag: true, sw_tads: true, sw_tads_adult: true };  /* 🔞 ৩৩শ রাউন্ড: adult_codes/adult_links বাদ — ১৮+ এ মনিটেক নেই, শুধু TADS-স্ক্রিপ্ট */
+            /* 🆕 সার্ভার-ট্রুথ boot-merge (মালিকের "ব্যাক আসার পর ফাইল সাথে সাথে দিচ্ছে" বাগের মূল-ফিক্স):
+               আগে পুরো পুল/সুইচ /api/web/ads/monetag fetch-এর উপর নির্ভর করত — fetch একবার ফেল হলে
+               (নেটওয়ার্ক/auth) monetagState খালি-ই থেকে যেত আর miniFlowOn() false ধরে মিনি-অ্যাড সাইলেন্ট-স্কিপ
+               হয়ে ফাইল চলে যেত। এখন পেজ-লোডেই MINI_ADS_SRV (সার্ভার থেকে head-এ বসিয়ে পাঠানো) থেকে
+               পুল + mini_flow + placement বসে যায় — fetch পরে চলে এসে ফ্রেশ-ভ্যালু আপডেট করবে। */
+            try {
+                if (typeof MINI_ADS_SRV === 'object' && MINI_ADS_SRV) {
+                    (MINI_ADS_SRV.pool || []).forEach(function(p) {
+                        if (!p) return;
+                        if (p.type === 'zone' && p.zone) monetagState.codes.push({ zone: String(p.zone), tag: '' });
+                        else if (p.tag) monetagState.scripts.push(String(p.tag));
+                    });
+                    /* 🔞 ৩৩শ রাউন্ড: ১৮+ পুল এখন শুধু TADS-স্ক্রিপ্ট — মনিটেক জোন/লিঙ্ক সার্ভার থেকেই আসে না */
+                    (MINI_ADS_SRV.adult_pool || []).forEach(function(p) {
+                        if (p && p.tag) monetagState.adult_scripts.push(String(p.tag));
+                    });
+                    monetagState.mini_flow = !!MINI_ADS_SRV.mini_flow;
+                    monetagState.tads_placement = String(MINI_ADS_SRV.tads_placement || '');
+                    monetagState.tads_placement_adult = String(MINI_ADS_SRV.tads_placement_adult || '');  /* 🆕 Movie Box Adult #14016 */
+                    monetagState.enabled = !!MINI_ADS_SRV.enabled;  /* fetch-ফেল হলেও মনিটেগ-ফ্লো চলবে */
+                    /* 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): প্রতি নেটওয়ার্কের আলাদা ON/OFF — সার্ভার-ট্রুথ পেজ-লোডেই বসে */
+                    monetagState.sw_monetag = MINI_ADS_SRV.sw_monetag !== false;
+                    monetagState.sw_tads = MINI_ADS_SRV.sw_tads !== false;
+                    monetagState.sw_tads_adult = MINI_ADS_SRV.sw_tads_adult !== false;
+                    monetagState.srv_ready = true;
+                }
+            } catch(eSrv) {}
+            /* 🩺 মনিটেক-ডায়াগনস্টিক (মালিকের "মনিটেক অ্যাড আসতেছে না" সমস্যার স্থায়ী-সমাধান):
+               প্রতিটা ফেল-কারণ সার্ভারে রিপোর্ট হয় → অ্যাডমিন প্যানেলের মনিটেক-কার্ডে গোনা দেখা যাবে —
+               ad_ok=অ্যাড চলেছে | sdk_missing=জোন আছে কিন্তু show_ ফাংশন তৈরি হয়নি (SDK-স্ক্রিপ্ট লোড ব্যর্থ) |
+               sdk_script_error=স্ক্রিপ্ট-ট্যাগ নেটওয়ার্ক-এরর | ad_not_seen=show_ কল হয়েছে কিন্তু ১২ সে-তে অ্যাড আসেনি (ইনভেন্টরি) */
+            function _mtDiag(reason) {
+                try { if (typeof INIT_DATA === 'undefined' || !INIT_DATA) return;
+                    fetch('/api/web/ads/monetag/diag', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({initData: INIT_DATA, reason: String(reason || '')})}).catch(function(){});
+                } catch(e) {}
+            }
             let qState = null; let activeQFile = null;
             let adMonetagFlow = false;  // 🆕 মনিটেক-ফ্লো ফ্ল্যাগ: old-সতর্কতা-মোডাল → ইন-অ্যাপ অ্যাড → ফাইল
             let adSkipMonetagRoll = false;  // 🆕 ২২শ রাউন্ড: রোটেশন-সিদ্ধান্ত একবারই — এই ক্লিকে মনিটেক হয়ে গেলে/বাদ গেলে adModal-এ আর দ্বিতীয় রোল নয় (ডাবল-রোল লুপ বন্ধ)
-            let adGate = { timer: null, awayMs: 0, awayStart: null, gateId: '', link: '', wait: 10, cb: null, flow: 'file_unlock', movieId: '', running: false, pool: '' };
+            let adGate = { timer: null, awayMs: 0, awayStart: null, gateId: '', link: '', wait: 10, cb: null, flow: 'file_unlock', movieId: '', running: false, pool: '', inapp: false, done: false, adult: false };
             async function loadMonetag() {
+                /* 🛠 ফিক্স: আগে fetch ফেল হলেও loaded=true বসিয়ে দিত → পরে আর কোনোদিন রিট্রাই হত না
+                   আর monetagState খালি থেকে যেত (মিনি-অ্যাড স্কিপ → ফাইল সাথে সাথে)। এখন সফল হলেই
+                   loaded=true — ফেল হলে পরের কলে আবার চেষ্টা হবে। আর সার্ভার-কনফিগ (MINI_ADS_SRV)
+                   boot-merge হয়ে আছে বলে fetch ফেল হলেও পুল খালি থাকে না। */
                 if (monetagState.loaded) return;
-                monetagState.loaded = true;
                 try {
                     const res = await fetch('/api/web/ads/monetag', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({initData: INIT_DATA})});
                     const d = await res.json();
                     if (d && d.ok) {
+                        monetagState.loaded = true;
                         monetagState.enabled = !!d.enabled; monetagState.codes = d.codes || []; monetagState.links = d.links || [];
-                        monetagState.codes.forEach(function(c) { injectMonetagTag(c.tag); });  // SDK ট্যাগ একবারই ইনজেক্ট → show_<zone>() গ্লোবাল হয়
+                        /* 🆕 নতুন অ্যাড-ফ্লো: জেনেরিক MiniApp স্ক্রিপ্ট (tads widget ইত্যাদি) + মালিকের টগল */
+                        monetagState.scripts = d.scripts || []; monetagState.mini_flow = !!d.mini_flow;
+                        /* 🔞 ৩৩শ রাউন্ড: ১৮+ পুল = শুধু TADS-স্ক্রিপ্ট (মনিটেক জোন/লিঙ্ক সার্ভার আর পাঠায় না) */
+                        if (Array.isArray(d.adult_scripts)) monetagState.adult_scripts = d.adult_scripts;
+                        if (typeof d.tads_placement_adult === 'string') monetagState.tads_placement_adult = d.tads_placement_adult;
+                        /* 🆕 TADS placement — API-তে না থাকলে সার্ভার-boot-ভ্যালু অক্ষত থাকে */
+                        if (typeof d.tads_placement === 'string') monetagState.tads_placement = d.tads_placement;
+                        /* 🌐 মালিকের ইমপ্রেশন-টগল: external = অ্যাড-লিঙ্ক Chrome/ডিফল্ট ব্রাউজারে খুলবে;
+                           কাউন্টডাউন/অটো-ভেরিফাই তবু ওভারলেতেই চলে — গেট পাস নিশ্চিত */
+                        monetagState.open_mode = (d.open_mode === 'external' || d.open_mode === 'inapp') ? d.open_mode : 'auto';
+                        /* 🔴 ২৭শ রাউন্ড: ১৮+ অ্যাডের নিজস্ব সুইচ-স্টেট (auto = মিনি-ব্রাউজার, external = ডিফল্ট ব্রাউজার) */
+                        monetagState.adult_open_mode = (d.adult_open_mode === 'external' || d.adult_open_mode === 'inapp') ? d.adult_open_mode : 'auto';
+                        /* 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): প্রতি নেটওয়ার্কের আলাদা ON/OFF — ফ্রেশ-ভ্যালু */
+                        monetagState.sw_monetag = d.sw_monetag !== false;
+                        monetagState.sw_tads = d.sw_tads !== false;
+                        monetagState.sw_tads_adult = d.sw_tads_adult !== false;
+                        /* 🔞 ৩৪শ রাউন্ড (মালিকের হুকুম — "১৮+ এ এখনো মনিটেক আসছে"): মনিটেক SDK আর
+                           পেজ-লোডে অটো-ইনজেক্ট হবে না — এটাই ছিল ১৮+ মুভিতেও মনিটেক-অ্যাড দেখার মূল
+                           কারণ (প্রতিটা পেজে SDK লোড হয়ে নিজে থেকেই অ্যাড ছুড়ত)। এখন নরমাল মুভির
+                           মনিটেক-স্লট চলার মুহূর্তে _mtSlotRun/runMonetagRewarded লেজি-ইনজেক্ট করে —
+                           ১৮+ পেজে মনিটেকের কোনো স্ক্রিপ্টই লোড হবে না, চলবে তো নয়ই */
                     }
                 } catch(e) {}
             }
             function injectMonetagTag(tag) {
                 try {
-                    const tmp = document.createElement('div'); tmp.innerHTML = tag;
+                    const tmp = document.createElement('div'); tmp.innerHTML = tag || '';
                     Array.from(tmp.querySelectorAll('script')).forEach(function(s) {
+                        /* 🛠 ডুপ্লিকেট-গার্ড: স্ক্রিপ্টটা এখন head-এ টপ-লেভেলে সার্ভার থেকেই লোড হয় —
+                           সেম src আবার ইনজেক্ট করলে SDK দুইবার লোড হয়ে ঝামেলা করতে পারে */
+                        const _src = (s.getAttribute('src') || '').trim();
+                        if (_src) {
+                            try { if (document.querySelector('script[src="' + _src.replace(/"/g, '\\"') + '"]')) return; } catch(eDup) {}
+                        }
                         const sc = document.createElement('script');
                         Array.from(s.attributes).forEach(function(a) { sc.setAttribute(a.name, a.value); });
+                        sc.onerror = function() { _mtDiag('sdk_script_error'); };  /* 🩺 SDK-স্ক্রিপ্ট লোড-এরর রিপোর্ট */
                         document.head.appendChild(sc);
                     });
                 } catch(e) {}
+            }
+            /* ═══ 🆕 নতুন অ্যাড-ফ্লো (মালিকের হুকুম): টেলিগ্রাম-মিনি নেটিভ অ্যাড-ইঞ্জিন ═══
+               🛠 মূল-সংশোধন (মালিকের নির্দেশ — "মনিটেক আর ts.me এগুলো টেলিগ্রাম-মিনি-অ্যাপের জন্যই তৈরি,
+               আলাদা মিনি-ব্রাউজার বানাতে হবে না"): এখন প্রতিটা নেটওয়ার্কের **নিজের নেটিভ API** ব্যবহার হয় —
+               • Monetag SDK-জোন      → show_<zone>() rewarded-interstitial (টেলিগ্রাম-মিনি-অ্যাপ লেয়ারে ফুলস্ক্রিন)
+               • TADS (w.tads.me)     → tads.ads.init({placement, type:'FULLSCREEN_REWARDED'}) → controller.showAd()
+                                        (স্ক্রিপ্টটা head-এ টপ-লেভেলে লোড হয় → প্রতি ওপেনে TADS "signed open" জমে → ০/৫০ ভেরিফিকেশন পূরণ হবে)
+               • অন্য জেনেরিক স্ক্রিপ্ট → ওভারলে ফলব্যাক (নিজের কোনো API না থাকলে)
+               • miniFlowOn()        → মালিকের "নতুন অ্যাড-ফ্লো" সুইচ ON + পুলে স্ক্রিপ্ট/জোন আছে
+               • runMiniAdOverlay(p) → একটা অ্যাড চালায় (উপরের ৩ ধরন) → শেষ/বন্ধ হলে resolve(true)
+               • miniChainBeforeFile → ফাইল ডেলিভারির ঠিক আগে:
+                   mode='file'    → পুরো পুল (স্ক্রিপ্ট + জোন) থেকে র‍্যান্ডম একটা (মালিক: "রোটেশন হিসেবে র‍্যান্ডম")
+                   mode='monetag' → জেনেরিক স্ক্রিপ্টগুলো ক্রমে (SDK বাদ — ওটা সবেই চলেছে; মালিক:
+                                    "মনিটেক অ্যাড শেষ হওয়ার পর ts.me ওইটাও চলবে")
+               সুইচ OFF হলে এখানে কিছই হয় না — আগের নরমাল প্রসেসেই ফাইল যায় */
+            function _isTadsTag(t) { return String(t || '').toLowerCase().indexOf('tads.me') !== -1; }
+            /* 🆕 ২৯শ রাউন্ড (মালিকের হুকুম): নরমাল মুভি → নরমাল-পুল + Widget #14015;
+               ১৮+ মুভি → অ্যাডাল্ট-পুল + Widget #14016। ১৮+ পুল খালি হলে নরমাল-পুলে ফলব্যাক —
+               কোনো অ্যাড-ইমপ্রেশন নষ্ট হবে না */
+            /* 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): প্রতি নেটওয়ার্কের আলাদা ON/OFF — মনিটেক / TADS-নরমাল / TADS-১৮+।
+               OFF নেটওয়ার্কের এন্ট্রি পুলেই আসবে না → ওই অ্যাড আর কোনোদিন চলবে না;
+               তিনটা সুইচই অফ হলে পুল খালি → miniFlowOn() false → মিনি-অ্যাড সম্পূর্ণ বন্ধ (সরাসরি ফাইল/পোস্টার)।
+               অজানা/অন্য জেনেরিক স্ক্রিপ্ট মিনি-ফ্লো মাস্টার-সুইচ মানে। */
+            function _swItemOk(item, adult) {
+                if (!item) return false;
+                if (item.type === 'zone') return monetagState.sw_monetag !== false;
+                const l = String(item.tag || '').toLowerCase();
+                const tadsOk = adult ? (monetagState.sw_tads_adult !== false) : (monetagState.sw_tads !== false);
+                if (item.type === 'tads') return tadsOk;
+                if (item.type === 'script') {
+                    if (l.indexOf('tads.me') !== -1) return tadsOk;
+                    if (l.indexOf('monetag') !== -1 || l.indexOf('fpyf8.top') !== -1 || l.indexOf('sdk.js') !== -1) return monetagState.sw_monetag !== false;
+                    return true;
+                }
+                return true;
+            }
+            function miniPool(adult) {
+                const pool = [];
+                if (adult) {
+                    /* 🔞 ৩৩শ রাউন্ড: ১৮+ পুলে শুধু TADS — মনিটেক জোন (adult_codes) পুরোপুরি বাদ */
+                    (monetagState.adult_scripts || []).forEach(function(s) { if (_isTadsTag(s)) pool.push({ type: 'tads', tag: s }); });
+                    if (pool.length) return pool.filter(function(it) { return _swItemOk(it, true); });
+                }
+                (monetagState.codes || []).forEach(function(c) { if (c && c.zone) pool.push({ type: 'zone', zone: c.zone }); });
+                (monetagState.scripts || []).forEach(function(s) { pool.push({ type: _isTadsTag(s) ? 'tads' : 'script', tag: s }); });
+                return pool.filter(function(it) { return _swItemOk(it, adult); });
+            }
+            function miniGenericPool(adult) {
+                const src = (adult ? (monetagState.adult_scripts || []) : (monetagState.scripts || []));
+                const out = src.map(function(s) { return { type: _isTadsTag(s) ? 'tads' : 'script', tag: s }; })
+                               .filter(function(it) { return _swItemOk(it, adult); });
+                /* 🔞 ৩৪শ রাউন্ড: ১৮+ এ জেনেরিক-পুল খালি হলেও নরমাল-পুলে আর ফলব্যাক নয় —
+                   মনিটেক স্ক্রিপ্ট ১৮+ তে কোনো পথেই চলবে না (শুধু TADS) */
+                if (adult) return out.filter(function(it) { return it.type === 'tads'; });
+                return out;
+            }
+            function miniFlowOn() { return !!(monetagState.mini_flow && (miniPool(false).length || miniPool(true).length)); }
+            let miniAdSt = { active: false, resolver: null };
+            function miniAdCloseClick_() {
+                if (!miniAdSt.active) return;
+                const r = miniAdSt.resolver; miniAdSt.resolver = null; miniAdSt.active = false;
+                try { document.getElementById('miniAdModal').style.display = 'none'; document.getElementById('miniAdStage').innerHTML = ''; } catch(e) {}
+                if (r) { try { r(); } catch(e2) {} }
+            }
+            function runMiniAdOverlay(item, adult) {
+                /* রিটার্ন: true = অ্যাড চলে শেষ/বন্ধ হয়েছে; false = চলতে পারেনি (কলার পুলের পরের স্ক্রিপ্ট চেষ্টা করবে — কেউ আটকাবে না)
+                   🆕 item.type === 'tads' হলে নেটিভ প্লেয়ার (tads.ads.init) — মিনি-ব্রাউজার/ওভারলে নয়
+                   🆕 ২৯শ রাউন্ড: adult=true হলে ১৮+ Widget ID (#14016) চলবে, নরমালে #14015 */
+                if (item && item.type === 'tads') { return runTadsNativeAd(adult); }
+                return new Promise(function(resolve) {
+                    (async function() {
+                        try {
+                            const stage = document.getElementById('miniAdStage');
+                            const modal = document.getElementById('miniAdModal');
+                            if (!stage || !modal) { resolve(false); return; }
+                            if (item.type === 'zone') {
+                                let fn = window['show_' + item.zone];
+                                /* 🛠 ২৮শ রাউন্ড ফিক্স: SDK এখনো লোড হয়নি হতে পারে — ৩ সেকেন্ধা অপেক্ষা
+                                   (প্রতি ২৫০ms চেক); তবু না হলে false → কলার পুলের পরের স্ক্রিপ্ট চালাবে।
+                                   (আগে এখানে সাইলেন্ট-স্কিপ হত — মালিকের "মিনি-অ্যাড আসতেছে না"-র একটা কারণ) */
+                                if (!fn || typeof fn !== 'function') {
+                                    for (let w = 0; w < 12; w++) {
+                                        await new Promise(function(r2) { setTimeout(r2, 250); });
+                                        fn = window['show_' + item.zone];
+                                        if (fn && typeof fn === 'function') break;
+                                    }
+                                }
+                                if (!fn || typeof fn !== 'function') { resolve(false); return; }
+                                miniAdSt.active = true;
+                                stage.innerHTML = '<div id="miniAdWait"><div class="spin"></div><div>📺 বিজ্ঞাপন চলছে…</div><div style="font-size:11.5px; color:#94A3B8;">শেষ হলে নিজেই বন্ধ হবে — তারপর ফাইল পাবেন</div></div>';
+                                modal.style.display = 'flex';
+                                let done = false;
+                                const fin = function() { if (done) return; done = true;
+                                    miniAdSt.active = false; miniAdSt.resolver = null;
+                                    try { modal.style.display = 'none'; stage.innerHTML = ''; } catch(e) {}
+                                    resolve(true); };
+                                miniAdSt.resolver = fin;
+                                try { Promise.resolve(fn()).then(function() { setTimeout(fin, 400); }, function() { fin(); }); } catch(e3) { fin(); }
+                                setTimeout(function() { fin(); }, 180000);  /* 🛡 ৩-মিনিট সেফটি-ক্যাপ — কেউ আটকাবে না */
+                            } else {
+                                /* 🧩 জেনেরিক স্ক্রিপ্ট: স্টেজে চালাও — ইউজার ✕ (ক্লোজ) চাপলেই শেষ → ফাইল
+                                   🎨 ২৮শ রাউন্ড: সুন্দর লোডিং-লেয়ার — স্ক্রিপ্ট কিছু রেন্ডার না করা পর্যন্ত
+                                   "বিজ্ঞাপন লোড হচ্ছে…" দেখাবে; ৭ সে-র পরও না এলে "✕ চেপে ফাইল নিন" */
+                                miniAdSt.active = true;
+                                stage.innerHTML = '<div id="miniAdBg"><div class="mini-ad-bg-ic">📺</div><div>বিজ্ঞাপন লোড হচ্ছে…</div><div class="mini-ad-bg-sub">বিজ্ঞাপন দেখা শেষ হলে ✕ চাপলেই ফাইল পাবেন</div></div><div id="miniAdHost"></div>';
+                                const host = document.getElementById('miniAdHost');
+                                const tmp = document.createElement('div'); tmp.innerHTML = item.tag;
+                                Array.from(tmp.querySelectorAll('script')).forEach(function(s) {
+                                    const sc = document.createElement('script');
+                                    Array.from(s.attributes).forEach(function(a) { sc.setAttribute(a.name, a.value); });
+                                    if ((s.textContent || '').trim()) sc.textContent = s.textContent;
+                                    host.appendChild(sc);
+                                });
+                                modal.style.display = 'flex';
+                                /* 🛟 ৭ সে-পর ফলব্যাক মেসেজ — স্ক্রিপ্ট কিছু রেন্ডার না করলেও ইউজার বোঝবে
+                                   ✕ চাপলেই ফাইল পাবে (খালি-সাদা-বাক্সে আটকে থাকার বাগ বন্ধ) */
+                                setTimeout(function() {
+                                    try {
+                                        if (!miniAdSt.active) return;
+                                        const bg = document.getElementById('miniAdBg');
+                                        if (bg && host && !host.querySelector('iframe, img, ins, video')) {
+                                            bg.innerHTML = '<div class="mini-ad-bg-ic">⏳</div><div>বিজ্ঞাপন এখনো দেখা দেয়নি</div><div class="mini-ad-bg-sub">নিশ্চিন্তে ✕ চাপুন — ফাইল সাথে সাথে পাঠানো হবে</div>';
+                                        }
+                                    } catch(eFb) {}
+                                }, 7000);
+                                miniAdSt.resolver = function() { miniAdSt.resolver = null; resolve(true); };
+                            }
+                        } catch(e) { miniAdSt.active = false; try { document.getElementById('miniAdModal').style.display = 'none'; } catch(e2) {} resolve(false); }
+                    })();
+                });
+            }
+            /* ═══ 🆕 TADS (w.tads.me) নেটিভ fullscreen-অ্যাড প্লেয়ার ═══
+               নেটওয়ার্কের নিজের API — কোনো মিনি-ব্রাউজার/iframe নয় (মালিকের স্পষ্ট নির্দেশ):
+                 const ctrl = await tads.ads.init({placement: ID, type:'FULLSCREEN_REWARDED',
+                     onShowReward: adId => {...}, onAdsNotFound: () => {...}});
+                 ctrl.showAd();
+               • Placement ID প্যানেল থেকে আসে (TADS → Monetization → Widgets) — খালি থাকলে স্কিপ
+                 (স্ক্রিপ্ট তবুও head-এ চলছে → signed open জমবে → ভেরিফিকেশন পূরণ হবে), কেউ আটকাবে না।
+               • onShowReward = ইমপ্রেশন গোনা হয়েছে → সফল → resolve(true)
+               • onAdsNotFound = এখন অ্যাড নেই → resolve(false) → পুলের পরের স্ক্রিপ্ট
+               • ৩-মিনিট সেফটি-ক্যাপ — কোনো অবস্থাতেই ইউজার আটকে থাকবে না */
+            function runTadsNativeAd(adult) {
+                /* 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): TADS OFF হলে নেটিভ অ্যাড-প্লে বাদ — পরের স্ক্রিপ্ট/ফাইলে চলে যায় */
+                if (adult ? (monetagState.sw_tads_adult === false) : (monetagState.sw_tads === false)) { return Promise.resolve(false); }
+                return new Promise(function(resolve) {
+                    (async function() {
+                        try {
+                            /* 🆕 ২৯শ রাউন্ড: নরমাল মুভি → Widget #14015, ১৮+ মুভি → Widget #14016 (Movie Box Adult)
+                               — মালিকের হুকুম: "নরমালেরটা নরমালে চলবে, অ্যাডাল্টস এরটা অ্যাডাল্টস এ চলবে" */
+                            const _P = String((adult ? monetagState.tads_placement_adult : monetagState.tads_placement) || '').trim();
+                            /* 🛠 TADS আইডি numeric না হলেও চলবে (letters/digits/-/_ — প্যানেলের কপি-করা ID
+                               হুবহু বসবে) — আগে শুধু 1234-স্টাইল নম্বর নিত, বাকি ফরম্যাট নীরবে স্কিপ হত */
+                            if (!_P || !/^[A-Za-z0-9_-]+$/.test(_P)) { try { _mtDiag(adult ? 'tads_no_placement_adult' : 'tads_no_placement'); } catch(eD) {} resolve(false); return; }
+                            /* widget.js head-এ লোড হয় — তবু গ্লোবাল tads রেডি না হলে ৬ সে-পর্যন্ত অপেক্ষা */
+                            let _w = 0;
+                            while (!(window.tads && window.tads.ads && typeof window.tads.ads.init === 'function') && _w < 24) {
+                                await new Promise(function(r) { setTimeout(r, 250); }); _w++;
+                            }
+                            if (!(window.tads && window.tads.ads && typeof window.tads.ads.init === 'function')) {
+                                try { _mtDiag('tads_sdk_missing'); } catch(eD) {}
+                                resolve(false); return;
+                            }
+                            const modal = document.getElementById('miniAdModal');
+                            const stage = document.getElementById('miniAdStage');
+                            if (modal && stage) {
+                                miniAdSt.active = true;
+                                stage.innerHTML = '<div id="miniAdWait"><div class="spin"></div><div>📺 বিজ্ঞাপন চলছে…</div><div style="font-size:11.5px; color:#94A3B8;">দেখা শেষ হলেই ফাইল পেয়ে যাবেন</div></div>';
+                                modal.style.display = 'flex';
+                            }
+                            let done = false;
+                            const fin = function(ok) { if (done) return; done = true;
+                                miniAdSt.active = false;
+                                try { if (modal) modal.style.display = 'none'; if (stage) stage.innerHTML = ''; } catch(eH) {}
+                                resolve(!!ok); };
+                            try {
+                                const ctrl = await window.tads.ads.init({
+                                    placement: (/^\\d+$/.test(_P) ? parseInt(_P, 10) : _P),  /* সংখ্যা-আইডি = নম্বর, না হলে স্ট্রিং হুবহু */
+                                    type: 'FULLSCREEN_REWARDED',
+                                    onShowReward: function() { try { _mtDiag('tads_ok'); } catch(eD2) {} setTimeout(function() { fin(true); }, 400); },
+                                    onAdsNotFound: function() { try { _mtDiag('tads_not_found'); } catch(eD3) {} fin(false); }
+                                });
+                                if (ctrl && typeof ctrl.showAd === 'function') ctrl.showAd(); else fin(false);
+                            } catch(eInit) { try { _mtDiag('tads_err'); } catch(eD4) {} fin(false); }
+                            setTimeout(function() { fin(false); }, 180000);  /* 🛡 ৩-মিনিট সেফটি-ক্যাপ */
+                        } catch(e) { try { resolve(false); } catch(e2) {} }
+                    })();
+                });
+            }
+            /* ═══ 🆕 ৩২শ রাউন্ড (মালিকের ফ্লো — "ডায়রেক্ট লিঙ্কের পর মাত্র ১টা অ্যাড: মনিটেক অথবা TADS, রোটেশনে") ═══
+               • ডায়রেক্ট লিঙ্ক গেট থেকে ফিরলে মাত্র ১টা মিনি-অ্যাড (মোট ২ অ্যাড — বেশি দিলে ইউজার পালায়):
+                 শেষবার মনিটেক দেখে থাকলে এবার TADS, শেষবার TADS হলে এবার মনিটেক — সার্ভার /api/ads/next
+                 প্রতি ইউজারের আসল হিসাব রাখে (রিলোডেও হারায় না); মিনি-অ্যাপ যেটা চলল সেটা রিপোর্ট করে।
+               • ১ম স্লটের অ্যাড আসলেই না চললে (অ্যাসেট/ইনভেন্টরি নেই) তবেই অন্য নেটওয়ার্ক ফলব্যাক —
+                 ইউজার খালি-হাতে ফিরবে না, আবার দুই অ্যাডও চাপা পড়বে না।
+               • 🔞 ১৮+ মুভি: শুধুই TADS (১৮+) — মনিটেক ১৮+ সাপোর্ট করে না (রিস্ক) → পুরোপুরি বাদ।
+               • মিনি-অ্যাড ধাপে ডায়রেক্ট লিঙ্ক কখনো খুলবে না: মনিটেক স্লট = নেটিভ SDK জোন, TADS স্লট =
+                 নেটিভ fullscreen → tads-স্ক্রিপ্ট ওভারলে। কেউ আটকাবে না, ফাইল সবসময় যাবে। */
+            function _mtSlotRun(net, adult) {
+                if (String(net) === 'monetag') {
+                    /* 🔞 ৩২শ রাউন্ড (মালিকের হুকুম): ১৮+ কনটেন্টে মনিটেক একেবারেই নয় — সাপোর্ট নেই, অ্যাকাউন্ট-রিস্ক। শুধু TADS। */
+                    if (adult) return Promise.resolve(false);
+                    if (monetagState.sw_monetag === false) return Promise.resolve(false);  /* 🆕 মনিটেক-সুইচ OFF → স্লট স্কিপ */
+                    /* 🔞 ৩৪শ রাউন্ড: মনিটেক SDK লেজি-লোড — পেজ-লোডে অটো-লোড বন্ধ (প্যানেলের বাইরে
+                       কোথাও চলবে না, ১৮+ পেজে ঢুকবেই না); নরমাল মুভির এই স্লট চলার মুহূর্তে
+                       ট্যাগ বসিয়ে গ্লোবাল show_<zone>() ফাংশনের অপেক্ষা (সর্বোচ্চ ~৪ সে),
+                       না হলে পরের স্লটে ফলব্যাক */
+                    (monetagState.codes || []).forEach(function(c) { if (c && c.tag) injectMonetagTag(c.tag); });
+                    return new Promise(function(resMz) {
+                        let _wz = 0;
+                        const _ivz = setInterval(function() {
+                            _wz++;
+                            const _zok = (monetagState.codes || []).filter(function(c) { return c && c.zone && window['show_' + c.zone] && typeof window['show_' + c.zone] === 'function'; });
+                            if (_zok.length) {
+                                clearInterval(_ivz);
+                                const z = _zok[Math.floor(Math.random() * _zok.length)];
+                                Promise.resolve(runMiniAdOverlay({ type: 'zone', zone: z.zone }, adult)).then(resMz, function() { resMz(false); });
+                            } else if (_wz > 16) { clearInterval(_ivz); try { _mtDiag('sdk_missing'); } catch(eDz) {} resMz(false); }
+                        }, 250);
+                    });
+                }
+                const tadsOk = adult ? (monetagState.sw_tads_adult !== false) : (monetagState.sw_tads !== false);
+                if (!tadsOk) return Promise.resolve(false);  /* 🆕 TADS-সুইচ OFF → স্লট স্কিপ */
+                return Promise.resolve(runTadsNativeAd(adult)).catch(function() { return false; }).then(function(ran) {
+                    if (ran) return true;
+                    const tags = ((adult ? (monetagState.adult_scripts || []) : (monetagState.scripts || [])) || []).filter(_isTadsTag);
+                    if (!tags.length) return false;
+                    return Promise.resolve(runMiniAdOverlay({ type: 'tads', tag: tags[Math.floor(Math.random() * tags.length)] }, adult)).catch(function() { return false; });
+                });
+            }
+            async function miniChainBeforeFile(mode, adult) {
+                adult = !!adult;  /* 🆕 ২৯শ রাউন্ড: ১৮+ মুভি হলে অ্যাডাল্ট-পুল + অ্যাডাল্ট Widget ID */
+                try {
+                    /* 🛠 ২৮শ রাউন্ড ফিক্স (মালিকের "মিনি-অ্যাড আসতেছে না"): রিলোড-রিকভারি পেজ-লোডেই
+                       চলে — তখন mini_flow সুইচ + স্ক্রিপ্ট-পুল এখনো লোড হয়নি হতে পারে; তাই আগে
+                       কনফিগ-লোড নিশ্চিত করা হলো (একবারই লোড হয় — দ্বিতীয় কল সাথে সাথে ফেরে) */
+                    try { await loadMonetag(); } catch(eLoad) {}
+                    if (!miniFlowOn()) return;
+                    /* 🎲 সার্ভার-রোটেশন: ইউজারের শেষ '১ম নেটওয়ার্ক' মনে রেখে এবারের ক্রম দেয় */
+                    let order = null;
+                    try {
+                        const _r = await fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, adult: adult, mode: String(mode || 'file') }) });
+                        if (_r.ok) { const _d = await _r.json(); if (_d && _d.ok && Array.isArray(_d.order) && _d.order.length) order = _d.order.slice(); }
+                    } catch(eRot) {}
+                    if (mode === 'monetag') {
+                        /* মনিটেক-রিওয়ার্ডেড সবেমাত্র চলেছে → এরপর শুধু TADS স্লট (মনিটেক ডাবল হবে না);
+                           মালিকের হুকুম: "মনিটেক শেষ → টিয়ার্সও চলবে, ওটাও ক্লোজ দিলে ফাইল" */
+                        order = (order || []).filter(function(n) { return String(n) === 'tads'; });
+                        if (!order.length) order = ['tads'];
+                    }
+                    if (order && order.length) {
+                        /* 🎯 ৩২শ রাউন্ড (মালিকের ফ্লো): মাত্র ১টা মিনি-অ্যাড (ডায়রেক্ট লিঙ্ক + ১ = মোট ২ অ্যাড —
+                           বেশি দিলে ইউজার পালাবে)। order-এর ২য় এন্ট্রি = ফলব্যাক-মাত্র: ১ম স্লটের অ্যাড
+                           আসলেই না চললে (অ্যাসেট/ইনভেন্টরি নেই) তখনই অন্য নেটওয়ার্ক চেষ্টা হবে। */
+                        let played = '';
+                        for (let _oi = 0; _oi < order.length; _oi++) {
+                            let ran = false;
+                            try { ran = await _mtSlotRun(order[_oi], adult); } catch(eSlot) { ran = false; }
+                            if (ran) { played = String(order[_oi]); break; }
+                        }
+                        if (mode === 'monetag') played = 'monetag';  /* রিওয়ার্ডেড-চেইনে ১ম অ্যাড মনিটেক-ই */
+                        /* 🎲 রিপোর্ট-ব্যাক: সার্ভার আসলে যেটা চলল সেটাই 'শেষ দেখা অ্যাড' মনে রাখবে →
+                           পরেরবার এই ইউজার অন্য নেটওয়ার্ক পাবে (সেম-অ্যাড বারবার = ইমপ্রেশন/CPM কমে) */
+                        try { fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, mode: 'report', played: played }) }).catch(function(){}); } catch(eRep) {}
+                        return;
+                    }
+                    /* 🛡️ সার্ভার-রোটেশন ফেল হলে আগের নিয়ম (পুল-শাফল → যেটা চলে সেটাই) — কেউ আটকাবে না */
+                    let picks = [];
+                    if (mode === 'monetag') picks = miniGenericPool(adult);
+                    else {
+                        let pool = miniPool(adult);
+                        /* 🔞 ৩২শ রাউন্ড: ১৮+ ফলব্যাক-পুলেও মনিটেক নেই (সাপোর্ট নেই, রিস্ক) — শুধু TADS-জাতীয় এন্ট্রি */
+                        if (adult) pool = pool.filter(function(p) { return p && (String(p.type) === 'tads' || (p.tag && _isTadsTag(p.tag))); });
+                        for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = pool[i]; pool[i] = pool[j]; pool[j] = t; }
+                        picks = pool;
+                    }
+                    if (mode === 'monetag') {
+                        for (let i = 0; i < picks.length; i++) { try { await runMiniAdOverlay(picks[i], adult); } catch(e) { break; } }
+                    } else {
+                        for (let i = 0; i < picks.length; i++) {
+                            let ran = false;
+                            try { ran = await runMiniAdOverlay(picks[i], adult); } catch(e) { ran = false; }
+                            if (ran) break;
+                        }
+                    }
+                } catch(e2) {}
             }
             // 🎲 মনিটেক রোটেশন: কোড (show_<zone>()) + মনিটেক ডাইরেক্ট লিঙ্ক — সবাই এক পুলে, র‍্যান্ডম পিক
             function pickMonetag() {
@@ -7695,11 +9897,16 @@ async def web_ui(request: Request):
                     // 🔞 অ্যাডাল্ট কনটেন্টে মনিটেক চলবে না (মনিটেক অ্যাডাল্ট অ্যাড দেয় না) — কলার অ্যাডাল্ট-পুল ব্যবহার করবে
                     if (adult) { reject('adult'); return; }
                     if (!monetagState.enabled) { reject('no_ad'); return; }
+                    /* 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): মনিটেক মিনি-অ্যাড OFF হলে SDK/লিঙ্ক-ফ্লো বাদ —
+                       কলার নরমাল ডাইরেক্ট-গেটে ফলব্যাক করবে (ডায়রেক্ট-লিঙ্ক গেট অক্ষত থাকে) */
+                    if (monetagState.sw_monetag === false) { reject('sw_off'); return; }
                     /* 🆕 ১৩শ রাউন্ড ফুল-ল্যাডার (আগে একটা এন্ট্রি ভালো না পেলেই মরত — "মনিটেক টোটালি
                        কাজ করতেছে না" তার মূল কারণ): সব SDK-কোড ক্রমে চেষ্টা → কেউ না চললে মনিটেক
                        লিঙ্ক-পুল (pool='monetag' ভেরিফাইড গেট) → কেউ না হলে reject (কলার নরমাল
                        ডাইরেক্ট-গেটে ফলব্যাক করবে) — মনিটেক কখনো আটকায় না */
-                    const codes = (monetagState.codes || []).filter(function(c) { const fn = window['show_' + c.zone]; return fn && typeof fn === 'function'; });
+                    const _zones = (monetagState.codes || []);
+                    function _fnZones() { return _zones.filter(function(c) { const fn = window['show_' + c.zone]; return fn && typeof fn === 'function'; }); }
+                    let codes = _fnZones();
                     const links = (monetagState.links || []).filter(function(l) { return l && String(l).indexOf('http') === 0; });
                     let _i = 0;
                     /* 🆕 ২২শ রাউন্ড (মালিকের স্ক্রিনশট-১/৩ হুকুম — "মনিটেক অ্যাড শেষ করে Continue চাপলেও
@@ -7728,33 +9935,52 @@ async def web_ui(request: Request):
                             /* অ্যাড-ওভারলে বন্ধ (iframe বেসলাইনে ফিরল) + মাত্র ১০+ সে দেখা হয়েছে, প্রমিস ঝুলে → Continue শেষ ধরা হলো */
                             if (adSeen && !_graceTo && _n <= _base && (Date.now() - adSeenAt) >= 10000) {
                                 _graceTo = setTimeout(function() {
-                                    if (!settled) { settled = true; _cleanup(); resolve({how: 'code'}); }
+                                    if (!settled) { settled = true; _cleanup(); _mtDiag('ad_ok'); resolve({how: 'code'}); }
                                 }, 1500);
                             }
                         }, 300);
                         _shortTo = setTimeout(function() {
                             if (settled) return;
-                            if (!adSeen) { settled = true; _cleanup(); tryCode(); return; }  // অ্যাড আসেনি (ইনভেন্টরি নেই) → পরের টার্গেট
+                            if (!adSeen) { settled = true; _cleanup(); _mtDiag('ad_not_seen'); tryCode(); return; }  // অ্যাড আসেনি (ইনভেন্টরি নেই) → পরের টার্গেট
                             _longTo = setTimeout(function() { if (!settled) { settled = true; _cleanup(); tryCode(); } }, 240000);  // অ্যাড চলছে → Continue/settle পর্যন্ত অপেক্ষা
                         }, 12000);
                         try {
                             Promise.resolve(fn()).then(
-                                function() { if (!settled) { settled = true; _cleanup(); resolve({how: 'code'}); } },
+                                function() { if (!settled) { settled = true; _cleanup(); _mtDiag('ad_ok'); resolve({how: 'code'}); } },
                                 function() { if (!settled) { settled = true; _cleanup(); tryCode(); } }
                             );
                         } catch(e) { if (!settled) { settled = true; _cleanup(); tryCode(); } }
                     }
+                    /* 🆕 ৩১শ রাউন্ড (মালিকের হুকুম — "টেলিগ্রাম মিনি অ্যাপে ক্লিক করলে ডায়রেক্ট লিঙ্ক ওপেন হয়,
+                       এটা কেন হবে?"): মনিটেক SDK না চললে আর মনিটেক-লিঙ্ক-গেট (ডায়রেক্ট লিঙ্ক) খোলা হবে না —
+                       TADS (টিএস) নেটিভ অ্যাড চেষ্টা হবে; ওটাও না চললে কলারের নরমাল ডায়রেক্ট-গেট ফলব্যাক
+                       (আগের মতোই — কেউ খালি-হাতে আটকে থাকবে না)। মিনি-অ্যাপের অ্যাড-ধাপ এখন ১০০% নেটিভ। */
                     function tryLink() {
-                        if (!links.length) { reject('no_ad'); return; }
-                        runDirectAdGate(flow || 'file_unlock', movieId || '', function(ok, gateId) {
-                            if (ok) { resolve({how: 'direct', gate_id: gateId}); return; }
-                            /* 🆕 ২২শ রাউন্ড: গেট ফেল/বাতিল → গেট-মোডাল পরিষ্কার বন্ধ, তারপর কলারের
-                               ফলব্যাক (সাধারণ ডাইরেক্ট গেট) — দুই মোডাল একসাথে ঝুলবে না */
-                            try { document.getElementById('adGateModal').style.display = 'none'; } catch(eAb) {}
-                            reject('early');
-                        }, 'monetag');
+                        runTadsNativeAd(false).then(function(ran) {
+                            if (ran) { _mtDiag('tads_ok'); resolve({how: 'tads'}); return; }
+                            _mtDiag('no_entries');
+                            reject('no_ad');
+                        }).catch(function() { reject('no_ad'); });
                     }
-                    if (codes.length) tryCode(); else tryLink();
+                    /* 🩺 SDK-ওয়েট: জোন-এন্ট্রি আছে কিন্তু show_ ফাংশন এখনো তৈরি হয়নি → স্ক্রিপ্ট লোডের
+                       জন্য ৩ সেকেন্ধা অপেক্ষা (প্রতি ২৫০ms চেক) — তবু না হলে ডায়াগনস্টিক 'sdk_missing'
+                       রিপোর্ট + লিঙ্ক/ডাইরেক্ট-ফলব্যাক (আগে এখানে কোনো অপেক্ষা ছিল না — স্ক্রিপ্ট দেরিতে
+                       লোড হলে মনিটেক-অ্যাড সাইলেন্টলি স্কিপ হয়ে যেত — মালিকের সমস্যার মূল কারণগুলোর একটা) */
+                    function _begin() {
+                        if (codes.length) { tryCode(); return; }
+                        if (_zones.length) _mtDiag('sdk_missing');
+                        tryLink();  /* 🆕 ৩১শ রাউন্ড: লিঙ্ক-গেট নয় — TADS নেটিভ ফলব্যাক */
+                    }
+                    /* 🔞 ৩৪শ রাউন্ড: মনিটেক SDK পেজ-লোডে আর অটো-লোড হয় না (১৮+ পেজে ঢুকবেই না) —
+                       নরমাল মুভির এই রিওয়ার্ডেড-ফ্লো চলার মুহূর্তে এখানেই লেজি-ইনজেক্ট, তারপর রেডি হওয়ার অপেক্ষা */
+                    (monetagState.codes || []).forEach(function(c) { if (c && c.tag) injectMonetagTag(c.tag); });
+                    if (_zones.length && !codes.length) {
+                        let _w = 0;
+                        const _sdkWait = setInterval(function() {
+                            _w += 250; codes = _fnZones();
+                            if (codes.length || _w >= 6000) { clearInterval(_sdkWait); _begin(); }  /* লেজি-লোডে ৬ সে-পর্যন্ত */
+                        }, 250);
+                    } else { _begin(); }
                 });
             }
             /* ▶ ডাইরেক্ট-লিঙ্ক গেট (স্ক্রিনশট-৩ নতুন ডিজাইন): সার্ভার-গেট + away-টাইম কাউন্টডাউন;
@@ -7762,7 +9988,8 @@ async def web_ui(request: Request):
                — আগের ব্লাইন্ড-টাইমার সিস্টেম বাদ; সার্ভারেও কঠোর away-হিসাব (বাইপাস অসম্ভব) */
             function runDirectAdGate(flow, movieId, cb, pool) {
                 adGate.flow = flow || 'file_unlock'; adGate.movieId = movieId || ''; adGate.cb = cb; adGate.pool = pool || '';
-                adGate.awayMs = 0; adGate.awayStart = null; adGate.gateId = ''; adGate.running = true;
+                adGate.awayMs = 0; adGate.awayStart = null; adGate.gateId = ''; adGate.running = true; adGate.inapp = false; adGate.done = false;
+                adGate.adult = false;  /* 🔴 ২৬শ রাউন্ড: আগের গেটের অ্যাডাল্ট-ফ্ল্যাগ লেগে থাকা যেন না ভালো; সার্ভারের adult_link-এ আবার সেট হবে */
                 document.getElementById('adGateMsg').innerHTML = 'গেট প্রস্তুত হচ্ছে...';
                 document.getElementById('adGateBtn').style.display = 'none';
                 document.getElementById('adGateModal').style.display = 'flex';
@@ -7781,23 +10008,244 @@ async def web_ui(request: Request):
                         return;
                     }
                     adGate.gateId = g.gate_id; adGate.link = g.link; adGate.wait = g.wait || 10;
+                    /* 🔴 ২৬শ রাউন্ড (মালিকের হুকুম — "১৮+ অ্যাড শো করে না"): সার্ভার বলে দেয় লিঙ্কটা
+                       অ্যাডাল্ট-পুলের কি না — অ্যাডাল্ট হলে ক্লায়েন্ট সরাসরি ডিফল্ট ব্রাউজারে খুলবে
+                       (১৮+ অ্যাড-পেজ মিনি-ব্রাউজারের iframe-এ রেন্ডার-ই করে না → সাদা-পেজ → ইনকাম-ক্ষতি) */
+                    adGate.adult = !!g.adult_link;
                     /* 🆕 ১৩শ রাউন্ড: গেট localStorage-এ সেভ — টেলিগ্রামের ইন-অ্যাপ ব্রাউজারে অ্যাড খুললে
                        মিনি-অ্যাপ রিলোড হয়ে গেলেও ফিরে এসে অটোমেটিক ভেরিফাই/ডেলিভারি হবে */
-                    try { localStorage.setItem('mb_adgate_pend', JSON.stringify({g: g.gate_id, f: adGate.flow, m: adGate.movieId || '', w: adGate.wait, t: Date.now()})); } catch(e) {}
+                    try { localStorage.setItem('mb_adgate_pend', JSON.stringify({g: g.gate_id, f: adGate.flow, m: adGate.movieId || '', w: adGate.wait, t: Date.now(), a: (adGate.adult ? 1 : 0)})); } catch(e) {}
                     adGateOpen_();
-                } catch(e) { adGate.running = false; document.getElementById('adGateMsg').innerHTML = '⚠️ নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন।'; document.getElementById('adGateBtn').style.display = 'flex'; }
+                } catch(e) { adGate.running = false; adGate.done = false; inappAdHide_();  /* 🆕 নেটওয়ার্ক-এররেও ওভারলে বন্ধ — ইউজার আটকে থাকবে না */ document.getElementById('adGateMsg').innerHTML = '⚠️ নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন।'; document.getElementById('adGateModal').style.display = 'flex'; document.getElementById('adGateBtn').style.display = 'flex'; }
+            }
+            /* ═══ 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার (মালিকের নতুন সিস্টেম) ═══
+               ডাইরেক্ট-লিঙ্ক আর বাইরের ব্রাউজারে না নিয়ে মিনি-অ্যাপের ভিতরেই ওয়েবসাইট-ভিউ:
+               টপ-বারে "Ad" ব্যাজ + লোগো + বটের নাম + কাউন্টডাউন + ✕ বাটন।
+               • 🧹 ফুটার বাদ (মালিকের হুকুম) — পেজ ক্লিন, iframe-ই পুরো নিচের অংশ
+               • 🆕 লোড-ওয়েট (মালিকের "অ্যাড না দেখেই ১০ সেকেন্ড শেষ" সমস্যার ফিক্স):
+                 কাউন্টডাউন শুরু হয় **iframe-এর অ্যাড-পেজ লোড হলে** — তার আগে চিপে
+                 "লোড হচ্ছে…" দেখায়; ৭ সে-তে লোড না হলে একবার ক্যাশ-বাস্টার রিট্রাই;
+                 ১২ সে-তেও না হলে সেফটি-স্টার্ট (গেট কখনো আটকায় না)
+               • ✕ চাপলে সময়ের আগে বাধা দেয় ("X সেকেন্ড বাকি"), শেষ হলে বন্ধ করা যায়
+               • mode='gate'    → runDirectAdGate-এর সার্ভার-গেট (verify দিয়ে শেষ)
+               • mode='generic' → old-adModal/Watch Now গেট — নিজের কলব্যাক (অটো-সেন্ড/ভেরিফাই) */
+            let inappAdSt = { active: false, mode: '', timer: null, wait: 10, t0: 0, done: false, cb: null, link: '', loading: false, loadWaitTimer: null, retryTimer: null, extFallback: false };
+            function inappAdStartCountdown_() {
+                /* ⏱️ আসল কাউন্টডাউন-স্টার্ট — অ্যাড-পেজ লোড হলে/সেফটি-ক্যাপে ডাকা হয়;
+                   টাইমার একবারই শুরু — সেফটি-ক্যাপের পরে দেরিতে লোড হলেও রিসেট হবে না */
+                if (!inappAdSt.active || inappAdSt.done || inappAdSt.timer) return;
+                inappAdSt.loading = false; inappAdSt.t0 = Date.now();
+                inappAdUI_(inappAdSt.wait * 1000);
+                inappAdSt.timer = setInterval(inappAdTick_, 250);
+            }
+            function inappAdFrameOnload_() {
+                /* 🖼 iframe-এ অ্যাড-পেজ লোড হয়েছে → এখনই কাউন্টডাউন শুরু (মালিকের ফিক্স) */
+                if (!inappAdSt.active || inappAdSt.done) return;
+                try { if (inappAdSt.loadWaitTimer) { clearTimeout(inappAdSt.loadWaitTimer); inappAdSt.loadWaitTimer = null; } if (inappAdSt.retryTimer) { clearTimeout(inappAdSt.retryTimer); inappAdSt.retryTimer = null; } } catch(e) {}
+                inappAdStartCountdown_();
+            }
+            /* 🌐 ২৫শ রাউন্ড (মালিকের হুকুম — "পিসি/ল্যাপটপ/আইফোনে অ্যাডস প্রপারলি চলে না"):
+               কোথায় অ্যাড খুলবে — প্যানেল-টগল ফাইনাল; 'auto' = ডিভাইস বুঝে নেবে:
+               • Android মোবাইল (android/webk/webz/অজানা) → মিনি-ব্রাউজার (ওভারলে iframe) — মোবাইলে ভালো চলে
+               • iPhone/iPad/Mac (ios/macos) আর পিসি/ল্যাপটপ (tdesktop/web) → বাইরের ব্রাউজার — সিস্টেম-ব্রাউজারে
+                 অ্যাড-নেটওয়ার্ক প্রপারলি চলে (iframe-এর XFO/কুকি-ব্লক সমস্যা নেই); কাউন্টডাউন-ওভারলে +
+                 অটো-ভেরিফাই দুই পথেই অক্ষত — গেট-পাস ও ফাইল-ডেলিভারি একই থাকে */
+            function inappAdUseExternal_() {
+                /* 🔴 ২৭শ রাউন্ড (মালিকের হুকুম): ১৮+ অ্যাডের **নিজস্ব প্যানেল-সুইচ** —
+                   ON ('auto') = মিনি-ব্রাউজার সিস্টেমে (ডিভাইস বুঝে: Android-এ অ্যাপের ভিতরে,
+                   iPhone/Mac/পিসিতে সিস্টেম-ব্রাউজারে); OFF ('external') = সরাসরি ডিফল্ট ব্রাউজারে।
+                   ফ্রেম-কম্প্যাটিবিলিটি ফিক্স: iframe-এ allow="autoplay; fullscreen; …" যোগ হয়েছে
+                   (১৮+ ভিডিও-অ্যাডের প্লেয়ার আর অটোপ্লে-ব্লক খাবে না) + ১২-সে-তে লোড ফেললে
+                   অটো-বাইরের-ব্রাউজার ফলব্যাক — যে-ই হোক, অ্যাড শো হবেই */
+                if (inappAdSt.mode === 'gate' && typeof adGate !== 'undefined' && adGate.adult) {
+                    const am = monetagState.adult_open_mode || 'auto';
+                    if (am === 'external') return true;   /* ১৮+ সুইচ OFF → সরাসরি ডিফল্ট ব্রাউজারে */
+                    if (am === 'inapp') return false;     /* জবরদস্তি ভেতরে (ভবিষ্যতের অপশন) */
+                    /* 'auto' → মূল সুইচ থেকে স্বাধীন, ডিভাইস-রাউটিং সরাসরি */
+                    try {
+                        const pa = String((typeof tg !== 'undefined' && tg.platform) || '').toLowerCase();
+                        if (pa === 'ios' || pa === 'macos' || pa === 'tdesktop' || pa === 'web') return true;
+                    } catch(ea) {}
+                    return false;                          /* Android → মিনি-ব্রাউজারেই (১৮+ সুইচ ON) */
+                }
+                const m = monetagState.open_mode || 'auto';
+                if (m === 'external') return true;
+                if (m === 'inapp') return false;
+                try {
+                    const p = String((typeof tg !== 'undefined' && tg.platform) || '').toLowerCase();
+                    if (p === 'ios' || p === 'macos' || p === 'tdesktop' || p === 'web') return true;
+                } catch(e) {}
+                return false;
+            }
+            function inappAdOpenUI_(link, waitSec, mode, cb) {
+                adGate.inapp = true; adGate.done = false;
+                if (inappAdSt.timer) { clearInterval(inappAdSt.timer); inappAdSt.timer = null; }  /* পুরনো সেশনের টাইমার — নতুন গেটে লোড-ওয়েট স্টেট ওভাররাইড করতে পারে না */
+                inappAdSt.active = true; inappAdSt.mode = mode || 'generic'; inappAdSt.link = String(link || '');
+                inappAdSt.wait = Math.max(1, parseInt(waitSec) || 10); inappAdSt.t0 = Date.now();
+                inappAdSt.done = false; inappAdSt.cb = cb || null;
+                inappAdSt.loading = false; inappAdSt.extFallback = false;  /* 🌐 ফলব্যাক-ফ্ল্যাগ ফ্রেশ */
+                inappAdSt.awaitReturn = false; inappAdSt.finishing = false;  /* 🆕 ৩০শ রাউন্ড: ফিরতে-অপেক্ষা ফ্রেশ */
+                document.getElementById('adGateModal').style.display = 'none';
+                document.getElementById('inappAdBrowser').style.display = 'flex';
+                if (inappAdUseExternal_()) {
+                    /* 🌐 মালিকের ইমপ্রেশন-টগল ("বাইরে (Chrome)") — অ্যাড-লিঙ্ক ডিফল্ট ব্রাউজারে খুলে যায়
+                       (নেটওয়ার্কের কুকি-ভেরিফিকেশন সবচেয়ে ভালো পায়); কাউন্টডাউন-ওভারলে ও অটো-ভেরিফাই
+                       তবু এখানেই চলতে থাকে — গেট-পাস ও ফাইল-ডেলিভারি নিশ্চিত */
+                    try { document.getElementById('inappAdFrame').src = 'about:blank'; } catch(e) {}
+                    try { tg.openLink(link); } catch(e) { try { window.open(link, '_blank'); } catch(e2) {} }
+                    inappAdStartCountdown_();  // বাইরে খুলছে — অপেক্ষার দরকার নেই, এখনই টাইমার
+                    return;
+                }
+                /* 🖼 ইন-অ্যাপ মোড: কাউন্টডাউন এখনই শুরু নয় — চিপে "লোড হচ্ছে…", iframe-লোডে শুরু */
+                inappAdSt.loading = true;
+                try { document.getElementById('inappAdFrame').src = link; } catch(e) { inappAdStartCountdown_(); return; }
+                const chip = document.getElementById('inappAdTimerChip');
+                try { chip.innerHTML = '⏳ লোড হচ্ছে…'; chip.className = 'load'; document.getElementById('inappAdCloseBtn').className = 'load'; document.getElementById('inappAdProgBar').style.width = '100%'; } catch(e2) {}
+                try {
+                    const fr = document.getElementById('inappAdFrame');
+                    if (inappAdSt._onload) { try { fr.removeEventListener('load', inappAdSt._onload); } catch(e3) {} }
+                    inappAdSt._onload = inappAdFrameOnload_;
+                    fr.addEventListener('load', inappAdFrameOnload_);
+                } catch(e4) { inappAdStartCountdown_(); return; }
+                /* 🔁 ৭ সে: লোড না হলে একবার ক্যাশ-বাস্টার রিট্রাই (স্লো নেটওয়ার্কে ফাঁকা-সাদা পেজ ফিক্স) */
+                inappAdSt.retryTimer = setTimeout(function() {
+                    if (!inappAdSt.active || inappAdSt.done || !inappAdSt.loading) return;
+                    try { const fr2 = document.getElementById('inappAdFrame'); fr2.src = inappAdSt.link + (inappAdSt.link.indexOf('?') > -1 ? '&' : '?') + 'mbretry=' + Date.now(); } catch(e) {}
+                }, 7000);
+                /* 🛡 ১২ সে: সেফটি-ক্যাপ — কাউন্টডাউন তবু শুরু (গেট কখনো আটকাবে না);
+                   🌐 ২৭শ রাউন্ড (গেট-মোড): এতক্ষণেও iframe লোড হয়নি মানে পেজটা ফ্রেমে
+                   রেন্ডার করছে না (XFO/ব্লক/স্টাল) → একই লিঙ্ক বাইরের ব্রাউজারেও খুলে দাও —
+                   ইউজার অ্যাড দেখবে যে-ব্রাউজারেই হোক, ইনকাম নিশ্চিত; ওভারলে-কাউন্টডাউন তবু চলে,
+                   ফিরে এলে অটো-ভেরিফাই। মালিকের পছন্দের "পিসিতে লোড-ফেলে ডাইরেক্ট ওপেন"
+                   বিহেভিয়ারটাই এবার Android-মিনি-ব্রাউজারেও */
+                inappAdSt.loadWaitTimer = setTimeout(function() {
+                    if (!inappAdSt.active || inappAdSt.done || !inappAdSt.loading) return;
+                    if (inappAdSt.mode === 'gate') {
+                        inappAdSt.extFallback = true;
+                        try { tg.openLink(inappAdSt.link); } catch(e) { try { window.open(inappAdSt.link, '_blank'); } catch(e2) {} }
+                        try { showPulldown('🌐 অ্যাড বাইরের ব্রাউজারেও খোলা হলো — দেখা শেষ করে ফিরে আসুন', 'info'); } catch(e3) {}
+                    }
+                    inappAdStartCountdown_();
+                }, 12000);
+            }
+            /* ↩️ ২৫শ রাউন্ড (মালিকের হুকুম — "ব্যাক বাটন"): ইউজার অ্যাড থেকে বেরিয়ে আসতে পারে।
+               ব্যাক = গেট-বাতিল (ফাইল/আনলক নেই); অ্যাড পুরো দেখলে আগের মতোই প্রসেস কমপ্লিট হবে —
+               সার্ভার away-গেট নিজেই যাচাই করে, বাইপাস অসম্ভব */
+            function inappAdBack_() {
+                if (!inappAdSt.active) return;
+                try {
+                    if (inappAdSt.mode === 'gate') { adGateAbort(); }
+                    else {
+                        inappAdHide_();
+                        try { closeModal('adModal'); resetAdModal(); } catch(e) {}
+                    }
+                    try { showPulldown('↩️ বিজ্ঞাপন থেকে বেরিয়ে এসেছেন — ফাইল/আনলক পেতে আবার "বিজ্ঞাপন দেখুন" চাপুন', 'info'); } catch(e2) {}
+                } catch(e) { try { inappAdHide_(); } catch(e3) {} }
+            }
+            /* 🔄 ম্যানুয়াল রিলোড — ফাঁকা/আটকে-থাকা অ্যাড-পেজ ইউজার নিজেই রিফ্রেশ করতে পারে;
+               কাউন্টডাউন রিসেট হয় না, শুধু iframe-পেজ নতুন করে লোড হয় */
+            function inappAdReload_() {
+                if (!inappAdSt.active || inappAdSt.done) return;
+                if (inappAdUseExternal_()) { try { tg.openLink(inappAdSt.link); } catch(e) { try { window.open(inappAdSt.link, '_blank'); } catch(e2) {} } return; }
+                try {
+                    const fr = document.getElementById('inappAdFrame');
+                    try { fr.contentWindow.location.reload(); }
+                    catch(e) { fr.src = fr.src; }  /* ক্রস-অরিজিনে reload() ব্লকড → একই URL আবার নেভিগেট */
+                } catch(e3) {}
+            }
+            function inappAdTick_() {
+                if (!inappAdSt.active) return;
+                const remain = Math.max(0, inappAdSt.wait * 1000 - (Date.now() - inappAdSt.t0));
+                inappAdUI_(remain);
+                if (remain <= 0 && !inappAdSt.done) {
+                    inappAdSt.done = true; adGate.done = true; inappAdUI_(0);
+                    /* 🆕 ৩০শ রাউন্ড (মালিকের নির্দেশ — "বট ৫ সেকেন্ড ধরে নিয়ে ইউজার না দেখেই মনিটেক/টিএস
+                       অ্যাড চালাই ফেলে, ইমপ্রেশন লস"): কাউন্টডাউন শেষ হলেও ইউজার এখনো Chrome/বাইরের
+                       ব্রাউজারে থাকলে (পেজ hidden বা ফোকাস নেই) এখনই ভেরিফাই/মিনি-অ্যাড চালানো হবে না —
+                       ইউজার ব্যাক করে অ্যাপে ফিরে আসবে, তখনই অটো-ভেরিফাই → মিনি-অ্যাড (মনিটেক/টিএস)
+                       ইউজারের সামনে শো হবে → তারপর ফাইল/পোস্টার। ফলে অ্যাড কখনো "না দেখেই" চলে যাবে না।
+                       🖥️ PC-তে hidden না হয়েও blur হয় — তাই document.hasFocus()-ও দেখা হচ্ছে।
+                       🛡️ কোনো সংকেত না এলেও ইউজার ✕ চাপলেই প্রসেস এগিয়ে যাবে — কেউ আটকাবে না। */
+                    if (document.hidden || document.visibilityState === 'hidden' || document.hasFocus() === false) { inappAdSt.awaitReturn = true; }
+                    else { inappAdFinish_(); }
+                }
+            }
+            function inappAdFinish_() {
+                /* ⏰ সময় শেষ → মোড অনুযায়ী ভেরিফাই/কলব্যাক — একবারই (cb নিজের হাতে নিয়ে ফেলা হয়) */
+                inappAdSt.finishing = true;  /* 🆕 ৩০শ রাউন্ড: ডাবল-ফিনিশ গার্ড */
+                const cb = inappAdSt.cb; inappAdSt.cb = null;
+                if (inappAdSt.mode === 'gate') { adGateVerify_(); return; }
+                inappAdHide_();
+                if (cb) { try { cb(); } catch(e) {} }
+            }
+            /* 🆕 ৩০শ রাউন্ড (মালিকের নির্দেশ): কাউন্টডাউন শেষ হয়ে ইউজার বাইরে (Chrome) থাকলে ফ্লো ধরে রাখা হয় —
+               অ্যাপে ব্যাক করে ফিরে আসার সংকেত (visibilitychange/focus/ট্যাপ) পাওয়া মাত্রই
+               অটো-ভেরিফাই → মিনি-অ্যাড (মনিটেক/টিএস) ইউজারের সামনে চলবে → তারপর ফাইল/পোস্টার।
+               ২০শ রাউন্ডের শিক্ষা মেনে চার সংকেত-ই রাখা — মোবাইলে visibilitychange না এলেও ধরা পড়বে। */
+            function inappAdReturnCheck_() {
+                if (!inappAdSt.active || !inappAdSt.done || !inappAdSt.awaitReturn || inappAdSt.finishing) return;
+                if (document.hidden || document.visibilityState === 'hidden') return;
+                inappAdSt.awaitReturn = false;
+                inappAdFinish_();
+            }
+            document.addEventListener('visibilitychange', function() { if (document.visibilityState === 'visible') inappAdReturnCheck_(); });
+            window.addEventListener('focus', inappAdReturnCheck_);
+            window.addEventListener('pointerdown', inappAdReturnCheck_);
+            window.addEventListener('touchstart', inappAdReturnCheck_, {passive: true});
+            function inappAdUI_(remainMs) {
+                try {
+                    const chip = document.getElementById('inappAdTimerChip');
+                    const btn = document.getElementById('inappAdCloseBtn');
+                    const bar = document.getElementById('inappAdProgBar');
+                    if (inappAdSt.done) {
+                        chip.innerHTML = '✅ Close';
+                        chip.className = 'done'; btn.className = 'done'; bar.style.width = '0%';
+                    } else {
+                        /* 🆕 মালিকের নির্দেশ (রেফারেন্স-স্ক্রিনশট): কাউন্টডাউন-লেখাটা ইংলিশে —
+                           "Close in Xs" (আগে Close in, পরে সেকেন্ড) — ইউনিক সুন্দর দেখায়;
+                           🌐 ২৭শ রাউন্ড: ফ্রেমে লোড-ফেলে বাইরের ব্রাউজারে ফলব্যাক হলে 🌐 ব্যাজ */
+                        const s = Math.max(0, Math.ceil(remainMs / 1000));
+                        chip.innerHTML = (inappAdSt.extFallback ? '🌐 ' : '') + 'Close in ' + s + 's';
+                        chip.className = ''; btn.className = '';
+                        bar.style.width = Math.max(0, Math.min(100, (remainMs / (inappAdSt.wait * 1000)) * 100)) + '%';
+                    }
+                } catch(e) {}
+            }
+            function inappAdHide_() {
+                inappAdSt.active = false;
+                inappAdSt.awaitReturn = false; inappAdSt.finishing = false;  /* 🆕 ৩০শ রাউন্ড: ফিরতে-অপেক্ষা রিসেট */
+                if (inappAdSt.timer) { clearInterval(inappAdSt.timer); inappAdSt.timer = null; }
+                /* 🧹 লোড-ওয়েট টাইমার + iframe-লিসেনার পরিষ্কার — পরের গেটে বাসি হ্যান্ডলার চলবে না */
+                try { if (inappAdSt.loadWaitTimer) { clearTimeout(inappAdSt.loadWaitTimer); inappAdSt.loadWaitTimer = null; } if (inappAdSt.retryTimer) { clearTimeout(inappAdSt.retryTimer); inappAdSt.retryTimer = null; } } catch(e) {}
+                try { const fr = document.getElementById('inappAdFrame'); if (inappAdSt._onload) { fr.removeEventListener('load', inappAdSt._onload); inappAdSt._onload = null; } } catch(e2) {}
+                inappAdSt.loading = false;
+                inappAdSt.extFallback = false;  /* 🌐 ২৭শ রাউন্ড: নতুন সেশনে ফলব্যাক-ফ্ল্যাগ ফ্রেশ */
+                try {
+                    document.getElementById('inappAdBrowser').style.display = 'none';
+                    document.getElementById('inappAdFrame').src = 'about:blank';
+                } catch(e3) {}
+            }
+            function inappAdCloseClick_() {
+                if (!inappAdSt.active) return;
+                if (!inappAdSt.done) {
+                    /* 🚫 মালিকের নির্দেশ: সময়ের আগে ✕ চাপলে বাধা — বাকি সময় জানিয়ে alert */
+                    const s = Math.ceil(Math.max(0, inappAdSt.wait * 1000 - (Date.now() - inappAdSt.t0)) / 1000);
+                    try { const b = document.getElementById('inappAdCloseBtn'); b.className = 'shake'; setTimeout(function() { if (!inappAdSt.done) b.className = ''; }, 500); } catch(e) {}
+                    try { tg.showAlert('⚠️ সময়ের আগে বন্ধ করা যাবে না! আর ' + bnNum(s) + ' সেকেন্ড বিজ্ঞাপন দেখতে হবে — সময় শেষ হলে অটোমেটিক ফাইল/আনলক পেয়ে যাবেন।'); } catch(e) {}
+                    return;
+                }
+                if (inappAdSt.mode === 'gate') { adGateVerify_(); return; }
+                inappAdHide_(); inappAdFinish_();
             }
             function adGateOpen_() {
-                try { tg.openLink(adGate.link); } catch(e) { try { window.open(adGate.link, '_blank'); } catch(e2) {} }
-                document.getElementById('adGateMsg').innerHTML = 'লিঙ্কে ক্লিক করে বিজ্ঞাপনটি দেখুন এবং কমপক্ষে <b>' + bnNum(adGate.wait) + ' সেকেন্ড</b> অ্যাড পেজে থাকুন — সময় শেষ না হয়ে ফিরে এলে আনলক অটোমেটিক প্রদান হবে না। ⚠️ সময়ের আগে ফিরে এলে আবার শুরু থেকে দেখতে হবে।';
-                adGate.awayStart = Date.now();
-                try { fetch('/api/ad/beat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({gateId: adGate.gateId, initData: INIT_DATA, phase: 'away'}), keepalive: true}).catch(function(){}); } catch(e) {}
-                if (adGate.timer) clearInterval(adGate.timer);
-                adGate.timer = setInterval(adGateTick_, 250);
+                /* 🆕 ইন-অ্যাপ ব্রাউজার-ই ডিফল্ট — gate-মোড: শেষ হলে adGateVerify_ নিজে থেকেই */
+                inappAdOpenUI_(adGate.link, adGate.wait, 'gate', null);
             }
             function adGateWatchedMs_() { return adGate.awayMs + (adGate.awayStart !== null ? (Date.now() - adGate.awayStart) : 0); }
             function adGateTick_() {
                 if (!adGate.running) return;
+                /* 🆕 ইন-অ্যাপ ব্রাউজার-মোডে কাউন্টডাউন inappAdSt-টাইমারই চালায় (inappAdTick_) —
+                   এখানে শুধু বাইরের-ব্রাউজার ফলব্যাকের away/back-বিকন হিসাব */
                 const hidden = document.hidden || document.visibilityState === 'hidden';
                 if (hidden && adGate.awayStart === null) {
                     adGate.awayStart = Date.now();
@@ -7825,6 +10273,7 @@ async def web_ui(request: Request):
                     if (d && d.ok && d.done) {
                         try { localStorage.removeItem('mb_adgate_pend'); } catch(e4) {}
                         adGate.running = false;
+                        inappAdHide_();  /* 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার বন্ধ */
                         document.getElementById('adGateMsg').innerHTML = '✅ <b style="color:#4ADE80;">অ্যাড সম্পন্ন!</b>';
                         const cb = adGate.cb; adGate.cb = null;
                         setTimeout(function() { document.getElementById('adGateModal').style.display = 'none'; }, 350);
@@ -7841,13 +10290,16 @@ async def web_ui(request: Request):
                         }
                         document.getElementById('adGateBtn').style.display = 'flex';
                         document.getElementById('adGateBtn').innerHTML = 'বিজ্ঞাপন খুলুন';
-                        adGate.running = false; adGate.gateId = '';
+                        adGate.running = false; adGate.gateId = ''; adGate.done = false;
+                        inappAdHide_();  /* 🆕 ওভারলে বন্ধ — সতর্ক-বার্তা আগের মোডালেই */
+                        document.getElementById('adGateModal').style.display = 'flex';
                         try { localStorage.removeItem('mb_adgate_pend'); } catch(e2) {}
                     }
-                } catch(e) { adGate.running = false; document.getElementById('adGateMsg').innerHTML = '⚠️ নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন।'; document.getElementById('adGateBtn').style.display = 'flex'; }
+                } catch(e) { adGate.running = false; adGate.done = false; inappAdHide_();  /* 🆕 নেটওয়ার্ক-এররেও ওভারলে বন্ধ — ইউজার আটকে থাকবে না */ document.getElementById('adGateMsg').innerHTML = '⚠️ নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন।'; document.getElementById('adGateModal').style.display = 'flex'; document.getElementById('adGateBtn').style.display = 'flex'; }
             }
             function adGateAbort() {
-                adGate.running = false;
+                adGate.running = false; adGate.done = false;
+                inappAdHide_();  /* 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজারও বন্ধ */
                 if (adGate.timer) { clearInterval(adGate.timer); adGate.timer = null; }
                 if (adGate.gateId) { try { fetch('/api/ad/abort', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({gateId: adGate.gateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} }
                 const _cb = adGate.cb; adGate.gateId = ''; adGate.cb = null;
@@ -7885,7 +10337,7 @@ async def web_ui(request: Request):
                 // 🆕 ১২শ রাউন্ড: প্রতি-কোয়ালিটি মোডালে অ্যাডস-অপশন **সবসময়** থাকবে (গেট-সুইচ অনুযায়ী) —
                 // ১-২ কোয়ালিটি হোক বা ৩+, দুটো অপশনই দেখাবে। 🔞 অ্যাডাল্টে মনিটেক নেই — শুধু অ্যাডাল্ট পুল।
                 const _qAdult = !!(activeQFile && activeQFile.adult);
-                if (!_qAdult && qState.monetag && qState.monetag.enabled) h += '<button class="q-opt" style="background:linear-gradient(90deg,#D946EF,#F43F5E);" onclick="qUnlockMonetag()">📺 বিজ্ঞাপন দেখে আনলক <small>(Monetag)</small></button>';
+                if (!_qAdult && qState.monetag && qState.monetag.enabled) h += '<button class="q-opt" style="background:linear-gradient(90deg,#D946EF,#F43F5E);" onclick="qUnlockMonetag()">📺 বিজ্ঞাপন দেখে আনলক <small>(টেলিগ্রাম মিনি)</small></button>';
                 if (qState.direct && qState.direct.enabled) h += '<button class="q-opt" style="background:linear-gradient(90deg,#0EA5E9,#6366F1);" onclick="qUnlockDirect()">🔗 বিজ্ঞাপন দেখে আনলক <small>(' + bnNum(10) + ' সেকেন্ড)</small></button>';
                 h += '<button class="q-opt" style="background:linear-gradient(90deg,#059669,#10B981);" onclick="qUnlockFriend()">👥 বন্ধুকে শেয়ার করে ফ্রি আনলক</button>';
                 h += '<button class="q-opt" style="background:linear-gradient(90deg,#F59E0B,#F97316);" onclick="qUnlockCoins()">🪙 ' + bnNum(qState.price || 10) + ' কয়েন দিয়ে আনলক</button>';
@@ -8032,6 +10484,10 @@ async def web_ui(request: Request):
 
             function handleFileClick(fileId, isFree, isAdult) {
                 activeFileId = fileId; activeIsAdult = isAdult;
+                // 👁 ৩৬শ রাউন্ড (মালিকের হুকুম): কোয়ালিটি-ফাইলে ক্লিক = ১ ভিউ — ফাইল না-পেলেও
+                //    (অ্যাড দেখা ছেড়ে ব্যাক গেলেও) ভিউ কাউন্ট থাকবে; ডাউনলোড গোনা হবে শুধু ফাইল
+                //    হাতে পেলে (/api/send সফল ডেলিভারিতে)। ফলে ভিউ ≥ ডাউনলোড সবসময়।
+                try { fetch('/api/web/view', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: fileId, initData: INIT_DATA})}).catch(function(){}); } catch(e) {}
                 // 🔓 মালিকের ১০ম রাউন্ড: VIP বা আনলকড হলে সরাসরি ডেলিভারি (সার্ভারও unlocked_movies দেখে গেট-ফ্রি);
                 // 🆕 ১৭শ রাউন্ড (মালিকের হুকুম): লকড কোয়ালিতিতে ক্লিক → **আনলক-মেনু** (old-রিপো সেম-টু-সেম):
                 //    📺 বিজ্ঞাপন দেখে আনলক (Monetag) / 🔗 বিজ্ঞাপন দেখে আনলক (১০ সেকেন্ড) /
@@ -8120,7 +10576,7 @@ async def web_ui(request: Request):
             // রিলোড হয়ে যায় — তখন চলমান গেটের gate_id JS-স্টেটের সাথে মুছে যেত → ইউজার ১০ সেকেন্ড
             // পুরো অ্যাড দেখে ফিরেও ফাইল পেত না। এখন gate_id localStorage-এ সেভ হয় — পেজ লোডে
             // সার্ভারকে জিজ্ঞেস করে: ওই গেটের সময় পুরো হয়ে থাকলে অটো-ভেরিফাই করে ফাইল ডেলিভারি!
-            function saveGateLS(gid, fid, purpose) { try { localStorage.setItem('mb_pending_gate', JSON.stringify({g: gid, f: fid, p: purpose || '', t: Date.now()})); } catch(e) {} }
+            function saveGateLS(gid, fid, purpose) { try { localStorage.setItem('mb_pending_gate', JSON.stringify({g: gid, f: fid, p: purpose || '', t: Date.now(), a: (typeof activeIsAdult !== 'undefined' && activeIsAdult) ? 1 : 0})); } catch(e) {} }
             function clearGateLS() { try { localStorage.removeItem('mb_pending_gate'); } catch(e) {} }
             async function recoverPendingGate() {
                 let rec = null; try { rec = JSON.parse(localStorage.getItem('mb_pending_gate') || 'null'); } catch(e) {}
@@ -8140,9 +10596,17 @@ async def web_ui(request: Request):
                             // 🛠 ফিক্স: কোয়ালিটি-আনলক রিলোড-রিকভারিতেও আগে আনলক-সেভ (তালা খোলা) → তারপর ফাইল
                             clearGateLS();
                             try { await _fetchJsonRetry('/api/web/unlock/file/ad', {movie_id: rec.f, kind: 'direct', gate_id: rec.g, initData: INIT_DATA}, 3); } catch(e2) {}
+                            /* 🆕 ২৮শ রাউন্ড (মালিকের ফিক্স — "ব্যাক আসার পর ফাইল সাথে সাথে দিয়ে দিচ্ছে"):
+                               মোবাইলে অ্যাড থেকে ফিরলে অনেক সময় মিনি-অ্যাপ রিলোড হয় — তখন ফাইল এই
+                               রিকভারি-পাথ দিয়েই যেত আর মিনি-অ্যাড বাদ পড়ত! এখন রিলোড-রিকভারিতেও
+                               নতুন অ্যাড-ফ্লো হুবহু থাকবে — মিনি-অ্যাড → ✕ ক্লোজ → ফাইল */
+                            /* 🆕 ২৯শ রাউন্ড: রিলোড-রিকভারিতেও ১৮+ ফ্ল্যাগ থাকবে — অ্যাডাল্ট-পুল + Adult Widget চলবে */
+                            try { await miniChainBeforeFile('file', !!(rec && rec.a)); } catch(eMiniR) {}
                             sendFileRequest(rec.f, true);
                         } else if (rec.f) {
                             clearGateLS();
+                            /* 🆕 ২৮শ রাউন্ড: এখানেও মিনি-অ্যাড → ✕ ক্লোজ → ফাইল (সুইচ OFF হলে সরাসরি ফাইল) */
+                            try { await miniChainBeforeFile('file', !!(rec && rec.a)); } catch(eMiniR2) {}
                             sendFileRequest(rec.f, true);  // ✅ আগের অ্যাড পুরো দেখা ছিল → ফাইল অটো-ডেলিভারি
                         } else { clearGateLS(); }
                     }
@@ -8189,6 +10653,9 @@ async def web_ui(request: Request):
                                এক গেট = এক কাউন্ট, গেট ভেরিফাইড হয়েছেই কেবল এখানে আসা) */
                             await unlockAllCount(rec.m, rec.g);
                         } else if (rec.f === 'download' && rec.m) {
+                            /* 🆕 ২৮শ রাউন্ড: রিলোড-রিকভারির ফাইল-ডেলিভারিতেও মিনি-অ্যাড আগে → ✕ ক্লোজ → ফাইল
+                               🆕 ২৯শ রাউন্ড: ১৮+ ফ্ল্যাগ রেকর্ড থেকে — অ্যাডাল্ট-পুল চলবে */
+                            try { await miniChainBeforeFile('file', !!(rec && rec.a)); } catch(eMiniR3) {}
                             sendFileRequest(rec.m, true);
                         }
                     } else if (v && v.ok && typeof v.remain === 'number') {
@@ -8212,10 +10679,10 @@ async def web_ui(request: Request):
                     const _mflow = (adGatePurpose === 'adcoin') ? 'adcoin' : ((adGatePurpose === 'unlock_count') ? 'unlock_all' : 'file_unlock');
                     let how = null;
                     try { how = await runMonetagRewarded(_mflow, activeFileId, activeIsAdult); } catch(eM) { how = null; }
-                    if (how && (how.how === 'code' || how.how === 'direct')) {
+                    if (how && (how.how === 'code' || how.how === 'direct' || how.how === 'tads')) {
                         gateOpening = false;
                         closeModal('adModal');
-                        const _kind = (how.how === 'direct') ? 'direct' : 'monetag';
+                        const _kind = (how.how === 'direct') ? 'direct' : ((how.how === 'tads') ? 'tads' : 'monetag');
                         if (adGatePurpose === 'adcoin') {
                             /* 💰 কয়েন: অ্যাড শেষ হতেই সাথে সাথে +৫ — কোনো অপেক্ষা নেই */
                             try {
@@ -8230,12 +10697,22 @@ async def web_ui(request: Request):
                         if (adGatePurpose === 'unlock_count') {
                             /* 🆕 ২১শ রাউন্ড: মনিটেক-অ্যাড পুরো চলেছে → এখনই কাউন্ট বসবে + পপআপ
                                ("সফলভাবে N নম্বর কমপ্লিট — এখন N+১ কমপ্লিট করুন")। মনিটেক-লিঙ্ক-ফলব্যাকে
-                               ভেরিফাইড গেট পাওয়া গেলে সেটাও সার্ভারে যাচাই হবে (কঠোর প্রহরী)। */
+                               ভেরিফাইড গেট পাওয়া গেলে সেটাও সার্ভারে যাচাই হবে (কঠোর প্রহরী)।
+                               🆕 নতুন অ্যাড-ফ্লো: মিনি-অ্যাড শেষ → পরের মিনি-অ্যাড-স্ক্রিপ্ট (tads ইত্যাদি) চলবে →
+                               তারপর কাউন্ট (মালিকের হুকুম — মনিটেক ক্লিকে দুইটা অ্যাডই চলবে) */
+                            /* 🆕 ৩২শ রাউন্ড: rewarded-ফলব্যাক হিসেবে TADS-ই চলে গেলে আর ডাবল-TADS নয় — শুধু হিসাব রিপোর্ট */
+                            if (how.how !== 'tads') { try { await miniChainBeforeFile('monetag'); } catch(eMiniU) {} }
+                            else { try { fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, mode: 'report', played: 'tads' }) }).catch(function(){}); } catch(eRepU) {} }
                             adGatePurpose = 'file';
                             await unlockAllCount(activeFileId, (how.gate_id || ''));
                             return;
                         }
-                        /* প্রতি-কোয়ালিটি আনলক (file_q): অ্যাড শেষ = আনলক + ফাইল সাথে সাথে */
+                        /* প্রতি-কোয়ালিটি আনলক (file_q): অ্যাড শেষ = আনলক + ফাইল সাথে সাথে
+                           🆕 নতুন অ্যাড-ফ্লো: মিনি/SDK অ্যাড শেষ → পরের মিনি-অ্যাড-স্ক্রিপ্ট (tads ইত্যাদি) →
+                           ✕ ক্লোজ → আনলক + ফাইল */
+                        /* 🆕 ৩২শ রাউন্ড: rewarded-ফলব্যাক হিসেবে TADS-ই চলে গেলে আর ডাবল-TADS নয় — শুধু হিসাব রিপোর্ট */
+                        if (how.how !== 'tads') { try { await miniChainBeforeFile('monetag'); } catch(eMiniM) {} }
+                        else { try { fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, mode: 'report', played: 'tads' }) }).catch(function(){}); } catch(eRepM) {} }
                         try {
                             const d = await _fetchJsonRetry('/api/web/unlock/file/ad', {movie_id: activeFileId, kind: _kind, gate_id: (how.gate_id || ''), initData: INIT_DATA}, 4);
                             if (d && d.ok) {
@@ -8272,7 +10749,11 @@ async def web_ui(request: Request):
                     saveGateLS(g.gate_id, String(activeFileId || ''), adGatePurpose);  // 🔧 রিলোড-রিকভারি: gate_id + purpose সেভ
                     if (g.wait) adSettings.ad_wait = g.wait;
                     if (g.count) adSettings.ad_count = Math.max(1, g.count);
-                    tg.openLink(g.link);
+                    /* 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার (মালিকের নতুন সিস্টেম): লিংক মিনি-অ্যাপের ভিতরেই খুলবে —
+                       কাউন্টডাউন শেষ হলে অটোমেটিক autoSendAfterAd() (সার্ভার-ভেরিফাই + ফাইল/আনলক/কয়েন)।
+                       iframe-এ অ্যাড না খুললে ওভারলের "🌐 ব্রাউজারে খুলুন" ফলব্যাক বাটন আগের মতোই বাইরে নেবে —
+                       তখন adWasHidden/adAwayStart-বিকন হিসাব চলবে (interval-টা অক্ষত আছে)। */
+                    inappAdOpenUI_(g.link, adSettings.ad_wait, 'generic', function() { autoSendAfterAd(); });
                     adStartTime = Date.now(); adAutoTriggered = false;
                     // 🛡️ অ্যাড খুলল — থাকার সময় visibility/blur বিকনে সার্ভারে জমা হবে;
                     //    বাটনের কাউন্টডাউন এখন ওয়াল-ক্লক — PC-তে এক্সটার্নাল ব্রাউজারে অ্যাড খুললেও আর আটকে থাকবে না
@@ -8334,29 +10815,30 @@ async def web_ui(request: Request):
                         try { localStorage.removeItem('mb_adgate_pend'); } catch(eP) {}
                         if (adGatePurpose === 'file_q') {
                             /* 🛠 ফিক্স (মালিকের হুকুম): অ্যাড শেষ হতেই সতর্কতা-মোডাল বন্ধ → আনলক-সেভ + ফাইল
-                               সাথে সাথে — কোনো এক্সট্রা ক্লিক/আটকে-থাকা নেই (old-রিপোর হুবহু ফ্লো) */
+                               সাথে সাথে — কোনো এক্সট্রা ক্লিক/আটকে-থাকা নেই (old-রিপোর হুবহু ফ্লো)
+                               🆕 নতুন অ্যাড-ফ্লো: গেট পাস → মিনি-অ্যাড (র‍্যান্ডম স্ক্রিপ্ট) → ✕ ক্লোজ → ফাইল */
                             closeModal('adModal');
                             try {
                                 const d = await _fetchJsonRetry('/api/web/unlock/file/ad', {movie_id: activeFileId, kind: 'direct', gate_id: _gid, initData: INIT_DATA}, 4);
                                 if (d && d.ok) {
                                     markFilesUnlocked([activeFileId]);
                                     if (activeQFile) qMarkUnlocked('✅ আনলক হয়েছে — ফাইল অটোমেটিক পাঠানো হয়েছে!');
-                                    sendFileRequest(activeFileId, true);  // 📡 old-ফ্লো: ফিরতেই অটো-ফাইল
-                                } else {
-                                    // সেভ ফেল হলেও ভেরিফাইড গেট সার্ভারে থাকে (১৫ মিনিট) → ফাইল যাবেই
-                                    sendFileRequest(activeFileId, true);
                                 }
-                            } catch(e2) {
-                                // 🛠 নেটওয়ার্ক পুরোপুরি ফেল → চুপচাপ ফাইল-সেন্ডে ফলব্যাক (গেট ভেরিফাইড — ফাইল যাবে)
-                                try { sendFileRequest(activeFileId, true); } catch(e3) {}
-                            }
+                            } catch(e2) {}
+                            /* 🆕 নতুন অ্যাড-ফ্লো (মালিকের সুইচ ON হলে): ডাইরেক্ট-লিঙ্ক থেকে ব্যাক আসার পরে
+                               টেলিগ্রাম-মিনি অ্যাড চলবে — ইউজার ✕ চাপলেই ফাইল; সুইচ OFF = সরাসরি ফাইল
+                               🆕 ২৯শ রাউন্ড: ১৮+ মুভি হলে অ্যাডাল্ট-পুল + Adult Widget */
+                            try { await miniChainBeforeFile('file', !!adGate.adult); } catch(eMiniQ) {}
+                            try { sendFileRequest(activeFileId, true); } catch(e3) {}
                             adGatePurpose = 'file'; return;
                         }
                         if (adGatePurpose === 'unlock_count') {
                             hideSending();
                             /* 🆕 ২১শ রাউন্ড: ডাইরেক্ট-লিঙ্ক অ্যাড পুরো দেখে ফিরেছে + গেট ভেরিফাইড →
                                এখনই কাউন্ট বসবে (ভেরিফাইড gate_id-সহ) + পপআপ। কাউন্ট আর ক্লিকে
-                               বাড়ে না — অ্যাড দেখা শেষ হওয়াই প্রমাণ। */
+                               বাড়ে না — অ্যাড দেখা শেষ হওয়াই প্রমাণ।
+                               🆕 ২৮শ রাউন্ড: মিনি-অ্যাড (মনিটেক-মোডের মতোই) → ✕ ক্লোজ → তারপর কাউন্ট */
+                            try { await miniChainBeforeFile('file', !!adGate.adult); } catch(eMiniU2) {}
                             closeModal('adModal'); resetAdModal();
                             adGatePurpose = 'file';
                             await unlockAllCount(activeFileId, _gid);
@@ -8376,6 +10858,11 @@ async def web_ui(request: Request):
                         }
                         adRound++;
                         if (adRound >= adSettings.ad_count) {
+                            /* 🆕 নতুন অ্যাড-ফ্লো (মালিকের সুইচ ON হলে): সব ডাইরেক্ট-লিঙ্ক রাউন্ড শেষ →
+                               টেলিগ্রাম-মিনি অ্যাড (স্ক্রিপ্ট-পুল থেকে র‍্যান্ডম একটা) চলবে → ইউজার ✕ ক্লোজ
+                               করলেই সাথে সাথে ফাইল ডেলিভারি। সুইচ OFF = আগের নরমাল প্রসেস।
+                               🆕 ২৯শ রাউন্ড: ১৮+ মুভির গেট হলে অ্যাডাল্ট-পুল + Adult Widget (#14016) */
+                            try { await miniChainBeforeFile('file', !!adGate.adult); } catch(eMiniF) {}
                             finishAdRounds();  // → sendFileRequest: ফাইল ডেলিভারি + অটো-রিডাইরেক্ট + ক্লোজ
                         } else {
                             // পরের অ্যাড রাউন্ড — ব্রাউজার-নিয়মে অ্যাড-লিংক অটো-খোলা যায় না, ইউজার নিজে খুলবে
@@ -8672,7 +11159,9 @@ async def web_ui(request: Request):
                     const pills = qualityPillsFrom((m.files || []).map(function(f) { return f.quality; }), m.quality);
                     const metaBits = [];
                     if (catList.length) metaBits.push(escHtml(catList[0]));
-                    if (m.views) metaBits.push('👁 ' + m.views);
+                    /* 🆕 ২৩শ রাউন্ড: 👁+❤️ BD Viral-এর কমলায় (#f59e0b) — বাকি মেটা আগের কালারেই */
+                    if (m.views) metaBits.push('<span class="cstat cs-view"><i class="fa-solid fa-eye"></i> ' + m.views + '</span>');
+                    if (m.likes) metaBits.push('<span class="cstat cs-like"><i class="fa-solid fa-heart"></i> ' + m.likes + '</span>');
                     if (timeAgo(m.created_at)) metaBits.push(timeAgo(m.created_at));
                     return '<div class="spot-card" onclick="spotOpen(' + i + ')">' +
                         '<div class="spot-imgwrap">' +
@@ -8781,7 +11270,7 @@ async def web_ui(request: Request):
                             '<img src="/api/image/' + m.photo_id + '" loading="lazy" alt="' + m.title + '">' +
                             (isNewUpload(m) ? '<div class="mini-new">NEW</div>' : '') +
                             '<div class="mini-title">' + m.title + '</div>' +
-                            '<div class="mini-meta">👁 ' + (m.views || 0) + (timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : '') + '</div>' +
+                            '<div class="mini-meta"><span class="cstat cs-view"><i class="fa-solid fa-eye"></i> '  + (m.views || 0) + '</span>' + (m.likes ? ' <span class="cstat cs-like"><i class="fa-solid fa-heart"></i> ' + m.likes + '</span>' : '') + (timeAgo(m.created_at) ? ' • ' + timeAgo(m.created_at) : '') + '</div>' +
                             '</div>';
                     }).join('');
                     wrap.style.display = 'block';
@@ -8821,7 +11310,7 @@ async def web_ui(request: Request):
                     '</div>' +
                     '<div class="hist-body">' +
                     '<div class="hist-title">' + m.title + '</div>' +
-                    '<div class="hist-meta"><span>👁 ' + (m.views || 0) + (bnFullDate(m.created_at) ? ' • ' + bnFullDate(m.created_at) : '') + '</span><span class="hist-watch">Watch Now →</span></div>' +
+                    '<div class="hist-meta"><span><span class="cstat cs-view"><i class="fa-solid fa-eye"></i> ' + (m.views || 0) + '</span>' + (m.likes ? ' <span class="cstat cs-like"><i class="fa-solid fa-heart"></i> ' + m.likes + '</span>' : '') + (bnFullDate(m.created_at) ? ' • ' + bnFullDate(m.created_at) : '') + '</span><span class="hist-watch">Watch Now →</span></div>' +
                     '</div></div>';
             }
             function renderHistoryStrip() {
@@ -8859,18 +11348,11 @@ async def web_ui(request: Request):
             }
 
             // 📅 আসন্ন মুভি ক্যাটালগ + 🔔 অ্যালার্ট সিস্টেম
+            // 🚫 মালিকের নতুন নির্দেশ: হোমের "২টা আসন্ন মুভি — নতুন মুভি আসছে" অ্যালার্ট-ব্যানার বিরক্তকর —
+            // ব্যানার + এর লোডার (loadUpcomingBanner) পুরোপুরি ডিলিট; বাকি ক্যাটালগ-কোড থাকলেও ব্যানার আর আসবে না
             let myAlerts = [];
             let upcActiveFilter = 'all';
             async function loadMyAlerts() { try { const res = await fetch('/api/alerts/' + uid); myAlerts = await res.json(); } catch(e) { myAlerts = []; } }
-            async function loadUpcomingBanner() {
-                try {
-                    const res = await fetch('/api/upcoming');
-                    const rows = await res.json();
-                    window.__upcAll = rows || [];
-                    const b = document.getElementById('upcBanner');
-                    if (rows.length && b) { document.getElementById('upcBannerCount').innerText = rows.length + 'টা আসন্ন নতুন মুভি'; b.classList.add('show'); }
-                } catch(e) {}
-            }
             function openUpcModal() { document.getElementById('upcModal').style.display = 'flex'; loadUpcCatalog(); }
             /* 🆕 ইউনিফাইড আপকামিং ক্যাটালগ: অ্যাডমিন-যোগ করা মুভি + TMDB লাইভ আপকামিং — সব একসাথে,
                ভাষা-ভিত্তিক ক্যাটাগরি চিপে ফিল্টার (বাংলা/হিন্দি/তামিল/তেলেগু/মালয়ালম/কন্নড়/ইংরেজি/কোরিয়ান) */
@@ -9128,10 +11610,12 @@ async def web_ui(request: Request):
                 document.getElementById('freevipSub').innerText = 'আর মাত্র ' + (3 - _fp) + ' জন বন্ধুকে রেফার করলেই অটোমেটিক ১ দিনের ফ্রি VIP পাবেন! (প্রতি ৩ রেফারে ১ দিন)';
                 // 👑 Active-চিপ (মালিকের ৯ম রাউন্ড, স্ক্রিনশট-২): ইউজার যে প্ল্যান কিনেছে (vip_plan)
                 // সেই প্ল্যানের বাটনের জায়গায় সবুজ "✅ Active" দেখাবে — দামের বাটন নয়
-                document.getElementById('vipPlans').innerHTML = VIP_PLANS_JS.map(p => {
-                    const _act = coinState.vip && coinState.vip_plan === p[0];
-                    const _btn = _act ? '<span class="vip-active-chip">✅ Active</span>' : '<button class="vip-buy-btn" data-plan="' + p[0] + '" onclick="buyVipPlanBtn(this)">🪙 ' + p[2] + '</button>';
-                    return '<div class="vip-row"><div><div class="vip-plan-name">👑 ' + p[1] + '</div><div class="vip-plan-sub">সব অ্যাড-গেট স্কিপ — ১০০% অ্যাড-ফ্রি</div></div>' + _btn + '</div>';
+                // 👑 VIP-প্ল্যান এখন অ্যাডমিন প্যানেল থেকে কন্ট্রোল হয় (সার্ভার থেকে দাম আসে — ফলব্যাক হার্ডকোডেড লিস্ট)
+                const _vplist = (coinState.vip_plans && coinState.vip_plans.length) ? coinState.vip_plans : VIP_PLANS_JS.map(function(p) { return { key: p[0], name: p[1], price: p[2], days: parseInt(p[0], 10) || 1 }; });
+                document.getElementById('vipPlans').innerHTML = _vplist.map(function(p) {
+                    const _act = coinState.vip && coinState.vip_plan === String(p.key);
+                    const _btn = _act ? '<span class="vip-active-chip">✅ Active</span>' : '<button class="vip-buy-btn" data-plan="' + p.key + '" onclick="buyVipPlanBtn(this)">🪙 ' + p.price + '</button>';
+                    return '<div class="vip-row"><div><div class="vip-plan-name">👑 ' + (p.name || (p.days + ' দিন')) + '</div><div class="vip-plan-sub">সব অ্যাড-গেট স্কিপ — ১০০% অ্যাড-ফ্রি</div></div>' + _btn + '</div>';
                 }).join('');
             }
             // 🏷️ গ্লোবাল স্কোপেই থাকতে হবে — আগে ভুল করে renderCoinModal-এর ভিতরে বন্দি হয়ে গিয়েছিল,
@@ -9276,7 +11760,10 @@ async def web_ui(request: Request):
                     } catch(e) { if (attempt === 0) { await new Promise(function(r){ setTimeout(r, 1200); }); continue; } tg.showAlert('⚠️ সংযোগ সমস্যা — ইন্টারনেট চেক করে আবার চেষ্টা করুন।'); return; }
                 }
             }
-            document.getElementById('searchInput').addEventListener('focus', function() { document.querySelector('.nav-item:nth-child(2)').click(); setTimeout(function() { document.getElementById('searchInputMain').focus(); }, 100); });
+            // 🛠 সার্চ-ফিক্স (মালিকের রিপোর্ট): হোমের সার্চ-বক্সে ক্লিক করলে আগে .nav-item:nth-child(2) ক্লিক হতো —
+            // নেভ-অর্ডার Home/History/Search হওয়ার পর ২ নম্বর বাটন History! তাই সার্চ চাপলেই হিস্ট্রি খুলে যেত।
+            // এখন সরাসরি Search-বাটনের আইডি (navSearchBtn) ক্লিক হয় — সার্চ-পেজই খুলবে, সার্চ-ইনপুটসহ
+            document.getElementById('searchInput').addEventListener('focus', function() { const _sb = document.getElementById('navSearchBtn'); if (_sb) _sb.click(); setTimeout(function() { document.getElementById('searchInputMain').focus(); }, 100); });
             
 
             // 🔗 ডিপ-লিংক: ব্রডকাস্ট/লগ পোস্টের Watch Now বাটনে ?open=<movie_id> বা ?startapp=<movie_id> থাকে —
@@ -9325,6 +11812,14 @@ async def web_ui(request: Request):
             async function gateNextStep() {
                 let btn = document.getElementById('gateWatchBtn');
                 if (gateStep === 0) {
+                    /* 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): Watch Now গেট OFF হলে অ্যাড-পেজ দেখানো হবে না —
+                       Watch Now ক্লিকেই সরাসরি মুভি-পোস্টারে (সুইচ ON = বর্তমান নরমাল প্রসেস)।
+                       ব্রডকাস্ট/লগ-চ্যানেল পোস্টের Watch Now গেটও এই সুইচ মানবে। */
+                    if (adSettings.watch_gate === false) {
+                        closeModal('fileGateModal');
+                        if (gateMovie) { currentViewMovies = [gateMovie]; openDetail(0); }
+                        return;
+                    }
                     /* 🆕 ১৫শ রাউন্ড: হুবহু আগের (রিপো) ফ্লো — Watch Now চাপলেই সরাসরি অ্যাড-গেট; আগের
                        বাইপাস-সিস্টেম (টোস্ট + মোডাল খোলা) ফিরে এসেছে — সতর্ক-পেজ-স্টেপ বাদ */
                     // 🎯 টাইটেলে "18+" থাকলে অ্যাডাল্ট লিংক পুল, নাহলে নরমাল লিংক পুল
@@ -9347,7 +11842,11 @@ async def web_ui(request: Request):
                         // ⏱️ Watch Now গেটের নিজের টাইমার (প্যানেলের "Watch Now গেট টাইম", ডিফল্ট ৫ সেকেন্ড) —
                         // ডাউনলোড গেটের adSettings.ad_wait আর কখনো ওভাররাইট হবে না (দুই টাইমার সম্পূর্ণ আলাদা)
                         gateWaitSec = (typeof g.wait === 'number' && g.wait > 0) ? g.wait : 5;
-                        tg.openLink(g.link);
+                        /* 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার (মালিকের নতুন সিস্টেম): Watch Now গেটের লিংকও মিনি-অ্যাপের
+                           ভিতরেই খুলবে — কাউন্টডাউন শেষ হলে অটোমেটিক gateAutoVerify() (সরাসরি ফাইলের পেজ)।
+                           iframe আটকে গেলে ওভারলের "🌐 ব্রাউজারে খুলুন" ফলব্যাক — সেক্ষেত্রে নিচের
+                           adWasHidden/adAwayStart-বিকন হিসাব (gateTimer) আগের মতোই কাজ করবে। */
+                        inappAdOpenUI_(g.link, gateWaitSec, 'generic', function() { gateAutoVerify(); });
                         gateStep = 1;
                         // 🛡️ ডিপ-লিংক গেটেও বিকন ট্র্যাকিং চালু (visibility + blur) — সার্ভার আসল অ্যাড-টাইম পাবে
                         adStartTime = Date.now(); adAwayMs = 0; adAwayStart = null; adWasHidden = false;
@@ -9412,10 +11911,20 @@ async def web_ui(request: Request):
                     adSettings.ad_wait = Math.max(5, s.ad_wait || 10);
                     adSettings.active_link = s.active_link || '';
                     adSettings.active_adult_link = s.active_adult_link || '';
+                    adSettings.watch_gate = (s.watch_gate !== false);  /* 🆕 ৩০শ রাউন্ড: Watch Now গেট ON/OFF (মালিকের সুইচ) */
                     adSettings.series_per_page = Math.max(1, s.series_per_page || 10);  // 🎬 সিরিজ পেজিনেশন সেটিং (অ্যাডমিন সেট করেন)
                     adSettings.series_default_order = (s.series_default_order === 'new') ? 'new' : 'old';  // 🧭 ডাউনলোড লিস্টের ডিফল্ট ক্রম (অ্যাডমিন সেট করেন)
                     adSettings.combo_position = (s.combo_position === 'top') ? 'top' : 'bottom';  // 🎞 কম্বাইন্ড ফাইল সবার উপরে/নিচে (অ্যাডমিন সেট করেন)
                     adSettings.auto_flip_on_new = (s.auto_flip_on_new !== false);  // ⚡ নতুন EP-তে ২৪ ঘণ্টার অটো-উল্টানো (অ্যাডমিন চালু/বন্ধ করেন)
+                    // 🎨 অ্যাডমিন-প্যানেলের "কালার" ট্যাব: সেভ করা রং রানটাইমে সাথে সাথে প্রয়োগ —
+                    // পেজ ক্যাশ থাকলেও ৫ মিনিটের রিফ্রেশে নতুন রং বসে যায় (সার্ভার CSS-রুলই আসে, ক্লায়েন্টে বানাতে হয় না)
+                    try {
+                        let oldTc = document.getElementById('adminThemeColorsRuntime');
+                        if (s.theme_css) {
+                            if (!oldTc) { oldTc = document.createElement('style'); oldTc.id = 'adminThemeColorsRuntime'; document.head.appendChild(oldTc); }
+                            oldTc.textContent = s.theme_css;
+                        } else if (oldTc) { oldTc.remove(); }
+                    } catch(e) {}
                     // 🚫 মালিকের ১২শ রাউন্ড: ব্যানার সম্পূর্ণ বাদ — টপ-অ্যাড-বার/ফিড-ব্যানার কখনোই দেখাবে না
                     AD_BANNERS_ON = false;
                     let bar = document.getElementById('topAdBar'); if (bar) bar.style.display = 'none';
@@ -9424,23 +11933,49 @@ async def web_ui(request: Request):
             }
             
             // বুটস্ট্র্যাপ অর্ডার: আগে ডিপ-লিংক চেক (is_new ঠিক করার জন্য), তারপর ইউজার রেজিস্ট্রেশন ও লিস্ট লোড
-            (async function(){ updateTopAdBar(); applyCatMode(); await openFromDeepLink(); loadAdSettings(); recoverPendingGate(); recoverAdGatePend(); fetchUserInfo(); loadCoinPanel(); loadHomeMovies(1); loadFavorites(); loadTrending(); loadPinned(); loadMyAlerts(); loadUpcomingBanner(); loadHistory(); loadToday(); setInterval(loadAdSettings, 5*60*1000); })();
+            (async function(){ updateTopAdBar(); applyCatMode(); await openFromDeepLink(); loadAdSettings(); recoverPendingGate(); recoverAdGatePend(); fetchUserInfo(); loadCoinPanel(); loadHomeMovies(1); loadFavorites(); loadTrending(); loadPinned(); loadMyAlerts(); loadHistory(); loadToday(); setInterval(loadAdSettings, 5*60*1000); })();  // 🚫 loadUpcomingBanner বাদ (অ্যালার্ট-ব্যানার ডিলিট — মালিকের নির্দেশ)
         </script>
     </body></html>'''
     
-    html_code = html_code.replace("__DL_JSON__", dl_json)
-    html_code = html_code.replace("__ADL_JSON__", adl_json)
+    # 🔒🔒🔒 পেজ-ব্রেকার ফিক্স (মালিকের স্ক্রিনশট: "মুভি বক্স জগতে স্বাগতম" + স্পিনারে চিরকাল আটকে থাকা) 🔒🔒🔒
+    # কারণ: TADS/Monetag <script>-ট্যাগের ভেতরে </script> থাকে। ওই ট্যাগ JSON-হয়ে পেজের
+    # ইনলাইন <script>-ব্লকে (MINI_ADS_SRV) বসলে ব্রাউজারের HTML-পার্সার JS-স্ট্রিং বোঝে না —
+    # </script> দেখেই "স্ক্রিপ্ট শেষ" ভেবে ব্লকটা মাঝপথে বন্ধ করে দেয় → SyntaxError →
+    # পুরো অ্যাপ-JS (tg.init, welcome-hide টাইমার সহ) কোনোদিন চলেই নি → ওয়েলকাম-স্ক্রিন
+    # চিরকাল স্পিনার ঘোরায় → ইউজার অ্যাপে ঢুকতেই পারে না।
+    # সমাধান: ইনলাইন-JSON-এর সব '<' → '\u003c' — JS-স্ট্রিং-এর ভেতরে এটা হুবহু '<'-ই,
+    # কিন্তু HTML-পার্সার আর </script> চেনে না। পেজ আর কোনোদিন ভাঙবে না।
+    def _js_esc(s):
+        return str(s).replace("<", "\\u003c")
+    html_code = html_code.replace("__DL_JSON__", _js_esc(dl_json))
+    html_code = html_code.replace("__ADL_JSON__", _js_esc(adl_json))
+    # 🆕 মিনি-অ্যাড সার্ভার-কনফিগ: head-স্ক্রিপ্ট + MINI_ADS_SRV — ETag-এর আগেই বসে, তাই
+    # প্যানেলে স্ক্রিপ্ট/সুইচ/placement বদলালে হ্যাশ বদলায় → ইউজার অটো নতুন পেজ পায়
+    html_code = html_code.replace("__MINI_ADS_HEAD__", _mini_head)
+    html_code = html_code.replace("__MINI_ADS_CFG__", _js_esc(_mini_cfg_js))
     html_code = html_code.replace("__BOT_USERNAME__", BOT_USERNAME)
+    # 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজারের টপ-বারে বটের নাম (মনিটেগ-স্টাইল রেফারেন্সের সাইট-নামের জায়গায়)
+    html_code = html_code.replace("__BOT_NAME__", "Movie Box")
     # 🔒 সিকিউরিটি: আগে এখানে __BOT_TOKEN__-এ আসল বট-টোকেন পাবলিক HTML-এ বসে যেত
     # (যেকোনো ইউজার DevTools খুললেই টোকেন চুরি করতে পারত) — ক্লায়েন্ট-JS-এ টোকেনের কোনো ব্যবহারই নেই, তাই বাদ।
     html_code = html_code.replace("__BOT_USERNAME__", BOT_USERNAME)
     # 🚫 মালিকের ১২শ রাউন্ড: ব্যানার-অ্যাড সম্পূর্ণ বাদ — আর কোনো ব্যানার-JS ওয়েবসাইটে যায় না
     # (আগের __BANNERS_ON__/__BANNER_*__ রিপ্লেসগুলো বাদ; টোকেনগুলো HTML-তে আর নেই-ই)
-    # 💰 ফিড ব্যানার কনফিগ (JS দিয়ে iframe বানাতে)
-    html_code = html_code.replace("__AD300_CONF__", json.dumps(BANNER_300_CONF))
-    html_code = html_code.replace("__AD320_CONF__", json.dumps(BANNER_320_CONF))
-    html_code = html_code.replace("__ADULT_CONF__", json.dumps(BANNER_ADULT_CONF))
-    html_code = html_code.replace("__AD320_ADULT_CONF__", json.dumps(BANNER_320_ADULT_CONF))
+    # 💰 ফিড ব্যানার কনফিগ (JS দিয়ে iframe বানাতে) — সেফ-এস্কেপসহ (একই পেজ-ব্রেকার সুরক্ষা)
+    html_code = html_code.replace("__AD300_CONF__", _js_esc(json.dumps(BANNER_300_CONF)))
+    html_code = html_code.replace("__AD320_CONF__", _js_esc(json.dumps(BANNER_320_CONF)))
+    html_code = html_code.replace("__ADULT_CONF__", _js_esc(json.dumps(BANNER_ADULT_CONF)))
+    html_code = html_code.replace("__AD320_ADULT_CONF__", _js_esc(json.dumps(BANNER_320_ADULT_CONF)))
+    # 🎨 অ্যাডমিন-প্যানেলের "কালার" ট্যাব: সেভ করা রংগুলো <style> হিসেবে ঢোকানো —
+    # ETag এর আগে বসে, তাই রং বদলালেই হ্যাশ বদলায় → ইউজারের ক্যাশ অটো-রিফ্রেশ (হুবহু নতুন রং)।
+    try:
+        _tc = await get_theme_colors()
+        _tc_css = build_theme_color_css(_tc)
+        _tc_tag = ('<style id="adminThemeColors">/* 🎨 admin-panel color overrides */' + _tc_css + '</style>') if _tc_css else ''
+        html_code = html_code.replace("<!--__THEME_COLOR_CSS__-->", _tc_tag)
+    except Exception as _te:
+        print(f"⚠️ theme-color inject warning: {_te}")
+        html_code = html_code.replace("<!--__THEME_COLOR_CSS__-->", "")
     # 💰 ব্যান্ডউইথ-সেভ (ETag): কনটেন্টের হ্যাশ আঙুল-ছাপ। ১০ মিনিট পরে অ্যাপ খুললেও ব্রাউজার
     # শুধু জিজ্ঞেস করে "আগেরটা এখনো ভ্যালিড?" — বদলানো না হলে সার্ভার ফাঁকা 304 দেয়
     # (১২২KB পেজের বদলে ~০.৩KB)। অ্যাডমিন সেটিংস/লিংক বদলালে হ্যাশ বদলায় → অটো নতুন পেজ।
@@ -9520,7 +12055,9 @@ async def _gift_feed_items(limit: int = 8):
 async def api_coins(uid: int = 0, initData: str = ""):
     """💰 ব্যালেন্স + ডেইলি-বোনাস/বক্স কুলডাউন + রেফার-লিঙ্ক + লাইভ-ফিড একসাথে"""
     try:
-        real_uid = await _gate_uid_guard(initData)
+        # 🆕 প্রোফাইল-সিঙ্ক: মিনি-অ্যাপ খোলার সাথে সাথেই টেলিগ্রামের আসল ফুল-নেম + @username DB-তে ফ্রেশ হয় —
+        # অ্যাডমিন প্যানেলের সব লিস্টে (কয়েন/ম্যানেজমেন্ট/টপ-ভিউয়ার) সবার নাম+ইউজারনেম ঠিকঠাক দেখা যায়
+        real_uid, _pn, _pu = await sync_user_profile(initData)
         if real_uid and real_uid != uid: uid = real_uid  # ভেরিফায়েড আইডিই চূড়ান্ত
         if uid <= 0: return {"ok": False}
         user = await db.users.find_one({"user_id": uid})
@@ -9537,10 +12074,15 @@ async def api_coins(uid: int = 0, initData: str = ""):
         vip_until = user.get("vip_until")
         # 👑 মালিকের ৯ম রাউন্ড (স্ক্রিনশট-২): কোন প্ল্যান কিনেছে সেটা ট্র্যাক করে UI-তে "Active" দেখানোর জন্য
         vip_plan = user.get("vip_plan", "")
+        # 👑 VIP-প্ল্যানের দাম এখন অ্যাডমিন প্যানেল থেকে কন্ট্রোল হয় — মিনি-অ্যাপ সেটাই দেখাবে
+        _vps = await get_vip_plans()
+        vip_plans_list = [{"key": k, "days": int(v.get("days", 1)), "price": int(v.get("price", 0)), "name": v.get("name") or (str(v.get("days", 1)) + " দিন")}
+                          for k, v in sorted(_vps.items(), key=lambda kv: int(kv[1].get("days", 1)))]
         return {"ok": True, "coins": user.get("coins", 0),
                 "vip": _user_is_vip(user),
                 "vip_until": vip_until.isoformat() if vip_until else "",
                 "vip_plan": vip_plan,
+                "vip_plans": vip_plans_list,
                 "bonus_ready": bonus_cd == 0, "bonus_cd": bonus_cd,
                 "gift_ready": gift_cd == 0, "gift_cd": gift_cd,
                 "refer_count": user.get("refer_count", 0),
@@ -9554,7 +12096,7 @@ async def api_coins(uid: int = 0, initData: str = ""):
 async def api_coins_bonus(d: CoinsAuthModel):
     """🎁 ডেইলি বোনাস ক্লেইম: ২৪ ঘণ্টা পর পর +৫ কয়েন — অ্যাটমিক আপডেট (ডাবল-ক্লেইম অসম্ভব)"""
     try:
-        uid = await _gate_uid_guard(d.initData)
+        uid, _pn, _pu = await sync_user_profile(d.initData)  # 🆕 ফুল-নেম + @username ফ্রেশ রাখে
         if uid == 0: return {"ok": False, "msg": "auth"}
         now = datetime.datetime.utcnow()
         cutoff = now - datetime.timedelta(hours=DAILY_BONUS_CD_H)
@@ -9579,7 +12121,7 @@ async def api_giftbox_open(d: CoinsAuthModel):
     """🎁 মিষ্টি-গিফট-বক্স: ৩ বক্স থেকে ১টা — ওয়েটেড র‍্যান্ডম প্রাইজ (৯২% ৫–২০ কয়েন, ২৫+ কদাচিৎ);
     ৩ দিন পর পর খোলা যাবে (মালিকের নির্দেশ); প্রতিটা ওপেন লাইভ-ফিডে যায় (সবাই নাম দেখবে)"""
     try:
-        uid = await _gate_uid_guard(d.initData)
+        uid, _pn, _pu = await sync_user_profile(d.initData)  # 🆕 ফুল-নেম + @username ফ্রেশ রাখে
         if uid == 0: return {"ok": False, "msg": "auth"}
         u = await db.users.find_one({"user_id": uid})
         if not u:
@@ -9604,6 +12146,8 @@ async def api_giftbox_open(d: CoinsAuthModel):
         await db.users.update_one({"user_id": uid}, {"$inc": {"coins": won}})
         name = (u.get("first_name") or "একজন ইউজার")[:20]
         await db.gift_feed.insert_one({"uid": uid, "name": name, "coins": won, "ts": now})
+        # 📊 অ্যাডমিন-প্যানেলের 'কয়েন' ট্যাব: মিস্ট্রি বক্স কে খুললো + কত কয়েন জিতলো — ৭ দিনের রেকর্ড
+        await stat_event("giftbox", uid, detail="🎁 মিস্ট্রি বক্স খুলেছে", coins=won)
         # 🧹 ফিড ছোট রাখা — সর্বশেষ ৩০টার বাইরের রেকর্ড মুছে দিই
         try:
             feed_cnt = await db.gift_feed.count_documents({})
@@ -9618,14 +12162,17 @@ async def api_giftbox_open(d: CoinsAuthModel):
 
 @app.post("/api/vip/buy")
 async def api_vip_buy(d: CoinsAuthModel):
-    """👑 কয়েন দিয়ে VIP কেনা: ১দিন=৫০, ৩দিন=১৪০, ৭দিন=৩১০, ৩০দিন=১১০০ —
+    """👑 কয়েন দিয়ে VIP কেনা — দাম এখন অ্যাডমিন প্যানেলের VIP ট্যাব থেকে কন্ট্রোল করা যায় (settings → vip_plans);
     VIP = ১০০% অ্যাড-ফ্রি (গেট-বাইপাস JS+সার্ভার দুই দিকেই আগেই আছে); অ্যাটমিক কয়েন-কাট"""
     try:
-        uid = await _gate_uid_guard(d.initData)
+        uid, _pn, _pu = await sync_user_profile(d.initData)  # 🆕 ফুল-নেম + @username ফ্রেশ রাখে
         if uid == 0: return {"ok": False, "msg": "auth"}
         plan = str(d.plan or "")
-        if plan not in VIP_PLANS: return {"ok": False, "msg": "plan"}
-        days, price = VIP_PLANS[plan]
+        # 👑 অ্যাডমিন-সেট প্ল্যান/দাম (প্যানেলের VIP ট্যাব) — না পেলে ডিফল্ট ৫০/১৪০/৩১০/১১০০
+        _plans = await get_vip_plans()
+        if plan not in _plans: return {"ok": False, "msg": "plan"}
+        days = int(_plans[plan].get("days", 1))
+        price = int(_plans[plan].get("price", 0))
         u = await db.users.find_one({"user_id": uid})
         if not u: return {"ok": False, "msg": "nouser"}
         now = datetime.datetime.utcnow()
@@ -9745,6 +12292,7 @@ async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home
             # ফাইল আনলক চেক (👑 VIP = সব আনলকড; 🔓 ২৪-ঘণ্টা নিয়ম)
             f["is_unlocked"] = True if _list_vip else (f["id"] in unlocked_ids)
     await attach_series_tags(movies)  # 🏷️ NEW/END ট্যাগ রেসপন্সেই এমবেড (অতিরিক্ত রিকোয়েস্ট নেই)
+    await attach_likes_to(movies)  # ❤️ লাইক-কাউন্ট — কার্ডে 👁 ভিউয়ের পাশে ❤️ ব্যাজ (BD Viral Box-এর মতো)
     return {"movies": movies, "total_pages": total_pages}
 
 @app.get("/api/random")
@@ -9793,6 +12341,7 @@ async def get_single_movie(movie_id: str, uid: int = 0):
         m["auto_new_first"] = _auto_new_first(m.pop("new_ep_at", None))  # 🎞 নতুন EP-তে ২৪ ঘণ্টার অটো-উল্টানো ফ্ল্যাগ
         for f in m["files"]: f["is_unlocked"] = True if _single_vip else (f["id"] in unlocked_ids)
         await attach_series_tags([m])  # 🏷️ NEW/END ট্যাগ এমবেড
+        await attach_likes_to([m])  # ❤️ ডিপ-লিঙ্ক কার্ডে লাইক-কাউন্ট
         return {"movie": m, "is_new": is_new}
     except Exception as e:
         return {"movie": None, "is_new": False}
@@ -9817,13 +12366,22 @@ async def get_public_settings():
         combo_pos = "top" if str(combo_pos).lower() == "top" else "bottom"
         auto_flip = await get_setting("auto_flip_on_new", True)
         auto_flip = False if str(auto_flip).lower() in ("false", "0", "off", "no") else bool(auto_flip)
+        # 🎨 অ্যাডমিন-প্যানেলের "কালার" ট্যাব: সেভ করা রং-ওভাররাইড রানটাইমেও দিয়ে দেওয়া —
+        # ক্যাশড পেজেও ৫ মিনিটের অটো-রিফ্রেশে রং বদলে যায় (সার্ভ-টাইম <style> ইনজেকশনের সাথে জুটি)
+        try: _tcols = await get_theme_colors()
+        except Exception: _tcols = {}
+        try: _tcss = build_theme_color_css(_tcols)
+        except Exception: _tcss = ""
         return {"ad_count": ac, "ad_wait": aw, "banners": banners,
                 "series_per_page": sp,
                 "series_default_order": def_order, "combo_position": combo_pos, "auto_flip_on_new": auto_flip,
+                "theme_css": _tcss,
                 "active_link": (links[0] if links else ""), "active_adult_link": (alinks[0] if alinks else ""),
-                "has_normal": bool(links), "has_adult": bool(alinks)}
+                "has_normal": bool(links), "has_adult": bool(alinks),
+                # 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): Watch Now গেট ON/OFF — OFF হলে Watch Now ক্লিকে সরাসরি পোস্টার
+                "watch_gate": bool(await get_setting("watch_gate_enabled", True))}
     except:
-        return {"ad_count": 1, "ad_wait": 10, "banners": False, "series_per_page": 10, "series_default_order": "old", "combo_position": "bottom", "auto_flip_on_new": True, "active_link": "", "active_adult_link": "", "has_normal": False, "has_adult": False}
+        return {"ad_count": 1, "ad_wait": 10, "banners": False, "series_per_page": 10, "series_default_order": "old", "combo_position": "bottom", "auto_flip_on_new": True, "active_link": "", "active_adult_link": "", "has_normal": False, "has_adult": False, "watch_gate": True}
 
 # 🖼️ প্লেসহোল্ডার-পোস্টার (সার্ভার নিজেই সার্ভ করে — বাইরের সার্ভিস মরলেও পোস্টার আর কখনো ভাঙবে না;
 # আগে একটা বাইরের প্লেসহোল্ডার-সার্ভিসে রিডাইরেক্ট হতো — সেটা মরে যাওয়ায় কিছু পোস্টার ব্রোকেন দেখাত)
@@ -9935,22 +12493,45 @@ async def watch_wait_get() -> int:
     except Exception: ww = 5
     return ww
 
-async def pick_link_for_user(uid: int, adult: bool):
-    """🎲 সার্ভার-সাইড র‍্যান্ডম লিংক পিক — অ্যাপের directLinkNow-এর মতো: পুল থেকে র‍্যান্ডম,
-    কিন্তু এই ইউজারের সর্বশেষ সার্ভ করা লিংকটা পরপর দুইবার যাবে না। রিটার্ন: (লিংক, পুল-সাইজ)"""
-    key = "adult_direct_links" if adult else "direct_links"
-    cfg = await db.settings.find_one({"id": key})
-    links = (cfg or {}).get("links", []) or []
+async def pick_link_for_user(uid: int, adult: bool, pool_key: str = ""):
+    """🎲 মালিকের নতুন রোটেশন-নিয়ম (রিপোর্ট: "একটাই অ্যাড বারবার আসতেছে"):
+    **প্রতি-ইউজার ফুল-সাইকেল রোটেশন** — সাইকেলে একবার দেখা অ্যাড আবার আসবে না; পুলের সব
+    অ্যাড দেখা শেষ হলে নতুন সাইকেল শুরু (সাইকেল-সীমায় শেষ লিঙ্কটা বাদে — পরপর দুইবার না যায়)।
+    • র‍্যান্ডম অর্ডার: বাকি-থাকা লিঙ্কগুলো থেকে র‍্যান্ডম পিক — ঘুরতেই থাকে
+    • হিস্ট্রি users-ডকে পারসিস্টেন্ট (ad_seen.<pool>) — বট রিস্টার্ট হলেও সাইকেল অক্ষত
+    • pool_key: "" = নরমাল/অ্যাডাল্ট ডাইরেক্ট-লিঙ্ক পুল, "monetag" = মনিটেক লিঙ্ক-পুল
+    রিটার্ন: (লিঙ্ক, পুল-সাইজ)"""
+    if pool_key == "monetag":
+        # 🆕 মনিটেক লিঙ্ক-পুলও এখন একই রোটেশন-সিস্টেমে (আগে খাঁটি random.choice — একই অ্যাড বারবার)
+        cfg = await monetag_get_cfg()
+        links = [str(e.get("value")) for e in (cfg.get("entries") or [])
+                 if e.get("type") == "link" and str(e.get("value") or "").startswith(("http://", "https://"))]
+        hist_key = "monetag"
+    else:
+        skey = "adult_direct_links" if adult else "direct_links"
+        cfg = await db.settings.find_one({"id": skey})
+        links = (cfg or {}).get("links", []) or []
+        hist_key = "adult" if adult else "normal"
     if not links: return None, 0
-    last = None
+    seen = []
     try:
-        prev = await db.ad_gates.find_one({"uid": uid, "adult": adult, "link": {"$exists": True}},
-                                          sort=[("started_at", -1)])
-        if prev: last = prev.get("link")
+        u = await db.users.find_one({"user_id": uid}, {"ad_seen": 1})
+        seen = [s for s in ((u or {}).get("ad_seen") or {}).get(hist_key) or [] if s in links]
     except Exception:
-        pass
-    pool = [u for u in links if u != last] or list(links)
-    return random.choice(pool), len(links)
+        seen = []
+    last_served = seen[-1] if seen else None
+    remaining = [x for x in links if x not in seen]
+    if not remaining:
+        # 🔄 সাইকেল শেষ — পুলের সব অ্যাড দেখা হয়ে গেছে → নতুন সাইকেল;
+        # শেষ দেখা লিঙ্কটা প্রথম পিক থেকে বাদ (পরপর দুইবার একই অ্যাড না আসার নিয়ম)
+        seen = []
+        remaining = [x for x in links if x != last_served] or list(links)
+    link = random.choice(remaining)
+    try:
+        await db.users.update_one({"user_id": uid}, {"$set": {f"ad_seen.{hist_key}": (seen + [link])}})
+    except Exception:
+        pass  # হিস্ট্রি-রাইট ফেল হলেও গেট চলবে (আগের মতো র‍্যান্ডম আচরণ)
+    return link, len(links)
 
 async def _gate_uid_guard(init_data: str):
     """🪪 initData যাচাই — আসল টেলিগ্রাম ইউজার আইডি বের করে দেয়; ভুয়া হলে 0"""
@@ -9967,7 +12548,7 @@ async def ad_gate_start(d: GateStartModel):
     """🎬 গেট শুরু: সার্ভার র‍্যান্ডম লিংক ঠিক করে gate_id দেয় — ক্লায়েন্ট শুধু খুলবে,
     লিংক বদলানো/টাইমার চালানোর সুযোগ নেই। রিটার্ন: {gate_id, link, wait, count, pool}"""
     try:
-        uid = await _gate_uid_guard(d.initData)
+        uid, _pn, _pu = await sync_user_profile(d.initData)  # 🆕 ফুল-নেম + @username ফ্রেশ রাখে
         if uid == 0 or uid in banned_cache: return {"ok": False, "msg": "auth"}
         # 🚦 রেট-লিমিট: ঘণ্টায় সর্বোচ্চ ৬০টা গেট শুরু (স্প্যাম/ফার্মিং আটকাতে)
         hour_ago = datetime.datetime.utcnow() - datetime.timedelta(hours=1)
@@ -9993,12 +12574,10 @@ async def ad_gate_start(d: GateStartModel):
             # দুই পুলের লিঙ্কই ঘুরিয়ে ঘুরিয়ে যাবে; monetag-লিঙ্ক না থাকলে পিকার নিজেই নরমালে ফলব্যাক করে
             _eff_pool = "monetag" if random.random() < 0.5 else "normal"
         if _eff_pool == "monetag" and not d.adult:
-            mt_cfg = await monetag_get_cfg()
-            _mt_links = [str(e.get("value")) for e in (mt_cfg.get("entries") or [])
-                         if e.get("type") == "link" and str(e.get("value") or "").startswith(("http://", "https://"))]
-            if _mt_links:
-                link, pool_size = random.choice(_mt_links), len(_mt_links)
-            else:
+            # 🆕 মনিটেক লিঙ্ক-পুলও প্রতি-ইউজার ফুল-সাইকেল রোটেশনে (আগে খাঁটি random.choice);
+            # মনিটেক পুল খালি হলে নরমাল পুলে ফলব্যাক (আগের মতোই)
+            link, pool_size = await pick_link_for_user(uid, d.adult, pool_key="monetag")
+            if not link:
                 link, pool_size = await pick_link_for_user(uid, d.adult)
         else:
             link, pool_size = await pick_link_for_user(uid, d.adult)
@@ -10017,7 +12596,10 @@ async def ad_gate_start(d: GateStartModel):
         # 🆕 ১৪শ রাউন্ড: now_ms = গেট-স্টার্টের সার্ভার-ঘড়ি (unix ms) — ক্লায়েন্ট verify-তে elapsed_ms
         # ব্যাকআপ-হিসাব পাঠায় (রিলোড/bfcache-কেসেও অ্যাডে-কাটানো সময় গোনা হয়)
         return {"ok": True, "gate_id": gid_str, "link": link,
-                "wait": wait_used, "count": ac, "pool": pool_size, "now_ms": int(now.timestamp() * 1000)}
+                "wait": wait_used, "count": ac, "pool": pool_size, "now_ms": int(now.timestamp() * 1000),
+                # 🔴 ২৬শ রাউন্ড: লিঙ্কটা অ্যাডাল্ট-পুলের কি না — ক্লায়েন্ট এটা দেখেই অ্যাডাল্ট-লিঙ্ক
+                # সরাসরি ডিফল্ট ব্রাউজারে খোলে (১৮+ অ্যাড-পেজ মিনি-ব্রাউজারের iframe-এ রেন্ডার করে না)
+                "adult_link": bool(d.adult)}
     except Exception as e:
         print(f"ad_gate_start error: {e}")
         return {"ok": False, "msg": "error"}
@@ -10246,6 +12828,8 @@ async def admin_get_config(auth: bool = Depends(verify_admin)):
             "adcoin_daily": int(await get_setting("adcoin_daily", 3)),
             "adcoin_cooldown_h": int(await get_setting("adcoin_cooldown_h", 12)),
             "direct_ads_enabled": bool(await get_setting("direct_ads_enabled", True)),
+            # 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): Watch Now গেট ON/OFF — ডিফল্ট ON (নরমাল প্রসেস)
+            "watch_gate_enabled": bool(await get_setting("watch_gate_enabled", True)),
             # 🆕 সিস্টেম-টাইমার কন্ট্রোল — সব অ্যাডমিন প্যানেল থেকে বদলানো যায়
             "del_minutes": _dt_m, "bcast_hours": _bd_h, "start_card_sec": _sc, "req_del_sec": _rd,
             "monetag": await monetag_get_cfg()}
@@ -10261,6 +12845,8 @@ class AdminConfigModel(BaseModel):
     adcoin_daily: int | None = None
     adcoin_cooldown_h: int | None = None
     direct_ads_enabled: bool | None = None
+    # 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): Watch Now গেট ON/OFF
+    watch_gate_enabled: bool | None = None
     # 🆕 সিস্টেম-টাইমার (মালিকের নতুন নির্দেশ): ৩টা অটো-ডিলিট টাইমার প্যানেল থেকে কন্ট্রোল
     del_minutes: int | None = None        # ইউজার পাওয়া ফাইল কত মিনিট পরে অটো-ডিলিট (/settime-এর সাথে সিঙ্ক)
     bcast_hours: int | None = None        # ব্রডকাস্ট/লগ মেসেজ কত ঘণ্টা পরে অটো-ডিলিট (/setbcastdel-এর সাথে সিঙ্ক)
@@ -10293,6 +12879,10 @@ async def admin_set_config(d: AdminConfigModel, auth: bool = Depends(verify_admi
             await db.settings.update_one({"id": "adcoin_cooldown_h"}, {"$set": {"value": max(1, min(72, int(d.adcoin_cooldown_h)))}}, upsert=True)
         if d.direct_ads_enabled is not None:
             await db.settings.update_one({"id": "direct_ads_enabled"}, {"$set": {"value": bool(d.direct_ads_enabled)}}, upsert=True)
+        # 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): Watch Now গেট ON/OFF — OFF হলে Watch Now ক্লিকে ৫ সে-র অ্যাড-পেজ বাদ,
+        # ইউজার সরাসরি মুভি-পোস্টারে চলে যাবে (ডাউনলোড গেট অপরিবর্তিত থাকবে)
+        if d.watch_gate_enabled is not None:
+            await db.settings.update_one({"id": "watch_gate_enabled"}, {"$set": {"value": bool(d.watch_gate_enabled)}}, upsert=True)
         # 🆕 সিস্টেম-টাইমার: ইউজার-ফাইল ডিলিট (মিনিট) — বট-কমান্ড /settime এবং deliver_movie_file একই "del_time" কী পড়ে
         if d.del_minutes is not None:
             v = max(1, min(4320, int(d.del_minutes)))  # ১ মিনিট – ৭২ ঘণ্টা
@@ -10536,6 +13126,44 @@ def tg_user_from_init(init_data: str):
     except Exception:
         return 0, "User"
 
+# 🆕 মালিকের রিপোর্ট-ফিক্স (অ্যাডমিন প্যানেল): "ওদের টেলিগ্রামে যে ফুল-নেম দিচ্ছে সেটাই দেখাও, আর
+# যাদের ইউজারনেম সেট করা আছে — সবার ইউজারনেম দেখাও।" আগে নাম/ইউজারনেম শুধু /start-এ সেভ হত —
+# যে ইউজার পরে টেলিগ্রামে ইউজারনেম/নাম বদলায় বা মিনি-অ্যাপ দিয়েই ঢুকে (কোনো /start ছাড়াই)
+# কয়েন-সিস্টেম চালায়, তার আসল প্রোফাইল প্যানেলে পড়ত না। এখন initData-ভিত্তিক প্রতিটা কয়েন/
+# অ্যাড-গেট কলে প্রোফাইল-সিঙ্ক হয় — নাম বদলালে/ইউজারনেম সেট করলেই DB ফ্রেশ হয়ে যায়।
+def _init_tg_profile(init_data: str):
+    """🪪 initData থেকে ইউজারের আসল টেলিগ্রাম-প্রোফাইল: (uid, ফুল-নেম, username) — যাচাই ফেল হলে None"""
+    try:
+        parsed = dict(urllib.parse.parse_qsl(init_data or ""))
+        u = json.loads(parsed.get("user", "{}"))
+        uid = int(u.get("id") or 0)
+        if not uid: return None
+        _fn = str(u.get("first_name") or "").strip()
+        _ln = str(u.get("last_name") or "").strip()
+        full = (_fn + (" " + _ln if _ln else "")).strip() or "User"
+        uname = str(u.get("username") or "").strip().lstrip("@")
+        return uid, full, uname
+    except Exception:
+        return None
+
+async def sync_user_profile(init_data: str):
+    """🔄 টেলিগ্রাম-প্রোফাইল সিঙ্ক — ফুল-নেম আর @username DB-তে ফ্রেশ রাখে (বদলানো হলেই লেখে, প্রতি-কলে রাইট নয়)।
+    রিটার্ন: (uid, ফুল-নেম, username) — যাচাই ফেল হলে (0, '', '')"""
+    prof = _init_tg_profile(init_data)
+    if not prof or not validate_tg_data(init_data): return 0, "", ""
+    uid, full, uname = prof
+    try:
+        u = await db.users.find_one({"user_id": uid}, {"first_name": 1, "username": 1})
+        if not u:
+            await db.users.insert_one({"user_id": uid, "first_name": full, "username": uname,
+                                       "joined_at": datetime.datetime.utcnow(), "refer_count": 0, "coins": 0,
+                                       "vip_until": datetime.datetime.min, "started_once": True})
+        elif (u.get("first_name") or "") != full or (u.get("username") or "") != uname:
+            await db.users.update_one({"user_id": uid}, {"$set": {"first_name": full, "username": uname}})
+    except Exception as e:
+        print(f"profile sync error: {e}")
+    return uid, full, uname
+
 async def movie_title_by_id(movie_id: str):
     try:
         doc = await db.movies.find_one({"_id": ObjectId(movie_id)}, {"title": 1})
@@ -10577,6 +13205,34 @@ async def web_details(movie_id: str, uid: int = 0):
                 for f in m["files"]: f["is_unlocked"] = True
             else:
                 for f in m["files"]: f["is_unlocked"] = f["id"] in unlocked_ids
+            # ⏳ প্রতি-ফাইল আনলক-মেয়াদ (BD Viral Box-স্টাইল কাউন্টডাউন টাইমার): আনলক হওয়ার সময় + ২৪ ঘণ্টা
+            # (👑 VIP-ে টাইমার নেই — সবসময় আনলকড; টাইমস্ট্যাম্প না পেলে টাইমার দেখাবে না)
+            _vip_now = bool(_udoc.get("vip_until") and _udoc.get("vip_until") > datetime.datetime.utcnow())
+            _ttl = datetime.timedelta(hours=UNLOCK_TTL_HOURS)
+            _uf_at = _udoc.get("unlocked_files_at") or {}
+            _um_at = _udoc.get("unlocked_movies_at") or {}
+            _uu_at = {}
+            try:
+                async for _uu in db.user_unlocks.find({"user_id": uid}, {"movie_id": 1, "unlocked_at": 1}):
+                    _uu_at[str(_uu.get("movie_id") or "")] = _uu.get("unlocked_at")
+            except Exception:
+                _uu_at = {}
+            _mexp = 0
+            if not _vip_now and movie_id in _am:
+                _ts = _um_at.get(str(movie_id)) or _uu_at.get(str(movie_id))
+                if _ts:
+                    try: _mexp = int((_ts + _ttl).timestamp() * 1000)
+                    except Exception: _mexp = 0
+            if _mexp:
+                for _f in m["files"]:
+                    if _f.get("is_unlocked"): _f["unlock_exp"] = _mexp
+            else:
+                for _f in m["files"]:
+                    if not _f.get("is_unlocked") or _vip_now: continue
+                    _ts = _uf_at.get(str(_f["id"])) or _uu_at.get(str(_f["id"]))
+                    if _ts:
+                        try: _f["unlock_exp"] = int((_ts + _ttl).timestamp() * 1000)
+                        except Exception: pass
         await attach_series_tags([m])  # 🏷️ NEW/END ট্যাগ এমবেড
         title = m["_id"]
         ldoc = await db.movie_likes.find_one({"key": title})
@@ -10665,11 +13321,22 @@ async def unlock_status(d: MovieActionModel):
         # ১-২ তে শুধু প্রতি-কোয়ালিটি কয়েন (ads_unlock সুইচ থাকলে ম্যানুয়াল নিয়ম ফাইনাল)
         qcount = await db.movies.count_documents({"title": m.get("title")})
         cq = int(await get_setting("coin_per_quality", 10))
+        # ⏳ সব-কোয়ালিটি আনলকের মেয়াদ (মুভি-পেজের কাউন্টডাউন টাইমার) — মেয়াদ শেষে আবার লক
+        _uexp = 0
+        if not is_vip and unlocked:
+            try:
+                _ts = (u.get("unlocked_movies_at") or {}).get(str(d.movie_id))
+                if _ts is None:
+                    async for _uu in db.user_unlocks.find({"user_id": wuid, "movie_id": str(d.movie_id)}, {"unlocked_at": 1}):
+                        _ts = _uu.get("unlocked_at"); break
+                if _ts: _uexp = int((_ts + datetime.timedelta(hours=UNLOCK_TTL_HOURS)).timestamp() * 1000)
+            except Exception: _uexp = 0
         return {"ok": True, "unlocked": unlocked or is_vip, "vip": is_vip,
                 "n": int(aw.get("n", 0) or 0), "target": target,
                 "coins": u.get("coins", 0), "price": UNLOCK_COINS_PRICE,
                 "qcount": max(1, qcount), "all_price": cq * max(1, qcount),
-                "ads_allowed": _ads_allowed_for(m, qcount), "title": m.get("title", "")}
+                "ads_allowed": _ads_allowed_for(m, qcount), "title": m.get("title", ""),
+                "unlock_exp": _uexp}
     except Exception as e:
         print(f"unlock status error: {e}")
         return {"ok": False}
@@ -10679,7 +13346,7 @@ async def unlock_ad(d: MovieActionModel):
     """📺 একটা অ্যাড (১০ সেকেন্ড) দেখা শেষ → প্রগ্রেস +১; টার্গেট পূর্ণ হলে সব কোয়ালিটি পারমানেন্ট আনলক।
     সার্ভার-প্রহরী: পরপর দুই কাউন্টের ফাঁক ন্যূনতম ৯ সেকেন্ড (১০-সেকেন্ড নিয়ম কাটানো যাবে না)"""
     try:
-        wuid, _ = tg_user_from_init(d.initData)
+        wuid, _pn, _pu = await sync_user_profile(d.initData)  # 🪪 আনলক-লগে ফুল-নেম + @username ফ্রেশ রাখে
         if not wuid or not validate_tg_data(d.initData): return {"ok": False, "msg": "auth"}
         m = await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"ads_required": 1, "title": 1})
         if not m: return {"ok": False, "msg": "nomovie"}
@@ -10790,13 +13457,32 @@ async def stat_event(kind: str, uid: int = 0, detail: str = "", coins: int = 0):
     except Exception: pass
 
 async def monetag_get_cfg():
-    """📺 মনিটেক কনফিগ রিডার: {enabled: bool, entries: [{type:'code'|'link', value, added_at}]}"""
+    """📺 মনিটেক কনফিগ রিডার: {enabled, entries (নরমাল পুল), adult_entries (১৮+ পুল), mini_flow, tads_placement, tads_placement_adult}
+    🆕 mini_flow = মালিকের নতুন অ্যাড-ফ্লো টগল (ডাইরেক্ট-লিঙ্ক থেকে ফিরলে টেলিগ্রাম-মিনি অ্যাড → ক্লোজে ফাইল)
+    🆕 tads_placement = নরমাল-মুভির TADS Widget ID (Widget #14015 "Movie Box")
+    🆕 tads_placement_adult = ১৮+ মুভির TADS Widget ID (Widget #14016 "Movie Box Adult") — আলাদা পুল + আলাদা widget,
+    মালিকের হুকুম: "নরমালেরটা নরমালে চলবে, অ্যাডাল্টস এরটা অ্যাডাল্টস এ চলবে"""
     try:
         cfg = await db.settings.find_one({"id": "monetag_ads"})
-        if not cfg: return {"enabled": False, "entries": []}
-        return {"enabled": bool(cfg.get("enabled")), "entries": list(cfg.get("entries") or [])}
+        # 🆕 ২৮শ রাউন্ড: mini_flow-এর ডিফল্ট ON — মালিক সুইচ থেকে বন্ধ করলে তবেই False ধরা হবে
+        if not cfg: return {"enabled": False, "entries": [], "adult_entries": [], "mini_flow": True,
+                            "tads_placement": "", "tads_placement_adult": "",
+                            "sw_monetag": True, "sw_tads": True, "sw_tads_adult": True}
+        return {"enabled": bool(cfg.get("enabled")), "entries": list(cfg.get("entries") or []),
+                "adult_entries": list(cfg.get("adult_entries") or []),
+                "mini_flow": bool(cfg.get("mini_flow", True)),
+                "tads_placement": str(cfg.get("tads_placement") or ""),
+                "tads_placement_adult": str(cfg.get("tads_placement_adult") or ""),
+                # 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): প্রতি নেটওয়ার্কের আলাদা ON/OFF —
+                # sw_monetag = মনিটেক (SDK জোন + মনিটেক ডায়রেক্ট লিঙ্ক), sw_tads = TADS/টিএস নরমাল,
+                # sw_tads_adult = TADS/টিএস ১৮+। যেটা অফ, শুধু ওটাই আর চলবে না; সব অফ = মিনি-অ্যাড বন্ধ
+                "sw_monetag": bool(cfg.get("sw_monetag", True)),
+                "sw_tads": bool(cfg.get("sw_tads", True)),
+                "sw_tads_adult": bool(cfg.get("sw_tads_adult", True))}
     except Exception:
-        return {"enabled": False, "entries": []}
+        return {"enabled": False, "entries": [], "adult_entries": [], "mini_flow": True,
+                "tads_placement": "", "tads_placement_adult": "",
+                "sw_monetag": True, "sw_tads": True, "sw_tads_adult": True}
 
 def _monetag_script_tag(value: str) -> str:
     """মনিটেক কোড-এন্ট্রি থেকে SDK <script> ট্যাগ: মালিক পুরো ট্যাগ পেস্ট করলে হুবহু সেটাই,
@@ -10861,7 +13547,7 @@ async def unlock_file_status(d: MovieActionModel):
 async def unlock_file_coins(d: MovieActionModel):
     """🪙 প্রতি-কোয়ালিটি কয়েন-আনলক (অ্যাটমিক): coin_per_quality কাটে → unlocked_files-এ এই ফাইল"""
     try:
-        wuid, _ = tg_user_from_init(d.initData)
+        wuid, _pn, _pu = await sync_user_profile(d.initData)  # 🪪 আনলক-লগে ফুল-নেম + @username ফ্রেশ রাখে
         if not wuid or not validate_tg_data(d.initData): return {"ok": False, "msg": "auth"}
         _fm = await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"title": 1})
         if not _fm: return {"ok": False, "msg": "nomovie"}
@@ -10890,7 +13576,7 @@ async def unlock_file_ad(d: FileAdModel):
     • kind='direct' → /api/ad/start (flow=file_unlock) এর ভেরিফাইড গেট লাগবেই — ১০ সেকেন্ড
       away-টাইম সার্ভার-যাচাই (বিকন-হিসাব), টাইমার-চালাকি কাজ করবে না"""
     try:
-        wuid, _ = tg_user_from_init(d.initData)
+        wuid, _pn, _pu = await sync_user_profile(d.initData)  # 🪪 আনলক-লগে ফুল-নেম + @username ফ্রেশ রাখে
         if not wuid or not validate_tg_data(d.initData): return {"ok": False, "msg": "auth"}
         _fm = await db.movies.find_one({"_id": ObjectId(d.movie_id)}, {"title": 1})
         if not _fm: return {"ok": False, "msg": "nomovie"}
@@ -10965,28 +13651,118 @@ async def unlock_share_claim(d: MovieActionModel):
     except Exception as e:
         print(f"share claim error: {e}"); return {"ok": False}
 
+@app.post("/api/web/ads/monetag/diag")
+async def web_monetag_diag(d: dict = Body(...)):
+    """🩺 মনিটেক-ডায়াগনস্টিক রিপোর্ট (মালিকের "মনিটেক অ্যাড আসতেছে না" সমস্যার স্থায়ী-সমাধান):
+    মিনি-অ্যাপ থেকে ফেল-কারণ এখানে আসে — ad_ok / sdk_missing / sdk_script_error / ad_not_seen /
+    no_entries — stat_events (kind=mt_diag)-এ সেভ, প্যানেলের মনিটেক-কার্ডে গত ২৪ ঘণ্টার গোনা দেখা যাবে"""
+    try:
+        _init = str(d.get("initData") or "")
+        wuid, _ = tg_user_from_init(_init)
+        if not wuid or not validate_tg_data(_init): return {"ok": False}
+        reason = str(d.get("reason") or "").strip()[:40] or "unknown"
+        await stat_event("mt_diag", wuid, detail=reason)
+        return {"ok": True}
+    except Exception as e:
+        print(f"monetag diag error: {e}"); return {"ok": False}
+
 @app.post("/api/web/ads/monetag")
 async def web_monetag_ads(d: dict = Body(...)):
     """📺 মিনি-অ্যাপের মনিটেক-গেট কনফিগ: চালু কি না + SDK script-ট্যাগগুলো (কোড-এন্ট্রি) +
-    ডাইরেক্ট লিঙ্কগুলো — JS রোটেশনে র‍্যান্ডমলি যেকোনো একটা চালায়"""
+    ডাইরেক্ট লিঙ্কগুলো — JS রোটেশনে র‍্যান্ডমলি যেকোনো একটা চালায়
+    🆕 নতুন অ্যাড-ফ্লো: 'scripts' = জেনেরিক MiniApp অ্যাড-স্ক্রিপ্ট (Monetag SDK ছাড়া — যেমন
+    w.tads.me widget) — ওভারলে-মোডালে চালানো হয়; 'mini_flow' = মালিকের ON/OFF টগল"""
     try:
         _init = str(d.get("initData") or "")
         wuid, _ = tg_user_from_init(_init)
         if not wuid or not validate_tg_data(_init): return {"ok": False}
         cfg = await monetag_get_cfg()
-        codes, links = [], []
+        # 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): প্রতি নেটওয়ার্কের আলাদা ON/OFF — মনিটেক / TADS-নরমাল / TADS-১৮+।
+        # সুইচ OFF হলে ওই নেটওয়ার্কের এন্ট্রি মিনি-অ্যাপে আর যাবেই না (অন্য নেটওয়ার্ক নিজের সুইচ মেনে চলবে;
+        # তিনটাই অফ করলে মিনি-অ্যাড কিছুই চলবে না)। অজানা/অন্য জেনেরিক স্ক্রিপ্ট মাস্টার-সুইচ (enabled) মানে।
+        _sw_mt = bool(cfg.get("sw_monetag", True))
+        _sw_td = bool(cfg.get("sw_tads", True))
+        _sw_tda = bool(cfg.get("sw_tads_adult", True))
+        def _sw_script_ok(_tag: str, _adult: bool) -> bool:
+            _l = str(_tag or "").lower()
+            if "tads.me" in _l: return _sw_tda if _adult else _sw_td
+            if "monetag" in _l or "fpyf8.top" in _l or "sdk.js" in _l: return _sw_mt
+            return True
+        codes, scripts, links = [], [], []
         for e in (cfg.get("entries") or []):
             if e.get("type") == "code":
+                if not _sw_mt: continue  # 🆕 মনিটেক-সুইচ OFF → SDK জোন বাদ
                 tag = _monetag_script_tag(e.get("value") or "")
                 zm = re.search(r"show_(\d+)", tag)
                 if zm: codes.append({"zone": zm.group(1), "tag": tag})
+                elif "<script" in str(tag).lower() and _sw_script_ok(tag, False): scripts.append(tag)  # 🆕 জেনেরিক স্ক্রিপ্ট (tads ইত্যাদি)
             elif e.get("type") == "link":
+                if not _sw_mt: continue  # 🆕 মনিটেক-সুইচ OFF → মনিটেক ডায়রেক্ট লিঙ্ক বাদ
                 v = str(e.get("value") or "").strip()
                 if v.startswith(("http://", "https://")): links.append(v)
-        return {"ok": True, "enabled": bool(cfg.get("enabled")), "codes": codes, "links": links,
-                "direct_enabled": bool(await get_setting("direct_ads_enabled", True))}
+        # 🔞 ৩৩শ রাউন্ড (মালিকের হুকুম — "১৮+ থেকে মনিটেক টোটালি উঠাই ফেলো"): ১৮+ পুলে এখন শুধু TADS —
+        # মনিটেক জোন/লিঙ্ক কিছুই মিনি-অ্যাপে যাবে না (মনিটেক ১৮+ কনটেন্ট সাপোর্ট করে না — অ্যাকাউন্ট-রিস্ক);
+        # ascripts = শুধু tads.me widget-স্ক্রিপ্ট, তাও ১৮+ TADS-সুইচ (sw_tads_adult) মেনে
+        acodes, ascripts = [], []
+        for e in (cfg.get("adult_entries") or []):
+            if e.get("type") == "code":
+                tag = _monetag_script_tag(e.get("value") or "")
+                if "tads.me" not in str(tag).lower(): continue  # মনিটেক/অন্য যেকোনো স্ক্রিপ্ট — ১৮+ তে বাদ
+                if not _sw_tda: continue
+                if "<script" in str(tag).lower(): ascripts.append(tag)
+        return {"ok": True, "enabled": bool(cfg.get("enabled")), "codes": codes, "scripts": scripts, "links": links,
+                # 🔞 ৩৩শ রাউন্ড: ১৮+ এ মনিটেক নেই — শুধু TADS-স্ক্রিপ্ট + Adult Placement ID (জোন/লিঙ্ক-পুল বাদ)
+                "adult_codes": [], "adult_scripts": ascripts,
+                "tads_placement_adult": str(cfg.get("tads_placement_adult") or ""),
+                "mini_flow": bool(cfg.get("mini_flow")),  # 🆕 নতুন অ্যাড-ফ্লো টগল (মালিকের প্যানেল-সুইচ)
+                "tads_placement": str(cfg.get("tads_placement") or ""),  # 🆕 TADS Widget placement (fullscreen-অ্যাডের জন্য)
+                # 🆕 ৩০শ রাউন্ড: প্রতি নেটওয়ার্কের আলাদা ON/OFF সুইচ-স্টেট — মিনি-অ্যাপ JS-ও দ্বিতীয় প্রহরী হিসেবে মানবে
+                "sw_monetag": bool(cfg.get("sw_monetag", True)),
+                "sw_tads": bool(cfg.get("sw_tads", True)),
+                "sw_tads_adult": bool(cfg.get("sw_tads_adult", True)),
+                "direct_enabled": bool(await get_setting("direct_ads_enabled", True)),
+                "open_mode": str(await get_setting("ad_link_open_mode", "auto")),
+                # 🔴 ২৭শ রাউন্ড: ১৮+ অ্যাডের নিজস্ব সুইচ (auto = মিনি-ব্রাউজার সিস্টেমে, external = ডিফল্ট ব্রাউজারে)
+                "adult_open_mode": str(await get_setting("adult_open_mode", "auto"))}
     except Exception as e:
         print(f"monetag ads error: {e}"); return {"ok": False}
+
+@app.post("/api/ads/next")
+async def ads_next(d: dict = Body(...)):
+    """🎲 ৩২শ রাউন্ড (মালিকের হুকুম — "ডায়রেক্ট লিঙ্ক + মাত্র ১টা মিনি-অ্যাড, রোটেশনে; সেম অ্যাড বারবার নয়"):
+    প্রতি ইউজারের 'সর্বশেষ কোন নেটওয়ার্কের অ্যাড দেখেছে' সার্ভার মনে রাখে (users collection — রিলোডেও হারায় না):
+    • নরমাল মুভি: ডায়রেক্ট লিঙ্ক থেকে ফিরলে মাত্র ১টা মিনি-অ্যাড — শেষবার মনিটেক দেখে থাকলে এবার TADS,
+      শেষবার TADS দেখে থাকলে এবার মনিটেক (প্রথমবার = মনিটেক)। order-এর ২য় এন্ট্রি = শুধু ফলব্যাক
+      (১ম স্লটের অ্যাড আসলেই না চললে)। যেটা আসলেই চলল, মিনি-অ্যাপ mode='report'-এ জানাবে —
+      সার্ভার সেটাই সেভ করবে (আসল অ্যাডের হিসাব, অনুমান নয়)।
+    • ১৮+ মুভি: শুধুই TADS (১৮+) — মনিটেক ১৮+ কনটেন্ট সাপোর্ট করে না, রিস্ক এড়াতে পুরোপুরি বাদ (৩২শ রাউন্ড)।
+    • mode='monetag' (মনিটেক-রিওয়ার্ডেড সবে চলেছে) → শুধু TADS স্লট; mode='report' → played সেভ।
+    ফেল হলে {"ok": False} — মিনি-অ্যাপ তখন আগের র‍্যান্ডম-পুল নিয়মে চলবে (কেউ আটকাবে না)।"""
+    try:
+        _init = str(d.get("initData") or "")
+        wuid, _ = tg_user_from_init(_init)
+        if not wuid or not validate_tg_data(_init): return {"ok": False}
+        adult = bool(d.get("adult"))
+        _mode = str(d.get("mode") or "file")
+        if _mode == "report":
+            # 🎲 মিনি-অ্যাপ জানালো আসলে কোন নেটওয়ার্কের অ্যাড চলল — সেটাই 'শেষ দেখা অ্যাড' হিসেবে সেভ
+            played = str(d.get("played") or "")
+            if played in ("monetag", "tads"):
+                await db.users.update_one({"user_id": wuid}, {"$set": {"ad_first_net": played}}, upsert=True)
+            return {"ok": True}
+        if adult:
+            # 🔞 ৩২শ রাউন্ড (মালিকের হুকুম): ১৮+ এ মনিটেক একেবারেই নয় (সাপোর্ট নেই — অ্যাকাউন্ট-রিস্ক) — শুধু TADS
+            return {"ok": True, "adult": True, "order": ["tads"]}
+        if _mode == "monetag":
+            # মনিটেক-রিওয়ার্ডেড সবেমাত্র চলেছে → এরপর শুধু TADS স্লট (মনিটেক ডাবল হবে না)
+            return {"ok": True, "adult": False, "order": ["tads"]}
+        u = await db.users.find_one({"user_id": wuid}, {"ad_first_net": 1})
+        last = (u or {}).get("ad_first_net") or "tads"
+        nxt = "monetag" if last == "tads" else "tads"
+        # 🎯 মাত্র ১টা অ্যাড: শেষবার যেটা দেখেছে তার বিপরীতটা এবার; ২য় এন্ট্রি = ফলব্যাক-মাত্র
+        return {"ok": True, "adult": False, "order": [nxt, last]}
+    except Exception as e:
+        print(f"ads/next error: {e}"); return {"ok": False}
 
 async def _adcoin_state(uid: int):
     """💰 বিজ্ঞাপন-দেখে-কয়েন স্টেট: reward / দিনের লিমিট / আজকের কাউন্ট / কুলডাউন হিসাব"""
@@ -11029,7 +13805,7 @@ async def coins_adcollect(d: dict = Body(...)):
     মনিটেক rewarded হলে SDK-প্রমিস-ই প্রমাণ; ডাইরেক্ট লিঙ্ক হলে verified গেট (১০ সে) লাগবে।"""
     try:
         _init = str(d.get("initData") or "")
-        wuid, _ = tg_user_from_init(_init)
+        wuid, _pn, _pu = await sync_user_profile(_init)  # 🆕 ফুল-নেম + @username ফ্রেশ রাখে
         if not wuid or not validate_tg_data(_init): return {"ok": False, "msg": "auth"}
         if str(d.get("kind") or "monetag") == "direct":
             try: gid = ObjectId(str(d.get("gate_id") or ""))
@@ -11065,9 +13841,29 @@ class MonetagModel(BaseModel):
 
 @app.get("/api/admin/monetag")
 async def admin_monetag_get(auth: bool = Depends(verify_admin)):
-    """📺 অ্যাডমিন: মনিটেক কনফিগ (সুইচ + সব এন্ট্রি)"""
+    """📺 অ্যাডমিন: মনিটেক কনফিগ (সুইচ + সব এন্ট্রি + অ্যাড-লিঙ্ক খোলার-জায়গা + 🩺 ডায়াগনস্টিক)"""
     cfg = await monetag_get_cfg()
-    return {"ok": True, **cfg}
+    diag: dict = {}
+    try:
+        since = datetime.datetime.utcnow() - datetime.timedelta(hours=24)
+        rows = await db.stat_events.aggregate([
+            {"$match": {"kind": "mt_diag", "at": {"$gte": since}}},
+            {"$group": {"_id": "$detail", "n": {"$sum": 1}}}
+        ]).to_list(30)
+        for r in rows: diag[str(r["_id"])] = int(r.get("n") or 0)
+    except Exception:
+        diag = {}
+    return {"ok": True, **cfg, "open_mode": str(await get_setting("ad_link_open_mode", "auto")),
+            # 🔴 ২৭শ রাউন্ড: ১৮+ অ্যাডের নিজস্ব সুইচ-স্টেটও প্যানেলে যায়
+            "adult_open_mode": str(await get_setting("adult_open_mode", "auto")), "diag": diag,
+            # 🆕 নতুন অ্যাড-ফ্লো টগল (মালিকের স্ক্রিনশট-নির্দেশ): ডাইরেক্ট-লিঙ্ক থেকে ফিরলে টেলিগ্রাম-মিনি অ্যাড
+            "mini_flow": bool(cfg.get("mini_flow")),
+            # 🆕 TADS Widget placement ID (fullscreen-অ্যাড নেটিভ চালাতে লাগে)
+            "tads_placement": str(cfg.get("tads_placement") or ""),
+            # 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): প্রতি নেটওয়ার্কের আলাদা ON/OFF — মনিটেক / TADS-নরমাল / TADS-১৮+
+            "sw_monetag": bool(cfg.get("sw_monetag", True)),
+            "sw_tads": bool(cfg.get("sw_tads", True)),
+            "sw_tads_adult": bool(cfg.get("sw_tads_adult", True))}
 
 @app.post("/api/admin/monetag")
 async def admin_monetag(d: MonetagModel, auth: bool = Depends(verify_admin)):
@@ -11085,9 +13881,66 @@ async def admin_monetag(d: MonetagModel, auth: bool = Depends(verify_admin)):
             await db.settings.update_one({"id": "monetag_ads"}, {"$addToSet": {"entries": {"type": "link", "value": v, "added_at": datetime.datetime.utcnow()}}}, upsert=True)
         elif d.action == "del":
             await db.settings.update_one({"id": "monetag_ads"}, {"$pull": {"entries": {"value": d.value}}}, upsert=True)
+        # 🔞 ৩৩শ রাউন্ড (মালিকের হুকুম): ১৮+ পুলে এখন শুধু TADS — মনিটেক স্ক্রিপ্ট/লিঙ্ক ঢুকতে পারবেই না
+        # (মনিটেক ১৮+ কনটেন্ট সাপোর্ট করে না — অ্যাকাউন্ট-রিস্ক); ১৮+ ডায়রেক্ট লিঙ্ক আলাদা পুল-কার্ডে যায়
+        elif d.action == "add_code_adult":
+            v = (d.value or "").strip()
+            if "<script" not in v.lower() or "tads.me" not in v.lower():
+                return {"ok": False, "msg": "১৮+ পুলে শুধু TADS widget-স্ক্রিপ্ট যাবে — মনিটেক ১৮+ সাপোর্ট করে না"}
+            await db.settings.update_one({"id": "monetag_ads"}, {"$addToSet": {"adult_entries": {"type": "code", "value": v, "added_at": datetime.datetime.utcnow()}}}, upsert=True)
+        elif d.action == "add_link_adult":
+            return {"ok": False, "msg": "১৮+ তে মনিটেক লিঙ্ক চলবে না — লিঙ্কটা 'অ্যাডাল্ট ডাইরেক্ট লিংক পুল'-এ দিন"}
+        elif d.action == "del_adult":
+            await db.settings.update_one({"id": "monetag_ads"}, {"$pull": {"adult_entries": {"value": d.value}}}, upsert=True)
+        elif d.action == "set_open_mode":
+            # 🌐 মালিকের ইমপ্রেশন-টগল: "auto" = ডিফল্ট — ডিভাইস বুঝে (Android → মিনি-ব্রাউজার;
+            # iPhone/Mac/পিসি → বাইরের ব্রাউজার), "inapp" = সবসময় মিনি-ব্রাউজারে,
+            # "external" = সবসময় Chrome/ডিফল্ট ব্রাউজারে — কাউন্টডাউন/অটো-ভেরিফাই দুই মোডেই ওভারলেতেই চলে
+            v = (d.value or "").strip()
+            if v not in ("auto", "inapp", "external"): return {"ok": False, "msg": "bad_mode"}
+            await db.settings.update_one({"id": "ad_link_open_mode"}, {"$set": {"value": v}}, upsert=True)
+        elif d.action == "set_adult_open_mode":
+            # 🔴 ২৭শ রাউন্ড (মালিকের হুকুম): ১৮+ অ্যাডের নিজস্ব ON/OFF সুইচ —
+            # "auto" (ON) = মিনি-ব্রাউজার সিস্টেমে (ডিভাইস বুঝে: Android ভেতরে, iPhone/Mac/পিসি বাইরে);
+            # "external" (OFF) = সরাসরি ডিফল্ট ব্রাউজারে; "inapp" = জবরদস্তি ভেতরে (ভবিষ্যতের অপশন)
+            v = (d.value or "").strip()
+            if v not in ("auto", "inapp", "external"): return {"ok": False, "msg": "bad_mode"}
+            await db.settings.update_one({"id": "adult_open_mode"}, {"$set": {"value": v}}, upsert=True)
+        elif d.action == "set_mini_flow" and d.enabled is not None:
+            # 🆕 মালিকের নতুন অ্যাড-ফ্লো কন্ট্রোল-প্যানেল:
+            #   ON  → ১) ডাইরেক্ট-লিঙ্ক থেকে ফিরে এলে টেলিগ্রাম-মিনি অ্যাড চলবে (র‍্যান্ডম স্ক্রিপ্ট),
+            #            ক্লোজ (✕) করলেই ইউজার ফাইল পাবে;
+            #         ২) মনিটেক/টেলিগ্রাম-মিনি অ্যাড শেষ হলে পরের মিনি-অ্যাড-স্ক্রিপ্টও চলবে, তারপর ফাইল।
+            #   OFF → আগের নরমাল প্রসেস (ডাইরেক্ট-লিঙ্ক থেকে ফিরলেই ফাইল, অতিরিক্ত অ্যাড নেই)
+            await db.settings.update_one({"id": "monetag_ads"}, {"$set": {"mini_flow": bool(d.enabled)}}, upsert=True)
+        elif d.action == "set_sw_monetag" and d.enabled is not None:
+            # 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): মনিটেক মিনি-অ্যাড (SDK জোন + মনিটেক ডায়রেক্ট লিঙ্ক) ON/OFF —
+            # OFF হলে মনিটেকের কোনো মিনি-অ্যাড আর চলবে না; বাকি নেটওয়ার্ক (TADS) নিজের সুইচ মেনে চলবে
+            await db.settings.update_one({"id": "monetag_ads"}, {"$set": {"sw_monetag": bool(d.enabled)}}, upsert=True)
+        elif d.action == "set_sw_tads" and d.enabled is not None:
+            # 🆕 TADS (টিএস) মিনি-অ্যাড নরমাল মুভির জন্য ON/OFF — OFF হলে নরমাল মুভিতে TADS আর চলবে না
+            # (মনিটেক চালু থাকলে নরমাল মুভিতে মনিটেকই চলবে)
+            await db.settings.update_one({"id": "monetag_ads"}, {"$set": {"sw_tads": bool(d.enabled)}}, upsert=True)
+        elif d.action == "set_sw_tads_adult" and d.enabled is not None:
+            # 🆕 TADS (টিএস) মিনি-অ্যাড ১৮+ মুভির জন্য ON/OFF — OFF হলে ১৮+ মুভিতে TADS আর চলবে না
+            await db.settings.update_one({"id": "monetag_ads"}, {"$set": {"sw_tads_adult": bool(d.enabled)}}, upsert=True)
+        elif d.action == "set_tads_placement":
+            # 🆕 TADS Widget placement ID — TADS ক্যাবিনেট → Monetization → Widgets →
+            # widget বানালে যে আইডি মেলে সেটা এখানে সেভ; tads.ads.init({placement: ID})-তে লাগে।
+            # খালি দিলে TADS-স্ক্রিপ্ট তবুও head-এ চলে (signed open জমবে) — শুধু অ্যাড-প্লে স্কিপ হবে।
+            v = str(d.value or "").strip()[:40]
+            await db.settings.update_one({"id": "monetag_ads"}, {"$set": {"tads_placement": v}}, upsert=True)
+        elif d.action == "set_tads_placement_adult":
+            # 🆕 ২৯শ রাউন্ড: ১৮+ মুভির আলাদা TADS Widget ID (Movie Box Adult #14016) —
+            # ১৮+ মুভির অ্যাডে tads.ads.init({placement: এই ID}) চলবে; নরমাল মুভি উপরের ID-ই ব্যবহার করে
+            v = str(d.value or "").strip()[:40]
+            await db.settings.update_one({"id": "monetag_ads"}, {"$set": {"tads_placement_adult": v}}, upsert=True)
         else: return {"ok": False, "msg": "bad_action"}
         cfg = await monetag_get_cfg()
-        return {"ok": True, **cfg}
+        return {"ok": True, **cfg, "open_mode": str(await get_setting("ad_link_open_mode", "auto")),
+                "adult_open_mode": str(await get_setting("adult_open_mode", "auto")),
+                "mini_flow": bool(cfg.get("mini_flow")),
+                "tads_placement": str(cfg.get("tads_placement") or "")}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
 
@@ -11145,6 +13998,35 @@ async def admin_activity(w: int = 7, auth: bool = Depends(verify_admin)):
         return {"ok": True, "w": w, "groups": groups}
     except Exception as e:
         return {"ok": False, "msg": str(e), "groups": {}}
+
+# 🆕 মালিকের নতুন 'কয়েন' ট্যাব — কয়েনের যত সিস্টেম আছে সবগুলোর রেকর্ড এক জায়গায়:
+#   • ডেইলি চেক-ইন — শেষ ২৪ ঘণ্টা (১ দিনের লিস্ট, প্রতিদিন নিজে নিজে রিফ্রেশ) — উপরে
+#   • VIP কেনা — শেষ ৭ দিন (৭ দিন পর নিজে নিজে রিফ্রেশ/অটো-ক্লিন) — নিচে
+#   • মিস্ট্রি বক্স — কে খুললো + কত কয়েন পেলো (শেষ ৭ দিন)
+#   • অ্যাড দেখে কয়েন (২৪ ঘণ্টা) + কয়েন-খরচ/আনলক (৭ দিন)
+# প্রতিটা রেকর্ডে ইউজারের ফুল-নেম + @username (stat_events-এর স্ন্যাপশট) থাকে।
+@app.get("/api/admin/coins")
+async def admin_coins(auth: bool = Depends(verify_admin)):
+    try:
+        now = datetime.datetime.utcnow()
+        _h24 = now - datetime.timedelta(hours=24)
+        _d7 = now - datetime.timedelta(days=7)
+
+        async def _rows(kinds, since, limit=200):
+            rs = await db.stat_events.find({"kind": {"$in": kinds}, "at": {"$gte": since}}).sort("at", -1).limit(limit).to_list(limit)
+            return [{"uid": r.get("uid"), "name": r.get("name") or "User", "username": r.get("username") or "",
+                     "detail": r.get("detail") or "", "coins": r.get("coins") or 0,
+                     "at": (r.get("at").isoformat() if r.get("at") else "")} for r in rs]
+
+        return {"ok": True,
+                "bonus": await _rows(["daily_bonus"], _h24),          # 📅 ১ দিনের লিস্ট (উপরে)
+                "vip": await _rows(["vip_buy"], _d7),                 # 👑 ৭ দিনের লিস্ট (নিচে)
+                "gift": await _rows(["giftbox"], _d7),                # 🎁 মিস্ট্রি বক্স — ৭ দিন
+                "adcoin": await _rows(["adcoin"], _h24),              # 📺 অ্যাড দেখে কয়েন — ২৪ ঘণ্টা
+                "spend": await _rows(["coin_unlock_all", "coin_unlock_file"], _d7),  # 🪙 কয়েন-খরচ — ৭ দিন
+                }
+    except Exception as e:
+        return {"ok": False, "msg": str(e), "bonus": [], "vip": [], "gift": [], "adcoin": [], "spend": []}
 
 # ==========================================
 # 📖 মালিকের ১০ম রাউন্ড — AI গল্প-রিভিউ ("গল্পটা কেমন?"):
@@ -11326,18 +14208,18 @@ async def web_view(d: MovieActionModel):
         if not movie: return {"ok": False, "counted": False}
         now = datetime.datetime.utcnow()
         day = now.strftime("%Y-%m-%d")
-        counted = False
+        # 🛠 ৩৬শ রাউন্ড (মালিকের হুকুম): পোস্টারে প্রতি ক্লিকেই ১ ভিউ — ১ ইউজার×১ দিনের ডিডুপ
+        #    আর নেই। movie_views লগ থাকছে শুধু প্যানেলের "আজকের ইউনিক ভিউ"-স্ট্যাটের জন্য।
+        counted = True
         try:
-            res = await db.movie_views.update_one(
+            await db.movie_views.update_one(
                 {"uid": wuid, "movie_id": d.movie_id, "day": day},
                 {"$setOnInsert": {"uid": wuid, "movie_id": d.movie_id, "day": day, "created_at": now}},
                 upsert=True)
-            counted = res.upserted_id is not None  # নতুন ইনসার্ট হলেই কেবল ১ ভিউ বসবে
         except Exception:
-            counted = False  # আজকের ভিউ আগেই নেওয়া হয়েছে (ডুপ্লিকেট/রেস) → কাউন্ট হবে না
-        if counted:
-            try: await db.movies.update_one({"_id": ObjectId(d.movie_id)}, {"$inc": {"views": 1}})
-            except Exception: pass
+            pass
+        try: await db.movies.update_one({"_id": ObjectId(d.movie_id)}, {"$inc": {"views": 1}})
+        except Exception: pass
         # 🕒 দেখার হিস্ট্রি (নতুন ফিচার): পোস্ট খুললেই ইউজারের হিস্ট্রিতে উঠবে — মিনি-অ্যাপের History ট্যাব/হোম-স্ট্রিপ এটা থেকেই আসে
         try:
             await db.view_history.update_one(
@@ -11484,6 +14366,7 @@ async def get_today_movies():
         for m in movies:
             m["is_adult"] = is_adult_movie(m)
             m["files"] = sort_series_files(m["files"])
+        await attach_likes_to(movies)  # ❤️ আজকের আপলোড স্ট্রিপেও লাইক-ব্যাজ
         return JSONResponse(content=jsonable_encoder(movies), headers={"X-Total-Count": str(total_today)})
     except Exception:
         return []
@@ -11531,6 +14414,7 @@ async def web_get_history(uid: int):
                 m["unlocked"] = bool(_unl_ids and any(str(f.get("id")) in _unl_ids for f in (m.get("files") or [])))
             except Exception:
                 m["unlocked"] = False
+        await attach_likes_to(movies)  # ❤️ হিস্ট্রি-কার্ডে লাইক-ব্যাজ
         return movies
     except Exception:
         return []
@@ -11925,7 +14809,10 @@ async def admin_schedule_list(auth: bool = Depends(verify_admin)):
                   "action": s.get("action", "bcast"), "minutes": s.get("minutes", 30),
                   "status": s.get("status"), "admin_name": s.get("admin_name", "Admin"),
                   "created_at": s.get("created_at"), "publish_at": s.get("publish_at"),
-                  "published_at": s.get("published_at"), "remaining_sec": None}
+                  "published_at": s.get("published_at"), "remaining_sec": None,
+                  "log_ok": s.get("log_ok"),  # 🆕 লগ-পোস্ট ফল — প্যানেলে ⚠️ ব্যর্থ-ব্যাজ দেখাতে
+                  "log_err": s.get("log_err"),  # 🆕 ফেল-এরর — প্যানেলে সমাধান-ইঙ্গিতসহ দেখাবে
+                  "log_attempts": int(s.get("log_attempts") or 0)}  # 🆕 রিট্রাই-গোনা
             if s.get("status") == "waiting":
                 pa = s.get("publish_at")
                 if pa:
@@ -11936,6 +14823,32 @@ async def admin_schedule_list(auth: bool = Depends(verify_admin)):
         return {"ok": True, "items": out}
     except Exception as e:
         return {"ok": False, "msg": str(e), "items": []}
+
+@app.post("/api/admin/schedule/logretry")
+async def admin_schedule_logretry(d: dict = Body(...), auth: bool = Depends(verify_admin)):
+    """🔁 ফেলড লগ-পোস্টের ম্যানুয়াল রিট্রাই (মালিকের "শিডিউল ব্যর্থ হচ্ছে — বারবার লগে পোস্ট হচ্ছে না" ফিক্স):
+    প্যানেলের শিডিউল-ট্যাবে লাল ⚠️ ব্যাজওয়ালা আইটেমে '🔁 লগ আবার' চাপলে সাথে সাথে আবার চেষ্টা হবে;
+    অটো-রিট্রাই ওয়ার্কারও (schedule_log_retry_worker) প্রতি ৫ মিনিটে নিজে নিজে চেষ্টা করতে থাকে।"""
+    try:
+        sid = str(d.get("id") or "")
+        if not sid: return {"ok": False, "msg": "bad_input"}
+        doc = await db.scheduled_posts.find_one({"_id": ObjectId(sid), "status": "published"})
+        if not doc: return {"ok": False, "msg": "not_found"}
+        if doc.get("log_ok") is not False: return {"ok": True, "log_ok": True, "msg": "already_ok"}
+        _ok, _err = await send_log_post(doc.get("data") or {}, doc.get("selected_cats") or [], str(doc.get("movie_id") or "") or None)
+        _now = datetime.datetime.utcnow()
+        await db.scheduled_posts.update_one({"_id": doc["_id"]}, {"$set": {
+            "log_ok": bool(_ok), "log_err": (None if _ok else str(_err or "unknown")[:300]),
+            "log_next_try": (None if _ok else _now + datetime.timedelta(minutes=5)),
+            "log_fixed_at": (_now if _ok else None),
+            "log_attempts": int(doc.get("log_attempts") or 0) + 1}})
+        if _ok:
+            try: await bot.send_message(int(doc.get("admin_id") or OWNER_ID),
+                f"✅ <b>লগ-পোস্ট এখন সফল!</b>\n\n🎬 <b>{doc.get('title') or 'মুভি'}</b> — লগ-চ্যানেলে পোস্ট হয়ে গেছে।", parse_mode="HTML")
+            except Exception: pass
+        return {"ok": True, "log_ok": bool(_ok), "err": (None if _ok else str(_err or "")), "hint": (None if _ok else _log_err_hint(str(_err or "")))}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
 
 @app.post("/api/admin/schedule/update")
 async def admin_schedule_update(d: dict = Body(...), auth: bool = Depends(verify_admin)):
@@ -12078,13 +14991,47 @@ async def notify_alert_users(title, movie_id=None):
         return 0
 
 async def init_bot_commands():
-    """📋 ইউজার-কমান্ড মেনু (মালিকের ৯ম রাউন্ড, স্ক্রিনশট-৩): বটের মেনু-বাটনে ইউজার-কমান্ড দেখাবে —
-    /start + /refer (রেফার-প্যানেল)। অ্যাডমিন-কমান্ড ইচ্ছা করে বাদ — ইউজাররা দেখবে না; তালিকা পরে বাড়ানো যাবে।"""
+    """📋 ইউজার-কমান্ড মেনু (মালিকের নতুন নির্দেশ): বটের মেনু-বাটনে সব কমান্ড দেখাবে —
+    /start + /refer সবার আগে, তারপর বাকি সব কমান্ড (পাশে বাংলায় কাজ লেখা)।
+    ⚠️ এই লিস্টটা BotFather (/setcommands)-এ পেস্ট করার লিস্টের সাথে হুবহু মিলে — এভাবেই
+    বট প্রতি রিস্টার্টে মেনু রি-সেট করে, তাই BotFather-এ কী বসালেন না কেন মুছে যাবে না।
+    🛡️ অ্যাডমিন-কমান্ডগুলো মেনুতে দেখা গেলেও শুধু অ্যাডমিন চালাতে পারবে — সাধারণ ইউজার লিখলে হ্যান্ডলার নিঃশব্দে ইগনোর করে।"""
     await bot.set_my_commands([
-        types.BotCommand(command="start", description="🚀 বট চালু করুন"),
-        types.BotCommand(command="refer", description="👥 রেফার লিঙ্ক — কয়েন জিতুন"),
+        types.BotCommand(command="start", description="🚀 বট চালু করুন — মুভি সার্চ ও ডাউনলোড"),
+        types.BotCommand(command="refer", description="👥 রেফার লিঙ্ক কপি করুন — বন্ধু নিয়ে কয়েন জিতুন"),
+        types.BotCommand(command="stats", description="📊 মোট ইউজার, VIP ইউজার ও মুভির সংখ্যা দেখুন"),
+        types.BotCommand(command="ban", description="🚫 ইউজার ব্যান করুন — লিখুন /ban USER_ID"),
+        types.BotCommand(command="unban", description="✅ ব্যান করা ইউজার ছাড়ুন — লিখুন /unban USER_ID"),
+        types.BotCommand(command="cancel", description="❌ চলমান যেকোনো প্রসেস বাতিল করুন"),
+        types.BotCommand(command="skip", description="⏭️ আপলোডের পোস্টার-ধাপ ছেড়ে এগিয়ে যান"),
+        types.BotCommand(command="delmovie", description="🗑️ মুভির নাম লিখে মুভি ডিলিট করুন — /delmovie নাম"),
+        types.BotCommand(command="addvip", description="💎 ইউজারকে ভিআইপি দিন — /addvip USER_ID দিন"),
+        types.BotCommand(command="addupcoming", description="🌟 আপকামিং মুভি যোগ করুন (পোস্টার → নাম → তারিখ)"),
+        types.BotCommand(command="newphoto", description="📸 ছবি পাঠিয়ে পোস্টার File ID বানিয়ে নিন"),
+        types.BotCommand(command="qualitychange", description="🔧 ভুল ফাইল রিপ্লেস — টাইটেল দিন → ফাইল দিন → কোড নিন"),
+        types.BotCommand(command="settag", description="🏷️ সিরিজে NEW/END ট্যাগ বসান — /settag সিরিজের নাম"),
+        types.BotCommand(command="protect", description="🔒 ফরোয়ার্ড প্রোটেকশন চালু/বন্ধ করুন"),
+        types.BotCommand(command="settime", description="⏰ মুভি অটো-ডিলিট টাইম সেট করুন — /settime 60"),
+        types.BotCommand(command="setadcount", description="🎯 প্রতি আনলকে কতগুলো অ্যাড দেখাবে — /setadcount 2"),
+        types.BotCommand(command="addlink", description="🔗 সাধারণ অ্যাড ডাইরেক্ট লিঙ্ক যোগ করুন — /addlink url"),
+        types.BotCommand(command="addadultlink", description="🔞 ১৮+ অ্যাড ডাইরেক্ট লিঙ্ক যোগ করুন — /addadultlink url"),
+        types.BotCommand(command="dellink", description="🗑️ অ্যাড জোনের লিঙ্ক ডিলিট করুন — /dellink url"),
+        types.BotCommand(command="ads", description="💰 সব অ্যাড সেটিংস ও লিঙ্ক লিস্ট দেখুন"),
+        types.BotCommand(command="setadwait", description="⏱️ ডাউনলোড গেটের অপেক্ষার সেকেন্ড — /setadwait 10"),
+        types.BotCommand(command="setwatchwait", description="🎬 Watch Now গেটের অপেক্ষার সেকেন্ড — /setwatchwait 5"),
+        types.BotCommand(command="watchgate", description="🎬 Watch Now গেট ON/OFF — /watchgate off"),
+        types.BotCommand(command="swmonetag", description="📺 মনিটেক মিনি-অ্যাড ON/OFF — /swmonetag off"),
+        types.BotCommand(command="swtads", description="🎯 TADS মিনি-অ্যাড (নরমাল) ON/OFF — /swtads off"),
+        types.BotCommand(command="swtadsadult", description="🎯 TADS মিনি-অ্যাড (১৮+) ON/OFF — /swtadsadult off"),
+        types.BotCommand(command="setbcastdel", description="📢 ব্রডকাস্ট অটো-ডিলিট ঘণ্টা — /setbcastdel 72"),
+        types.BotCommand(command="settg", description="📣 টেলিগ্রাম চ্যানেল লিঙ্ক সেট করুন — /settg url"),
+        types.BotCommand(command="setlogchannel", description="📺 লগ চ্যানেল সেট করুন — ফরোয়ার্ডে রিপ্লাই দিন"),
+        types.BotCommand(command="testlog", description="🧪 লগ চ্যানেলে টেস্ট পোস্ট দিয়ে চেক করুন"),
+        types.BotCommand(command="setseriespage", description="📄 সিরিজে প্রতি পেজে কত এপিসোড — /setseriespage 10"),
+        types.BotCommand(command="setcontact", description="🎧 অ্যাপের হেল্প-বাটনের ইউজারনেম — /setcontact @user"),
+        types.BotCommand(command="contactinfo", description="🎧 বর্তমান অ্যাডমিন কন্টাক্ট দেখুন"),
     ])
-    print("✅ ইউজার-কমান্ড মেনু সেট হয়েছে (/start, /refer)")
+    print("✅ ইউজার-কমান্ড মেনু সেট হয়েছে (start + refer + সব অ্যাডমিন কমান্ড)")
 
 # ==========================================
 # 11. Main Application Startup
@@ -12092,7 +15039,7 @@ async def init_bot_commands():
 async def start():
     # 🛡️ বুট ক্র্যাশ-প্রুফ: ডাটাবেজ/কনফিগ লোডে কোনো ভুল হলেও বট মরবে না — লগে কারণ দেখাবে,
     # বট উঠে যাবে আর /start সহ সব কমান্ড কাজ করবে (আগে এই ধাপে এরর হলে পুরো বট বন্ধ হয়ে যেত)
-    for _name, _coro in (("db-init", init_db()), ("admins", load_admins()), ("banned", load_banned_users()), ("ads-seed", seed_default_ads()), ("log-channel", load_log_channel()), ("cmd-menu", init_bot_commands())):
+    for _name, _coro in (("db-init", init_db()), ("admins", load_admins()), ("banned", load_banned_users()), ("ads-seed", seed_default_ads()), ("log-channel", load_log_channel()), ("cmd-menu", init_bot_commands()), ("likes-backfill", backfill_movie_likes())):
         try: await _coro
         except Exception as e: print(f"⚠️ Startup step '{_name}' failed — বট তবুও চলবে: {e}")
     port = int(os.getenv("PORT", 8000))
