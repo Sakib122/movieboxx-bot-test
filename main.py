@@ -5412,7 +5412,8 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     '<td>' + (m.quality || 'N/A') + '</td><td>' + (m.categories || []).join(', ') + '</td>' +
                     '<td><span class="badge b-blue"><i class="fa-solid fa-eye"></i> ' + (m.views || 0) + '</span></td>' +
                     '<td><span class="badge b-green"><i class="fa-solid fa-download"></i> ' + (m.clicks || 0) + '</span></td>' +
-                    '<td><button class="btn btn-ghost btn-mini" onclick="openEditModal(\'' + m._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-pen"></i> এডিট</button>' +
+                    '<td><button class="btn btn-ghost btn-mini" onclick="remindMovie(\'' + m._id + '\')" style="margin-right:6px; color:#22d3ee; border-color:rgba(34,211,238,.4);">🔔 রিমাইন্ডার</button>' +
+                    '<button class="btn btn-ghost btn-mini" onclick="openEditModal(\'' + m._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-pen"></i> এডিট</button>' +
                     '<button class="btn btn-ghost btn-mini" data-pin="' + encodeURIComponent(m.title || '') + '" onclick="togglePin(this)" style="margin-right:6px;">📌</button>' +
                     '<button class="btn btn-del btn-mini" onclick="deleteMovie(\'' + m._id + '\')"><i class="fa-solid fa-trash"></i></button></td></tr>').join('');
                 markPinnedRows(); }
@@ -5462,6 +5463,14 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             async function deleteMovie(id) { if (!confirm('এই ফাইল মুছবেন?')) return;
                 try { const res = await fetch('/api/admin/movie/' + id, { method: 'DELETE' }); const d = await res.json();
                     if (d.ok) { const r = document.getElementById('row-' + id); if (r) r.remove(); allMovies = allMovies.filter(m => m._id !== id); document.getElementById('movieTotal').innerText = allMovies.length; fetchStats(); showToast('🗑️ মুছে ফেলা হয়েছে', true); } } catch(e) {} }
+            /* ═══ 🔔 রিমাইন্ডার (মালিকের নতুন নির্দেশ): মুভি-লিস্টের যেকোনো মুভি লক চ্যানেলে আবার পোস্ট ═══
+               ইনঅ্যাকটিভ-ট্যাবের 🟢 Active-এর সেম ইঞ্জিন (এক টাইটেল = এক রি-পোস্ট, সব পার্টের কোয়ালিটি একত্রে)।
+               ২ দিন আগে আপলোড হওয়া ভালো-চলা মুভিও মনের ইচ্ছামতো রিমাইন্ড করা যাবে — পোস্টার + Watch Now
+               সহ লক-চ্যানেল-পোস্ট (ব্রডকাস্ট নয়), ইউজারদের কাছে নতুন আপলোডের মতোই দেখাবে। */
+            async function remindMovie(id) { const mv = allMovies.find(x => x._id === id); const t = mv ? (mv.title || 'মুভি') : 'মুভি';
+                if (!confirm('🔔 "' + t + '" লক চ্যানেলে আবার পোস্ট (রিমাইন্ডার) করবেন?\n(পোস্টার + Watch Now সহ নতুন আপলোডের মতো — ব্রডকাস্ট যাবে না)')) return;
+                try { const res = await fetch('/api/admin/inactive', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ action: 'activate', movieId: id, title: t }) });
+                    const d = await res.json(); showToast((d.ok ? '✅ ' : '❌ ') + (d.msg || ''), d.ok); } catch(e) { showToast('❌ এরর', false); } }
             // 🏷️ ট্যাগ সিলেক্টর (নতুন ফিচার): Edit মোডালে NEW/END বেছে Save চাপলে পুরো সিরিজে প্রয়োগ
             let currentEditTag = '';
             function pickTag(tag, btnEl) {
@@ -15043,22 +15052,30 @@ async def web_get_saved(uid: int):
 @app.get("/api/movies/today")
 async def get_today_movies():
     # 🆕 আজ (UTC দিনের শুরু থেকে) আপলোড হওয়া মুভি — টাইটেল-গ্রুপ করা, 🔞 অ্যাডাল্ট বাদ
-    try:
-        # 🆕 আজকের আপলোড = বাংলাদেশ (UTC+6) ক্যালেন্ডার-ডে — ৭ তারিখে আপলোড হলে ৭ তারিখ শেষ না হওয়া পর্যন্ত
-        # "আজকের আপলোড"-এই থাকবে, ৮ তারিখ (BD সময়) হলেই অটো সরে যাবে। আগের ২৪-ঘণ্টা-রোলিং লজিক বদলানো হয়েছে
-        # (মালিকের নির্দেশ: "১৩ ঘণ্টা হলেও আজকের তারিখে আপলোড হলে থাকবে")
-        bd_now = datetime.datetime.utcnow() + datetime.timedelta(hours=6)
-        today_start = bd_now.replace(hour=0, minute=0, second=0, microsecond=0) - datetime.timedelta(hours=6)
-        pipeline = [
-            {"$match": {"created_at": {"$gte": today_start}, "$nor": ADULT_MATCH_OR}}, {"$sort": {"created_at": -1}},
+    # 🛠 মালিকের "আজকের আপলোড সেকশন আসছে না" ফিক্স (২ ধাপ):
+    # ① আজকের BD-দিনে (ভোররাতে) এখনো আপলোড না থাকলে সেকশন সম্পূর্ণ গায়েব হয়ে যেত — এখন ফলব্যাক:
+    #    BD-দিনে আপলোড থাকলে সেটাই দেখাবে (আগের নিয়ম অক্ষত), খালি হলে শেষ ২৪ ঘণ্টার আপলোড দেখায় —
+    #    গতকাল সন্ধ্যায় আপলোড করা মুভিও ভোররাতের ভিজিটর দেখতে পাবে, সেকশন আর হঠাৎ উবে যাবে না
+    # ② এরর হলে আর চুপচাপ [] গিলে ফেলা হয় না — লগে প্রিন্ট হবে (প্রোডাকশনে সমস্যা অদৃশ্য থাকত না)
+    def _today_pipeline(since):
+        return [
+            {"$match": {"created_at": {"$gte": since}, "$nor": ADULT_MATCH_OR}}, {"$sort": {"created_at": -1}},
             {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
             {"$sort": {"created_at": -1}},
             {"$addFields": {"title": "$_id"}}
         ]
+    try:
+        # 🆕 আজকের আপলোড = বাংলাদেশ (UTC+6) ক্যালেন্ডার-ডে — ৭ তারিখে আপলোড হলে ৭ তারিখ শেষ না হওয়া পর্যন্ত
+        # "আজকের আপলোড"-এই থাকবে, ৮ তারিখ (BD সময়) হলেই অটো সরে যাবে (মালিকের নির্দেশ অক্ষত)
+        bd_now = datetime.datetime.utcnow() + datetime.timedelta(hours=6)
+        today_start = bd_now.replace(hour=0, minute=0, second=0, microsecond=0) - datetime.timedelta(hours=6)
+        movies = await db.movies.aggregate(_today_pipeline(today_start)).to_list(None)
+        if not movies:
+            # 😴 ফলব্যাক: আজকের BD-দিনে এখনো কিছু আপলোড হয়নি → শেষ ২৪ ঘণ্টার আপলোড (সেকশন সবসময় জীবিত)
+            movies = await db.movies.aggregate(_today_pipeline(datetime.datetime.utcnow() - datetime.timedelta(hours=24))).to_list(None)
         # 🆕 মালিকের নির্দেশ: "আজকের আপলোড"-এর পাশে আজ কয়টা আপলোড হলো সেটার ছোট কাউন্ট-ব্যাজ
         #    (আপকামিং ক্যাটালগের কাউন্ট-চিপের মতো) — মোট টাইটেল-গ্রুপ সংখ্যা X-Total-Count হেডারে যায়,
         #    লিস্টের শুরু ৩০টা দেখানো হয় (আগের $limit 30-এর বদলে পুরোটা গুনে স্লাইস করা হয়)
-        movies = await db.movies.aggregate(pipeline).to_list(None)
         total_today = len(movies)
         movies = movies[:30]
         for m in movies:
@@ -15066,7 +15083,9 @@ async def get_today_movies():
             m["files"] = sort_series_files(m["files"])
         await attach_likes_to(movies)  # ❤️ আজকের আপলোড স্ট্রিপেও লাইক-ব্যাজ
         return JSONResponse(content=jsonable_encoder(movies), headers={"X-Total-Count": str(total_today)})
-    except Exception:
+    except Exception as e:
+        # 🚨 আগে এখানে যেকোনো এরর চুপচাপ [] হয়ে যেত — সেকশন কেন গায়েব বোঝার উপায় ছিল না; এখন লগে ধরা পড়বে
+        print(f"⚠️ /api/movies/today error: {type(e).__name__}: {e}")
         return []
 
 @app.get("/api/search/suggest")
