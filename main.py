@@ -245,6 +245,10 @@ client = AsyncIOMotorClient(MONGO_URL)
 db = client['movie_database']
 
 admin_cache = set([OWNER_ID]) 
+# 👥 মাল্টি-অ্যাডমিন সিস্টেম (মালিকের নতুন নির্দেশ): user_id → "owner"/"admin" রোল-ম্যাপ।
+# admin_cache (উপরে) সব অ্যাডমিন+ওনারের আইডি ধরে — সেটা দিয়েই সব ফিচারের অ্যাক্সেস-চেক হয়
+# (ওনার আর অ্যাডমিন দুজনেই সব কিছু করতে পারে); admin_roles শুধু প্যানেল/লিস্টে রোল দেখাতে লাগে।
+admin_roles = {}
 banned_cache = set() 
 
 CATEGORIES = ["Bangla", "Bangla Dubbed", "Hindi Dubbed", "English", "K-Drama", "Anime", "Horror", "Web Series", "Adult Content"]
@@ -290,10 +294,142 @@ class AdminStates(StatesGroup):
 # 3. Database Initialization & Caching
 # ==========================================
 async def load_admins():
+    # 👥 মাল্টি-অ্যাডমিন: env ADMIN_ID = রুট-ওনার (সবসময় থাকে), db.admins-এ বাকি সব ওনার/অ্যাডমিন
+    # (অ্যাডমিন প্যানেলের "অ্যাডমিন" ট্যাব / /addadmin দিয়ে যোগ হয়; রিস্টার্টেও সব থাকে)।
     admin_cache.clear()
+    admin_roles.clear()
     admin_cache.add(OWNER_ID)
+    if OWNER_ID: admin_roles[OWNER_ID] = "owner"
     async for admin in db.admins.find():
         admin_cache.add(admin["user_id"])
+        admin_roles[admin["user_id"]] = admin.get("role") if admin.get("role") in ("owner", "admin") else "admin"
+
+# ==========================================
+# 👥 মাল্টি-অ্যাডমিন কোর (অ্যাডমিন প্যানেলের "অ্যাডমিন" ট্যাব + /admins /addadmin /addowner /deladmin কমান্ড — সবাই এই কোর ব্যবহার করে)
+# ওনার ও অ্যাডমিন — দুজনেই সম্পূর্ণ অ্যাক্সেস (মুভি পোস্ট, ব্রডকাস্ট, রিকোয়েস্ট, সেটিংস — সব); পার্থক্য শুধু রোল-ব্যাজ।
+# 🛡️ অ্যাকাউন্ট-ডিলিট সেফটি: মালিকের টেলিগ্রাম অ্যাকাউন্ট হঠাৎ ডিলিট/ব্যান হলেও অন্য অ্যাডমিন/ওনার সব অ্যাক্সেস পায় —
+#     প্যানেল থেকে নতুন ওনার বানানো যায়। সেফটি-গার্ড: রুট-ওনার (env ADMIN_ID) সরানো যায় না আর শেষ ওনারকেও না — বট কখনো লক-আউট হয় না।
+# ==========================================
+async def _tg_user_lookup(uid: int):
+    """অ্যাডমিন-লিস্টে দেখানোর জন্য ইউজারের নাম/@username আনার চেষ্টা —
+    ১) বট get_chat (ইউজার বটকে চেনা হলে সবচেয়ে সঠিক) ২) users-কালেকশন ৩) খালি রিটার্ন।"""
+    name, username = "", ""
+    try:
+        chat = await bot.get_chat(uid)
+        _f = getattr(chat, "first_name", "") or ""
+        _l = getattr(chat, "last_name", "") or ""
+        name = (_f + (" " + _l if _l else "")).strip()
+        username = getattr(chat, "username", "") or ""
+    except Exception:
+        try:
+            u = await db.users.find_one({"user_id": uid}, {"first_name": 1, "username": 1})
+            if u:
+                name = u.get("first_name") or ""
+                username = u.get("username") or ""
+        except Exception:
+            pass
+    return name, username
+
+async def _db_owner_count(exclude_uid: int = 0) -> int:
+    """মোট ওনার সংখ্যা (রুট-ওনার env ADMIN_ID + db.admins-এর owner-রোল) — exclude_uid বাদ দিয়ে গোনা হয়
+    (শেষ-ওনার গার্ডের জন্য: কাউকে ডিমোট/ডিলিট করার আগে বাকি কতজন ওনার থাকবে সেটা এটাই বলে)।"""
+    n = 1 if OWNER_ID else 0
+    q = {"role": "owner"}
+    if exclude_uid:
+        q["user_id"] = {"$ne": exclude_uid}
+    try:
+        n += await db.admins.count_documents(q)
+    except Exception:
+        pass
+    return n
+
+async def _admin_add(uid: int, role: str, actor_name: str = "প্যানেল"):
+    """👥 নতুন অ্যাডমিন/ওনার যোগ (আগে থাকলে রোল আপডেট) — সাথে সাথে admin_cache আপডেট (রিস্টার্ট লাগে না)।
+    রিটার্ন (ok, বাংলা-মেসেজ) — প্যানেল-API আর বট-কমান্ড দুজনই এই মেসেজ দেখায়।"""
+    if uid <= 0:
+        return False, "⚠️ সঠিক টেলিগ্রাম ইউজার আইডি দিন (শুধু সংখ্যা, যেমন 123456789)।"
+    if role not in ("owner", "admin"):
+        return False, "⚠️ রোল owner অথবা admin হতে হবে।"
+    if uid == OWNER_ID:
+        return False, "ℹ️ এই আইডি রুট-ওনার (env ADMIN_ID) — সে ইতিমধ্যেই সম্পূর্ণ অ্যাক্সেস পায়, আবার যোগ করতে হবে না।"
+    if uid in banned_cache:
+        return False, "🚫 এই ইউজার ব্যানড-লিস্টে আছে — আগে /unban করুন, তারপর অ্যাডমিন দিন।"
+    name, username = await _tg_user_lookup(uid)
+    old = await db.admins.find_one({"user_id": uid})
+    now = datetime.datetime.utcnow()
+    await db.admins.update_one(
+        {"user_id": uid},
+        {"$set": {"user_id": uid, "role": role,
+                  "name": name or (old or {}).get("name", ""),
+                  "username": username or (old or {}).get("username", ""),
+                  "added_by": actor_name, "updated_at": now},
+         "$setOnInsert": {"added_at": now}},
+        upsert=True)
+    admin_cache.add(uid)
+    admin_roles[uid] = role
+    role_badge = "👑 ওনার" if role == "owner" else "🛡 অ্যাডমিন"
+    try:  # নতুন অ্যাডমিনকে বট নিজে খবর দেয় (বটকে START করা না থাকলে মেসেজ যাবে না — সমস্যা নেই)
+        await bot.send_message(uid,
+            f"{role_badge} অভিনন্দন! আপনাকে <b>Movie Box বটের {'ওনার' if role == 'owner' else 'অ্যাডমিন'}</b> বানানো হয়েছে।\n\n"
+            "এখন আপনি মুভি আপলোড/পোস্ট, ব্রডকাস্ট, রিকোয়েস্ট-ম্যানেজমেন্ট, সেটিংস — সম্পূর্ণ সব অ্যাক্সেস পাবেন।\n"
+            "শুরু করতে /start দিন।",
+            parse_mode="HTML")
+    except Exception:
+        pass
+    _with_name = f" (নাম: {name})" if name else ""
+    return True, f"✅ <code>{uid}</code> এখন <b>{role_badge}</b>{_with_name} — সাথে সাথে সব অ্যাক্সেস পেয়ে গেছে।"
+
+async def _admin_remove(uid: int):
+    """👥 অ্যাডমিন/ওনার ডিলিট — অ্যাক্সেস সাথে সাথে চলে যায় (রিস্টার্ট লাগে না)।"""
+    if uid == OWNER_ID:
+        return False, ("🔒 রুট-ওনার (env ADMIN_ID) ডিলিট করা যায় না — এটা সার্ভার-কনফিগ থেকে আসে।\n"
+                       "💡 ওনারের অ্যাকাউন্ট ডিলিট হলেও সমস্যা নেই: অন্য অ্যাডমিন/ওনার সব অ্যাক্সেস পায়; "
+                       "চাইলে Render-এর ADMIN_ID এনভ-ভ্যারিয়েবল বদলে নতুন আইডি দিন।")
+    doc = await db.admins.find_one({"user_id": uid})
+    if not doc:
+        return False, "⚠️ এই আইডি অ্যাডমিন-লিস্টে নেই।"
+    if doc.get("role") == "owner" and await _db_owner_count(exclude_uid=uid) < 1:
+        return False, "⛔ এটাই শেষ ওনার — ডিলিট করলে বট-ম্যানেজমেন্ট আটকে যাবে। আগে আরেকজনকে 👑 ওনার করুন।"
+    await db.admins.delete_one({"user_id": uid})
+    admin_cache.discard(uid)
+    admin_roles.pop(uid, None)
+    try:  # সরানো ইউজারকে খবর (ব্যর্থ হলে চুপচাপ এগিয়ে যাই)
+        await bot.send_message(uid, "ℹ️ Movie Box বট থেকে আপনার অ্যাডমিন-অ্যাক্সেস সরানো হয়েছে।")
+    except Exception:
+        pass
+    return True, f"✅ <code>{uid}</code> অ্যাডমিন-লিস্ট থেকে ডিলিট হয়েছে — তার সব অ্যাক্সেস চলে গেছে।"
+
+async def _admin_set_role(uid: int, role: str):
+    """👥 রোল বদল (ওনার ↔ অ্যাডমিন) — সাথে সাথে কাজ করে।"""
+    if role not in ("owner", "admin"):
+        return False, "⚠️ রোল owner অথবা admin হতে হবে।"
+    if uid == OWNER_ID:
+        return False, "🔒 রুট-ওনার (env ADMIN_ID) সবসময় ওনারই থাকবে।"
+    doc = await db.admins.find_one({"user_id": uid})
+    if not doc:
+        return False, "⚠️ আগে এই আইডিকে অ্যাডমিন/ওনার হিসেবে যোগ করুন।"
+    if doc.get("role") == "owner" and role == "admin" and await _db_owner_count(exclude_uid=uid) < 1:
+        return False, "⛔ এটাই শেষ ওনার — আগে আরেকজনকে 👑 ওনার করুন, তারপর একে অ্যাডমিন করুন।"
+    await db.admins.update_one({"user_id": uid}, {"$set": {"role": role, "updated_at": datetime.datetime.utcnow()}})
+    admin_roles[uid] = role
+    role_badge = "👑 ওনার" if role == "owner" else "🛡 অ্যাডমিন"
+    return True, f"✅ <code>{uid}</code> এখন <b>{role_badge}</b>।"
+
+async def _admins_list_text():
+    """👥 বর্তমান ওনার+অ্যাডমিন লিস্ট (বট-কমান্ড /admins-এর টেক্সট)।"""
+    lines = []
+    if OWNER_ID:
+        _n, _u = await _tg_user_lookup(OWNER_ID)
+        lines.append(f"👑 <b>রুট-ওনার</b> (env ADMIN_ID)\n└ {_n or 'Unknown'}{(' | @' + _u) if _u else ''} | <code>{OWNER_ID}</code>")
+    i = 1
+    async for a in db.admins.find().sort("added_at", 1):
+        tag = "👑 ওনার" if a.get("role") == "owner" else "🛡 অ্যাডমিন"
+        un = f" | @{a['username']}" if a.get("username") else ""
+        lines.append(f"{i}. {tag}\n└ {a.get('name') or 'Unknown'}{un} | <code>{a.get('user_id')}</code>")
+        i += 1
+    if not lines:
+        return "👥 এখনো কোনো অ্যাডমিন যোগ করা হয়নি।\n\n➕ যোগ করতে: /addadmin <আইডি> অথবা /addowner <আইডি>\n(রিপ্লাই দিয়েও চলবে)"
+    return "👥 <b>অ্যাডমিন লিস্ট</b> — মোট " + str(len(lines)) + " জন\n\n" + "\n".join(lines) + "\n\n➕ যোগ: /addadmin <আইডি> বা /addowner <আইডি> (রিপ্লাই দিয়েও চলবে)\n➖ ডিলিট: /deladmin <আইডি>"
 
 async def load_banned_users():
     banned_cache.clear()
@@ -331,6 +467,8 @@ async def init_db():
     # 📢 ব্রডকাস্ট-ম্যানেজার (মালিকের নতুন নির্দেশ): প্রতিটা ব্রডকাস্ট-রেকর্ড + ২৪ ঘণ্টার auto-purge ইনডেক্স
     await db.broadcasts.create_index([("created_at", -1)])
     await db.broadcasts.create_index("expires_at")
+    # 👥 মাল্টি-অ্যাডমিন (মালিকের নতুন নির্দেশ): আনলিমিটেড ওনার/অ্যাডমিন — অ্যাডমিন প্যানেলের "অ্যাডমিন" ট্যাবে ম্যানেজ হয়
+    await db.admins.create_index("user_id")
     # ⏰ শিডিউল-সিস্টেম (মালিকের নতুন ফিচার): শিডিউল করা আপলোড — সময় হলে অটো-পাবলিশ (সিরিয়াল কিউ)
     await db.scheduled_posts.create_index([("status", 1), ("created_at", 1)])
     await db.scheduled_posts.create_index("publish_at")
@@ -2107,6 +2245,56 @@ async def set_tg_link(m: types.Message):
         await db.settings.update_one({"id": "tg_link"}, {"$set": {"url": link}}, upsert=True)
         await m.answer("✅ টেলিগ্রাম চ্যানেল লিংক আপডেট হয়েছে।", parse_mode="HTML")
     except: await m.answer("⚠️ /settg https://t.me/...", parse_mode="HTML")
+
+# ==========================================
+# 👥 মাল্টি-অ্যাডমিন কমান্ড (মালিকের নতুন নির্দেশ — আনলিমিটেড অ্যাডমিন/ওনার):
+#   /admins — বর্তমানে কে কে ওনার/অ্যাডমিন লিস্ট
+#   /addadmin <আইডি> — অ্যাডমিন দিন (রিপ্লাই দিয়েও চলবে)
+#   /addowner <আইডি> — ওনার দিন (রিপ্লাই দিয়েও চলবে)
+#   /deladmin <আইডি> — অ্যাডমিন/ওনার ডিলিট (রিপ্লাই দিয়েও চলবে)
+# অ্যাডমিন প্যানেলের "অ্যাডমিন" ট্যাবেও একই কাজ বাটন-দিয়ে হয়। ওনার ও অ্যাডমিন দুজনেই সব অ্যাক্সেস পায়।
+# ==========================================
+def _admin_target_from_msg(m: types.Message):
+    """কমান্ডের আর্গুমেন্ট থেকে (বা কারো মেসেজে রিপ্লাই দিলে ওই ইউজারের আইডি থেকে) টার্গেট-আইডি।"""
+    parts = (m.text or "").split()
+    if len(parts) >= 2:
+        try: return int(parts[1])
+        except Exception: return None
+    if m.reply_to_message and m.reply_to_message.from_user and not m.reply_to_message.from_user.is_bot:
+        return m.reply_to_message.from_user.id
+    return None
+
+@dp.message(Command("admins", "adminlist"))
+async def admins_list_cmd(m: types.Message):
+    if m.from_user.id not in admin_cache: return
+    await m.answer(await _admins_list_text(), parse_mode="HTML", disable_web_page_preview=True)
+
+@dp.message(Command("addadmin"))
+async def add_admin_cmd(m: types.Message):
+    if m.from_user.id not in admin_cache: return
+    uid = _admin_target_from_msg(m)
+    if not uid:
+        return await m.answer("⚠️ ফরম্যাট: <code>/addadmin USER_ID</code>\n\n💡 অথবা যাকে অ্যাডমিন দিবেন তার যেকোনো মেসেজে <b>রিপ্লাই</b> দিয়ে <code>/addadmin</code> লিখুন।", parse_mode="HTML")
+    ok, msg = await _admin_add(uid, "admin", actor_name=m.from_user.first_name or "admin")
+    await m.answer(msg, parse_mode="HTML")
+
+@dp.message(Command("addowner"))
+async def add_owner_cmd(m: types.Message):
+    if m.from_user.id not in admin_cache: return
+    uid = _admin_target_from_msg(m)
+    if not uid:
+        return await m.answer("⚠️ ফরম্যাট: <code>/addowner USER_ID</code>\n\n💡 অথবা যাকে ওনার দিবেন তার যেকোনো মেসেজে <b>রিপ্লাই</b> দিয়ে <code>/addowner</code> লিখুন।", parse_mode="HTML")
+    ok, msg = await _admin_add(uid, "owner", actor_name=m.from_user.first_name or "owner")
+    await m.answer(msg, parse_mode="HTML")
+
+@dp.message(Command("deladmin", "removeadmin"))
+async def del_admin_cmd(m: types.Message):
+    if m.from_user.id not in admin_cache: return
+    uid = _admin_target_from_msg(m)
+    if not uid:
+        return await m.answer("⚠️ ফরম্যাট: <code>/deladmin USER_ID</code>\n\n💡 অথবা যার অ্যাডমিন ডিলিট করবেন তার যেকোনো মেসেজে <b>রিপ্লাই</b> দিয়ে <code>/deladmin</code> লিখুন।", parse_mode="HTML")
+    ok, msg = await _admin_remove(uid)
+    await m.answer(msg, parse_mode="HTML")
 
 # ==========================================
 # 📝 লগ চ্যানেল ইজি-সেট সিস্টেম
@@ -4140,6 +4328,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 <button class="tab-btn" data-tab="movies" onclick="showTab('movies', this)"><i class="fa-solid fa-film"></i> মুভি</button>
                 <button class="tab-btn" data-tab="requests" onclick="showTab('requests', this)"><i class="fa-solid fa-envelope-open-text"></i> রিকোয়েস্ট</button>
                 <button class="tab-btn" data-tab="broadcast" onclick="showTab('broadcast', this)"><i class="fa-solid fa-bullhorn"></i> ব্রডকাস্ট</button>
+                <button class="tab-btn" data-tab="admins" onclick="showTab('admins', this)"><i class="fa-solid fa-user-shield"></i> অ্যাডমিন</button>
                 <button class="tab-btn" data-tab="colors" onclick="showTab('colors', this)"><i class="fa-solid fa-palette"></i> কালার</button>
             </div>
         </div>
@@ -4703,6 +4892,97 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 <tbody id="bcastTableBody"><tr><td colspan="5" class="empty">লোড হচ্ছে...</td></tr></tbody></table></div>
             </section>
 
+            <!-- ═══════════════ 👥 অ্যাডমিন ম্যানেজার (মাল্টি-অ্যাডমিন/ওনার — মালিকের নতুন নির্দেশ) ═══════════════
+                 মুভি, রিকোয়েস্ট, ব্রডকাস্ট-এর মতোই আলাদা লেআউট। বর্তমানে কে কে ওনার/অ্যাডমিন সব দেখা যায়;
+                 যত খুশি অ্যাডমিন/ওনার যোগ করা যায়, রোল বদলানো যায়, ডিলিট করা যায় — রিস্টার্ট লাগে না।
+                 🛡️ অ্যাকাউন্ট-ডিলিট সেফটি: মালিকের টেলিগ্রাম অ্যাকাউন্ট ডিলিট/ব্যান হলেও অন্য অ্যাডমিন/ওনার সব অ্যাক্সেস পায়। -->
+            <section id="sec-admins" class="sec">
+                <h2 class="sec-title"><i class="fa-solid fa-user-shield"></i> অ্যাডমিন ম্যানেজার — আনলিমিটেড অ্যাডমিন ও ওনার</h2>
+                <div class="note" style="margin-bottom:14px;">🛡️ <b>কেন দরকার:</b> আপনার টেলিগ্রাম অ্যাকাউন্ট হঠাৎ ডিলিট/ব্যান হয়ে গেলেও এখন আর কোনো সমস্যা নেই — যত খুশি অ্যাডমিন/ওনার যোগ করুন, তারা <b>সবাই সম্পূর্ণ অ্যাক্সেস</b> পাবে (মুভি পোস্ট, ব্রডকাস্ট, রিকোয়েস্ট, সেটিংস — মেন কথা ওনার যা করতে পারে, অ্যাডমিনরাও তা-ই করতে পারবে)। যেকোনো অ্যাডমিন এই ট্যাব থেকেই নতুন ওনার বানিয়ে অ্যাক্সেস নিতে পারবে। ডিলিট করলে অ্যাক্সেস সাথে সাথে চলে যাবে — <b>কোনো রিস্টার্ট লাগবে না</b>।<br>💡 <b>টিপস:</b> নতুন অ্যাডমিন দেওয়ার আগে ওই ইউজার বটকে একবার <b>START</b> দিলে সবচেয়ে ভালো — বট তখন তার নাম/@username অটো ধরে নেবে আর তাকে খবরও দেবে। আইডি জানতে ইউজার @userinfobot বা @my_id_bot-এ যেকোনো মেসেজ দিলেই তার আইডি পাবে।</div>
+                <div class="card" style="margin-bottom:14px;">
+                    <h3><i class="fa-solid fa-user-plus" style="color:#4ADE80"></i> নতুন অ্যাডমিন/ওনার যোগ করুন</h3>
+                    <div class="row">
+                        <input type="text" id="admNewId" placeholder="ইউজারের টেলিগ্রাম আইডি (যেমন: 123456789)" style="min-width:250px; flex:1;">
+                        <input type="text" id="admNewName" placeholder="নাম (ঐচ্ছিক — খালি রাখলে অটো)" style="min-width:190px;">
+                        <button class="btn btn-grad" onclick="addAdminAs('owner')"><i class="fa-solid fa-crown"></i> 👑 ওনার হিসেবে যোগ</button>
+                        <button class="btn btn-ghost" onclick="addAdminAs('admin')"><i class="fa-solid fa-shield-halved"></i> 🛡 অ্যাডমিন হিসেবে যোগ</button>
+                        <button class="btn btn-ghost" onclick="loadAdmins()" title="লিস্ট রিফ্রেশ"><i class="fa-solid fa-rotate"></i></button>
+                    </div>
+                    <div class="note" style="margin-top:10px;">👑 <b>ওনার</b> আর 🛡 <b>অ্যাডমিন</b> — দুজনেই সম্পূর্ণ অ্যাক্সেস পায়; পার্থক্য শুধু লিস্টে রোল-ব্যাজ। 🔒 <b>রুট-ওনার</b> (Render-এর <code>ADMIN_ID</code>) সবসময় থাকে — সে-টা ডিলিট করা যায় না, আর শেষ ওনারকেও সিস্টেম ডিলিট/ডিমোট আটকে দেয় — তাই বট কখনো লক-আউট হবে না।</div>
+                </div>
+                <div class="tbl-wrap"><table><thead><tr><th>#</th><th>অ্যাডমিন</th><th>রোল</th><th>যোগ হয়েছে</th><th>অ্যাকশন</th></tr></thead>
+                <tbody id="adminsTableBody"><tr><td colspan="5" class="empty">লোড হচ্ছে...</td></tr></tbody></table></div>
+                <script>
+                    /* ═══ 👥 অ্যাডমিন ম্যানেজার JS — লিস্ট/যোগ/রোল-বদল/ডিলিট (মাল্টি-অ্যাডমিন সিস্টেম) ═══ */
+                    let allAdmins = [];
+                    function _admEsc(s) { try { return String(s === undefined || s === null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); } catch(e) { return ''; } }
+                    async function loadAdmins() {
+                        try {
+                            const res = await fetch('/api/admin/admins'); const d = await res.json();
+                            const tb = document.getElementById('adminsTableBody');
+                            if (!d.ok) { tb.innerHTML = '<tr><td colspan="5" class="empty">❌ লিস্ট আনা গেল না — রিফ্রেশ চাপুন</td></tr>'; return; }
+                            allAdmins = d.items || [];
+                            if (!allAdmins.length) { tb.innerHTML = '<tr><td colspan="5" class="empty">কোনো অ্যাডমিন নেই — উপরের বক্স থেকে যোগ করুন</td></tr>'; return; }
+                            tb.innerHTML = allAdmins.map(function(a, i) {
+                                const nm = _admEsc(a.name) || 'Unknown';
+                                const un = a.username ? '<div style="font-size:11px; margin-top:2px;"><span style="color:#7DD3FC; font-weight:800;">@' + _admEsc(a.username) + '</span></div>' : '';
+                                const idCell = '<b style="color:#fff;">' + nm + '</b>' + un + '<div style="font-size:10.5px; color:#64748b; margin-top:2px; display:flex; align-items:center; gap:6px;">ID: ' + a.user_id + ' <button class="btn btn-ghost btn-mini" onclick="copyViewerId(' + a.user_id + ')" title="ID কপি করুন" style="padding:2px 8px;"><i class="fa-regular fa-copy"></i></button></div>';
+                                let roleBadge;
+                                if (a.root) roleBadge = '<span class="badge b-green">👑 রুট-ওনার (ADMIN_ID)</span>';
+                                else if (a.role === 'owner') roleBadge = '<span class="badge b-blue">👑 ওনার</span>';
+                                else roleBadge = '<span class="badge b-pink">🛡 অ্যাডমিন</span>';
+                                let act;
+                                if (a.root) act = '<span style="font-size:11px; color:var(--mut);">🔒 সবসময় অ্যাক্সেস — সরানো যায় না</span>';
+                                else {
+                                    const otherRole = a.role === 'owner' ? 'admin' : 'owner';
+                                    const otherLbl = a.role === 'owner' ? '🛡 অ্যাডমিন করুন' : '👑 ওনার করুন';
+                                    act = '<div class="row" style="gap:6px; flex-wrap:nowrap;">'
+                                        + '<button class="btn btn-ghost btn-mini" onclick="setAdminRole(' + a.user_id + ', \'' + otherRole + '\')">' + otherLbl + '</button>'
+                                        + '<button class="btn btn-del btn-mini" onclick="delAdmin(' + a.user_id + ')"><i class="fa-solid fa-trash"></i> ডিলিট</button>'
+                                        + '</div>';
+                                }
+                                const dt = a.added_at ? new Date(a.added_at).toLocaleString() : '—';
+                                return '<tr><td>' + (i+1) + '</td><td>' + idCell + '</td><td>' + roleBadge + '</td><td style="font-size:11.5px; color:var(--mut);">' + dt + '</td><td>' + act + '</td></tr>';
+                            }).join('');
+                        } catch(e) { showToast('অ্যাডমিন-লিস্ট আনা গেল না', false); }
+                    }
+                    async function addAdminAs(role) {
+                        const idv = (document.getElementById('admNewId').value || '').trim();
+                        const nmv = (document.getElementById('admNewName').value || '').trim();
+                        if (!idv) { showToast('⚠️ আগে ইউজারের টেলিগ্রাম আইডি লিখুন', false); return; }
+                        if (!/^\d+$/.test(idv)) { showToast('⚠️ আইডি শুধু সংখ্যা হবে (যেমন 123456789)', false); return; }
+                        const lbl = role === 'owner' ? '👑 ওনার' : '🛡 অ্যাডমিন';
+                        if (!confirm(idv + ' আইডির ইউজারকে ' + lbl + ' বানানো হবে — সে সম্পূর্ণ অ্যাক্সেস পাবে। নিশ্চিত?')) return;
+                        try {
+                            const res = await fetch('/api/admin/admins', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({user_id: idv, role: role, name: nmv}) });
+                            const d = await res.json();
+                            if (d.ok) { showToast('✅ ' + (d.message || 'যোগ হয়েছে').replace(/<[^>]+>/g, ''), true); document.getElementById('admNewId').value = ''; document.getElementById('admNewName').value = ''; loadAdmins(); }
+                            else showToast((d.error || 'যোগ হয়নি').replace(/<[^>]+>/g, ''), false);
+                        } catch(e) { showToast('নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন', false); }
+                    }
+                    async function setAdminRole(uid, role) {
+                        if (!confirm(role === 'owner' ? 'এই ইউজারকে 👑 ওনার বানানো হবে — সে সম্পূর্ণ অ্যাক্সেস পাবে। নিশ্চিত?' : 'এই ইউজারকে 🛡 অ্যাডমিন বানানো হবে — নিশ্চিত?')) return;
+                        try {
+                            const res = await fetch('/api/admin/admins/role', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({user_id: String(uid), role: role}) });
+                            const d = await res.json();
+                            if (d.ok) { showToast('✅ ' + (d.message || 'রোল বদলে গেছে').replace(/<[^>]+>/g, ''), true); loadAdmins(); }
+                            else showToast((d.error || 'রোল বদলায়নি').replace(/<[^>]+>/g, ''), false);
+                        } catch(e) { showToast('নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন', false); }
+                    }
+                    async function delAdmin(uid) {
+                        const a = (allAdmins || []).find(function(x) { return x && x.user_id === uid; });
+                        const nm = a ? (a.name || 'ইউজার') : 'ইউজার';
+                        if (!confirm(nm + ' (ID: ' + uid + ') কে অ্যাডমিন-লিস্ট থেকে ডিলিট করা হবে — তার সব অ্যাক্সেস চলে যাবে। নিশ্চিত?')) return;
+                        try {
+                            const res = await fetch('/api/admin/admins/' + uid, { method:'DELETE' });
+                            const d = await res.json();
+                            if (d.ok) { showToast('🗑️ ' + (d.message || 'ডিলিট হয়েছে').replace(/<[^>]+>/g, ''), true); loadAdmins(); }
+                            else showToast((d.error || 'ডিলিট হয়নি').replace(/<[^>]+>/g, ''), false);
+                        } catch(e) { showToast('নেটওয়ার্ক সমস্যা — আবার চেষ্টা করুন', false); }
+                    }
+                </script>
+            </section>
+
             <!-- ═══════════════ 🎨 কালার কাস্টমাইজ (মালিকের নতুন নির্দেশ) ═══════════════
                  মিনি-অ্যাপের প্রত্যেকটা জিনিসের রং এখানে কালার-কোড দিয়ে বদলানো যায় — প্রতিটার পাশে
                  "সেভ" (বটে সাথে সাথে চেঞ্জ) + "ডিফল্ট" (বর্তমান বটের রং = ডিফল্ট, হুবহু আগেরটা ফিরে আসে)। -->
@@ -4896,6 +5176,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 if (name === 'gate') { loadAdminContact(); loadDisplaySettings(); }  // 🎧 অ্যাডমিন কন্টাক্ট + 🧭 ডিসপ্লে সেটিংস-ও লোড
                 if (name === 'broadcast') loadBroadcasts();  // 📢 ব্রডকাস্ট ট্যাব খুললেই লোড (মালিকের নতুন নির্দেশ)
                 if (name === 'requests') loadRequests();  // 📩 রিকোয়েস্ট ট্যাব খুললেই লোড (নতুন)
+                if (name === 'admins') loadAdmins();  // 👥 অ্যাডমিন ট্যাব খুললেই ওনার/অ্যাডমিন লিস্ট লোড (মাল্টি-অ্যাডমিন)
                 if (name === 'schedule') loadSchedule();  // ⏰ শিডিউল ট্যাব খুললেই লোড (মালিকের নতুন শিডিউল-সিস্টেম)
                 if (name === 'live') loadLiveStats();  // 📊 ১১শ রাউন্ড: লাইভ-স্ট্যাট ট্যাব
                 if (name === 'manage') { fetchFunnel(); loadActivity(); }  // 🛠 ম্যানেজমেন্ট: ভিউয়ার + অ্যাক্টিভিটি-রেকর্ড
@@ -6081,6 +6362,55 @@ async def set_theme_colors_api(d: dict = Body(...), auth: bool = Depends(verify_
     await db.settings.update_one({"id": "theme_colors"},
                                  {"$set": {"colors": cur, "updated_at": datetime.datetime.utcnow()}}, upsert=True)
     return {"ok": True, "colors": cur, "saved": saved, "rejected": rejected}
+
+# ==========================================
+# 👥 মাল্টি-অ্যাডমিন API (অ্যাডমিন প্যানেলের "অ্যাডমিন" ট্যাব — মালিকের নতুন নির্দেশ):
+# GET = বর্তমানে কে কে ওনার/অ্যাডমিন; POST = নতুন যোগ (রোলসহ); POST /role = রোল বদল; DELETE = ডিলিট।
+# সব এক্সেপশন-গার্ডেড — কোনো ভুল হলে প্যানেলে বাংলা-মেসেজ দেখায়, বট কখনো ক্র্যাশ করে না।
+# ==========================================
+@app.get("/api/admin/admins")
+async def admin_admins_list(auth: bool = Depends(verify_admin)):
+    items = []
+    if OWNER_ID:
+        _n, _u = await _tg_user_lookup(OWNER_ID)
+        items.append({"user_id": OWNER_ID, "role": "owner", "name": _n, "username": _u, "root": True, "added_at": None})
+    try:
+        async for a in db.admins.find().sort("added_at", 1):
+            items.append({"user_id": a.get("user_id"),
+                          "role": a.get("role") if a.get("role") in ("owner", "admin") else "admin",
+                          "name": a.get("name") or "", "username": a.get("username") or "",
+                          "root": False, "added_at": a.get("added_at")})
+    except Exception:
+        pass
+    return {"ok": True, "items": items, "root_owner_id": OWNER_ID}
+
+@app.post("/api/admin/admins")
+async def admin_admins_add(d: dict = Body(...), auth: bool = Depends(verify_admin)):
+    try:
+        uid = int(str(d.get("user_id", "")).strip())
+    except Exception:
+        return {"ok": False, "error": "⚠️ সঠিক টেলিগ্রাম ইউজার আইডি দিন (শুধু সংখ্যা, যেমন 123456789)।"}
+    _role = (d.get("role") or "admin").strip().lower()
+    ok, msg = await _admin_add(uid, _role, actor_name="প্যানেল")
+    return {"ok": ok, "message": msg if ok else None, "error": None if ok else msg}
+
+@app.post("/api/admin/admins/role")
+async def admin_admins_role(d: dict = Body(...), auth: bool = Depends(verify_admin)):
+    try:
+        uid = int(str(d.get("user_id", "")).strip())
+    except Exception:
+        return {"ok": False, "error": "⚠️ সঠিক ইউজার আইডি দিন।"}
+    ok, msg = await _admin_set_role(uid, (d.get("role") or "").strip().lower())
+    return {"ok": ok, "message": msg if ok else None, "error": None if ok else msg}
+
+@app.delete("/api/admin/admins/{user_id}")
+async def admin_admins_delete(user_id: str, auth: bool = Depends(verify_admin)):
+    try:
+        uid = int(str(user_id).strip())
+    except Exception:
+        return {"ok": False, "error": "⚠️ সঠিক ইউজার আইডি দিন।"}
+    ok, msg = await _admin_remove(uid)
+    return {"ok": ok, "message": msg if ok else None, "error": None if ok else msg}
 
 # ==========================================
 # 🎬 সিরিজ পেজিনেশন + 🏷️ সিরিজ ট্যাগ (নতুন ফিচার — আগের সব কমান্ড অক্ষত)
@@ -15726,6 +16056,10 @@ async def init_bot_commands():
         types.BotCommand(command="stats", description="📊 মোট ইউজার, VIP ইউজার ও মুভির সংখ্যা দেখুন"),
         types.BotCommand(command="ban", description="🚫 ইউজার ব্যান করুন — লিখুন /ban USER_ID"),
         types.BotCommand(command="unban", description="✅ ব্যান করা ইউজার ছাড়ুন — লিখুন /unban USER_ID"),
+        types.BotCommand(command="admins", description="👥 বর্তমান ওনার ও অ্যাডমিন লিস্ট দেখুন"),
+        types.BotCommand(command="addadmin", description="🛡 অ্যাডমিন দিন — /addadmin USER_ID (রিপ্লাই দিয়েও চলবে)"),
+        types.BotCommand(command="addowner", description="👑 ওনার দিন — /addowner USER_ID (রিপ্লাই দিয়েও চলবে)"),
+        types.BotCommand(command="deladmin", description="🗑️ অ্যাডমিন/ওনার ডিলিট — /deladmin USER_ID"),
         types.BotCommand(command="cancel", description="❌ চলমান যেকোনো প্রসেস বাতিল করুন"),
         types.BotCommand(command="skip", description="⏭️ আপলোডের পোস্টার-ধাপ ছেড়ে এগিয়ে যান"),
         types.BotCommand(command="delmovie", description="🗑️ মুভির নাম লিখে মুভি ডিলিট করুন — /delmovie নাম"),
