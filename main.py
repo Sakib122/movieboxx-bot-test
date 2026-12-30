@@ -77,10 +77,9 @@ VERIFY_MEMBER_TTL_SEC = 30            # 🧠 মেম্বারশিপ-ক�
 VERIFY_NOT_JOINED_TXT = "You have not joined yet."  # ✅ Verify-এ জয়েন না থাকলে পপ-আপ অ্যালার্ট (রেফারেন্স বটের মতো)
 
 # 😴 ইনঅ্যাকটিভ-সিস্টেম (মালিকের নতুন নির্দেশ): ভিউ এর নিচে নেমে গেলে মুভি "ইনঅ্যাকটিভ" —
-# প্যানেলের 😴 ইনঅ্যাকটিভ ট্যাবে লিস্ট + দৈনিক রিপোর্ট; 🟢 Active চাপলে শুধু লক-চ্যানেলে রি-পোস্ট (ব্রডকাস্ট নয়)
+# শুধু এডমিন প্যানেলের 😴 ইনঅ্যাকটিভ ট্যাবে লিস্ট (বটে কোনো ইনঅ্যাকটিভ-রিপোর্ট যায় না — মালিকের হুকুম);
+# 🟢 Active চাপলে শুধু লক-চ্যানেলে রি-পোস্ট (ব্রডকাস্ট নয়)
 INACTIVE_VIEW_THRESHOLD = int(os.getenv("INACTIVE_VIEW_THRESHOLD", "20"))  # ভিউ < ২০ = ইনঅ্যাকটিভ
-INACTIVE_REPORT_HOUR = int(os.getenv("INACTIVE_REPORT_HOUR", "10"))        # দৈনিক রিপোর্ট — সকাল ১০টা (সার্ভার-টাইম)
-INACTIVE_REPORT_LIMIT = 30                                                  # রিপোর্টে সর্বোচ্চ কয়টা মুভি
 
 # ==========================================
 # 💰 ডিফল্ট অ্যাড কনফিগ (Adsterra + Monetag)
@@ -886,7 +885,7 @@ async def on_startup():
     asyncio.create_task(auto_lock_worker())
     asyncio.create_task(schedule_worker())  # ⏰ শিডিউল-কিউ ওয়ার্কার (মালিকের নতুন শিডিউল-সিস্টেম)
     asyncio.create_task(schedule_log_retry_worker())  # 🆕 ফেলড লগ-পোস্টের অটো-রিট্রাই (শিডিউল লগ-ফেল স্থায়ী সমাধান)
-    asyncio.create_task(inactive_report_worker())  # 😴 দৈনিক ইনঅ্যাকটিভ-রিপোর্ট (প্রতিদিন সকাল ১০টায় মালিককে কম-ভিউ লিস্ট)
+    # 😴 ইনঅ্যাকটিভ-রিপোর্ট ওয়ার্কার বাদ (মালিকের হুকুম): রিপোর্ট এখন শুধু এডমিন প্যানেলের 😴 ট্যাবে — বটে কোনো রিপোর্ট-মেসেজ যায় না
     asyncio.create_task(self_pinger()) # ✅ এই লাইনটা যোগ করো
     # 🖼️ বট-প্রোফাইলের খালি "Description" লাইনে পরিষ্কার বর্ণনা বসাই (১ বার, স্টার্টআপে)
     # 📌 নোট: "X monthly users" ব্যাজটা টেলিগ্রাম নিজেই বটের আসল মান্থলি-অ্যাক্টিভ-ইউজার দেখে অটো দেখায় —
@@ -3314,11 +3313,10 @@ async def send_log_post(data, selected_cats, movie_id):
 
 # ==========================================
 # 😴 ইনঅ্যাকটিভ-সিস্টেম (মালিকের নতুন নির্দেশ):
-# • ভিউ ২০-এর কম এমন মুভি = ইনঅ্যাকটিভ → প্যানেলের 😴 ট্যাবে লিস্ট (টাইটেল-ভিত্তিক, কম-ভিউ আগে)
+# • ভিউ ২০-এর কম এমন মুভি = ইনঅ্যাকটিভ → শুধু এডমিন প্যানেলের 😴 ট্যাবে লিস্ট (টাইটেল-ভিত্তিক, কম-ভিউ আগে)
+#   — বটে ইনঅ্যাকটিভ-রিপোর্ট আর পাঠানো হয় না (মালিকের হুকুম: রিপোর্ট শুধু এডমিন প্যানেলেই থাকবে)
 # • 🟢 Active চাপলে ওই মুভি সাথে সাথে **লক চ্যানেলে** (LOG_CHANNEL_ID) আবার পোস্ট হয় —
 #   ব্রডকাস্ট নয়, শুধু লক-চ্যানেল-পোস্ট (মালিকের স্পষ্ট নির্দেশ)
-# • প্রতিদিন সকাল ১০টায় মালিককে কম-ভিউ মুভির রিপোর্ট যাবে — রি-অ্যাকটিভ করার পরও ভিউ না বাড়লে
-#   পরের দিনের রিপোর্টে আবার দেখাবে (লাইভ ভিউ থেকে প্রতিদিন ফ্রেশ হিসাব)
 # ==========================================
 async def get_inactive_movies(limit: int = 100):
     """📋 টাইটেল-ভিত্তিক ইনঅ্যাকটিভ লিস্ট: একই টাইটেলের সব পার্টের ভিউ যোগ করে < থ্রেশহোল্ড গুলো, কম-ভিউ আগে।"""
@@ -3368,50 +3366,10 @@ async def reactivate_movie_by_doc(doc_id: str):
     except Exception as e:
         return False, str(e)
 
-async def send_inactive_report():
-    """😴 দৈনিক রিপোর্ট: ভিউ-কম মুভির লিস্ট মালিককে (প্রতিদিন একবার — inactive_report_worker থেকে)।
-    রি-অ্যাকটিভ করার পরও ভিউ কম থাকলে পরের দিনের রিপোর্টে আবার আসবে — লাইভ-ভিউ থেকে ফ্রেশ হিসাব।"""
-    try:
-        rows = await get_inactive_movies(INACTIVE_REPORT_LIMIT)
-        if not rows:
-            text = (f"😴 <b>ইনঅ্যাকটিভ রিপোর্ট</b> — প্রতিদিনের চেক\n\n"
-                    f"🎉 ভালো খবর! ভিউ <b>{INACTIVE_VIEW_THRESHOLD}</b>-এর কম এমন কোনো মুভি নেই — সব মুভি ভালো চলছে।")
-        else:
-            _lines = []
-            for r in rows:
-                _t = html.escape(str(r.get("_id") or "Untitled"), quote=False)[:60]
-                _rp = f" | 🔄 {int(r.get('reposts') or 0)} বার রি-অ্যাকটিভ" if (r.get("reposts") or 0) > 0 else ""
-                _lines.append(f"• <b>{_t}</b> — 👁 {int(r.get('views') or 0)} ভিউ | 📥 {int(r.get('clicks') or 0)}{_rp}")
-            text = (f"😴 <b>ইনঅ্যাকটিভ রিপোর্ট</b> — প্রতিদিনের চেক\n\n"
-                    f"নিচের <b>{len(rows)}টা মুভিতে</b> ভিউ <b>{INACTIVE_VIEW_THRESHOLD}</b>-এর কম (কম-ভিউ আগে):\n\n"
-                    + "\n".join(_lines)
-                    + f"\n\n💡 অ্যাডমিন প্যানেলের <b>😴 ইনঅ্যাকটিভ</b> ট্যাব থেকে <b>🟢 Active</b> চাপলে ওই মুভি সাথে সাথে লক চ্যানেলে আবার পোস্ট হয়ে যাবে।\n"
-                      f"(রি-অ্যাকটিভ করার পরও ভিউ কম থাকলে পরের রিপোর্টে আবার দেখাবে — সর্বোচ্চ {INACTIVE_REPORT_LIMIT}টা/দিন)")
-        _target = OWNER_ID or next(iter(admin_cache), None)
-        if not _target:
-            print("⚠️ inactive report: পাঠানোর মালিক/অ্যাডমিন পাওয়া যায়নি"); return
-        await bot.send_message(_target, text, parse_mode="HTML", disable_web_page_preview=True)
-        print(f"😴 দৈনিক ইনঅ্যাকটিভ-রিপোর্ট পাঠানো হলো ({len(rows)}টা মুভি) → {_target}")
-    except TelegramForbiddenError:
-        print("⚠️ inactive report: বট-মালিক চ্যাট ব্লক/স্টার্ট দেয়নি")
-    except Exception as e:
-        print(f"⚠️ inactive report error: {e}")
-
-async def inactive_report_worker():
-    # 😴 মালিকের নতুন নির্দেশ: প্রতিদিন একবার (সকাল ১০টা, সার্ভার-টাইম) কম-ভিউ মুভির রিপোর্ট
-    while True:
-        try:
-            _now = datetime.datetime.now()
-            _target = _now.replace(hour=INACTIVE_REPORT_HOUR, minute=0, second=0, microsecond=0)
-            if _target <= _now: _target += datetime.timedelta(days=1)
-            await asyncio.sleep((_target - _now).total_seconds())
-            await send_inactive_report()
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            print(f"⚠️ inactive report worker error: {e}")
-            await asyncio.sleep(300)  # এরর হলে ৫ মিনিট পর আবার চেষ্টা
-
+# 😴 ৪১শ রাউন্ড (মালিকের হুকুম): বটের দৈনিক ইনঅ্যাকটিভ-রিপোর্ট (send_inactive_report +
+# inactive_report_worker) সম্পূর্ণ বাদ — কম-ভিউ মুভির লিস্ট এখন **শুধু এডমিন প্যানেলের 😴 ট্যাবে**
+# (/api/admin/inactive) দেখা যাবে; বট-চ্যাটে এই রিপোর্ট আর কোনোদিন যাবে না।
+# 🟢 Active বাটনের লক-চ্যানেল রি-পোস্ট (reactivate_movie_by_doc) আগের মতোই অক্ষত।
 
 # নতুন মুভি হিসেবে ব্রডকাস্ট করার ফাংশন (DB + লগ পোস্ট + সব ইউজারকে নোটিফিকেশন)
 @dp.callback_query(F.data == "action_new_bcast")
@@ -4667,10 +4625,9 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             <section id="sec-inactive" class="sec">
                 <h2 class="sec-title"><i class="fa-solid fa-moon"></i> ইনঅ্যাকটিভ — কম-ভিউ মুভি</h2>
                 <div class="card">
-                    <div class="note" style="margin-bottom:12px;">😴 <b>যেসব মুভিতে ভিউ <span id="inactThr">২০</span>-এর কম</b> — সেগুলো এই লিস্টে আসবে (কম-ভিউ আগে, টাইটেল-ভিত্তিক — একই মুভির সব পার্টের ভিউ একত্রে গোনা হয়)। প্রতিদিন সকাল ১০টায় এই লিস্টের <b>রিপোর্ট মালিককে বট-চ্যাটে</b> পাঠানো হয়। 🟢 <b>Active</b> চাপলে ওই মুভি সাথে সাথে <b>লক চ্যানেলে</b> আবার পোস্ট হয়ে যাবে (পোস্টার + Watch Now সহ, নতুন আপলোডের মতোই) — <b>ব্রডকাস্ট যাবে না</b>, শুধু লক-চ্যানেল-পোস্ট। রি-অ্যাকটিভ করার পরও ভিউ কম থাকলে পরের দিনের রিপোর্টে আবার দেখাবে — হিসাব প্রতিদিন লাইভ-ভিউ থেকে ফ্রেশ হয়।</div>
+                    <div class="note" style="margin-bottom:12px;">😴 <b>যেসব মুভিতে ভিউ <span id="inactThr">২০</span>-এর কম</b> — সেগুলো এই লিস্টে আসবে (কম-ভিউ আগে, টাইটেল-ভিত্তিক — একই মুভির সব পার্টের ভিউ একত্রে গোনা হয়)। লিস্টটা শুধু এই প্যানেলেই দেখা যায় — বটে ইনঅ্যাকটিভ-রিপোর্ট পাঠানো হয় না। 🟢 <b>Active</b> চাপলে ওই মুভি সাথে সাথে <b>লক চ্যানেলে</b> আবার পোস্ট হয়ে যাবে (পোস্টার + Watch Now সহ, নতুন আপলোডের মতোই) — <b>ব্রডকাস্ট যাবে না</b>, শুধু লক-চ্যানেল-পোস্ট। হিসাব প্রতিবার লাইভ-ভিউ থেকে ফ্রেশ হয়।</div>
                     <div class="row" style="flex-wrap:wrap; gap:10px; margin-bottom:14px;">
                         <button class="btn btn-ghost" onclick="loadInactive()"><i class="fa-solid fa-rotate"></i> রিফ্রেশ</button>
-                        <button class="btn btn-grad" onclick="sendInactiveReportNow()"><i class="fa-solid fa-paper-plane"></i> রিপোর্ট এখনই পাঠান</button>
                     </div>
                     <table>
                         <thead><tr><th>#</th><th>মুভি</th><th>👁 ভিউ</th><th>📥 ডাউনলোড</th><th>🔄 রি-অ্যাকটিভ</th><th>অ্যাকশন</th></tr></thead>
@@ -5946,7 +5903,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     const d = await res.json(); if (d.ok) { allVChannels = allVChannels.filter(x => x.url !== url); renderVChannels(); showToast('🗑️ ' + (d.msg || 'মুছে ফেলা হয়েছে'), true); } else showToast('❌ ' + (d.msg || 'এরর'), false); } catch(e) { showToast('❌ এরর', false); } }
 
             /* ═══ 😴 ইনঅ্যাকটিভ (মালিকের নতুন নির্দেশ): কম-ভিউ মুভির লিস্ট + 🟢 Active = লক-চ্যানেলে রি-পোস্ট ═══
-               • ভিউ < ২০ হলে ইনঅ্যাকটিভ (টাইটেল-ভিত্তিক, কম-ভিউ আগে) • প্রতিদিন সকাল ১০টায় রিপোর্ট মালিককে
+               • ভিউ < ২০ হলে ইনঅ্যাকটিভ (টাইটেল-ভিত্তিক, কম-ভিউ আগে) • রিপোর্ট শুধু এই প্যানেলে — বটে যায় না
                • Active চাপলে ওই মুভি লক চ্যানেলে আবার পোস্ট হয় (ব্রডকাস্ট নয়) — রি-অ্যাকটিভ কাউন্ট/টাইম ডিবিতে থাকে */
             let allInactive = [];
             async function loadInactive() { try { const res = await fetch('/api/admin/inactive'); const d = await res.json();
@@ -5969,9 +5926,8 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 if (!confirm('🟢 "' + t + '" লক চ্যানেলে আবার পোস্ট করবেন?\n(পোস্টার + Watch Now সহ নতুন আপলোডের মতো — ব্রডকাস্ট যাবে না)')) return;
                 try { const res = await fetch('/api/admin/inactive', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ action: 'activate', movieId: mid, title: t }) });
                     const d = await res.json(); if (d.ok) { showToast('✅ ' + (d.msg || 'লক চ্যানেলে পোস্ট হয়েছে'), true); loadInactive(); } else showToast('❌ ' + (d.msg || 'পোস্ট ব্যর্থ'), false); } catch(e) { showToast('❌ এরর', false); } }
-            async function sendInactiveReportNow() { if (!confirm('📤 ইনঅ্যাকটিভ-রিপোর্ট এখনই মালিককে পাঠাবেন?')) return;
-                try { const res = await fetch('/api/admin/inactive', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ action: 'report', movieId: '' }) });
-                    const d = await res.json(); showToast((d.ok ? '✅ ' : '❌ ') + (d.msg || ''), d.ok); } catch(e) { showToast('❌ এরর', false); } }
+            /* 😴 ৪১শ রাউন্ড: sendInactiveReportNow() বাদ — ইনঅ্যাকটিভ-রিপোর্ট বটে পাঠানো হয় না,
+               লিস্ট আর 🟢 Active এখন শুধু এই প্যানেলেই */
 
             /* ═══ BOOT ═══ */
             fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage(); loadDisplaySettings(); loadPinned(); loadAdminContact();  // 🎬 সিরিজ পেজিনেশন + 🧭 ডিসপ্লে সেটিংস + 📌 পিন লিস্ট + 🎧 অ্যাডমিন কন্টাক্ট বুটে লোড
@@ -10686,13 +10642,11 @@ async def web_ui(request: Request):
                             const _bl = (monetagState.adsgram_blocks || []).filter(function(b) { return b && String(b).trim(); });
                             if (!_bl.length) { resolve({ ran: false, full: false, skip: false }); return; }
                             if (_agOnCooldown()) { try { _mtDiag('adsgram_cooldown'); } catch(eCd) {} resolve({ ran: false, full: false, skip: false }); return; }  /* 📣 no-fill কুলডাউন */
+                            /* 📣 ৪১শ রাউন্ড ফিক্স (মালিকের "অ্যাড চলছে না, শুধু লেখা দেখাচ্ছে"-ফিক্স):
+                               SDK লোড + কন্ট্রোলার তৈরি **আগে**, "বিজ্ঞাপন চলছে…" টেক্সট-মোডাল **পরে** —
+                               SDK/ব্লক না পেলে টেক্সট-মোডাল দেখাবেই না, সরাসরি পরের নেটওয়ার্কে চলে যাবে */
                             const modal = document.getElementById('miniAdModal');
                             const stage = document.getElementById('miniAdStage');
-                            if (modal && stage) {
-                                miniAdSt.active = true;
-                                stage.innerHTML = '<div id="miniAdWait"><div class="spin"></div><div>📺 বিজ্ঞাপন চলছে…</div><div style="font-size:11.5px; color:#94A3B8;">দেখা শেষ হলেই পরের ধাপ — কেউ আটকাবে না</div></div>';
-                                modal.style.display = 'flex';
-                            }
                             let done = false;
                             const fin = function(res) { if (done) return; done = true; miniAdSt.active = false;
                                 try { if (modal) modal.style.display = 'none'; if (stage) stage.innerHTML = ''; } catch(eH) {}
@@ -10702,6 +10656,11 @@ async def web_ui(request: Request):
                             const _bid = String(_bl[Math.floor(Math.random() * _bl.length)].trim());
                             const _ctrl = _agCtrl(_bid);
                             if (!_ctrl || typeof _ctrl.show !== 'function') { try { _mtDiag('adsgram_init_err'); } catch(eD2) {} fin({ ran: false, full: false, skip: false }); return; }
+                            if (modal && stage) {
+                                miniAdSt.active = true;
+                                stage.innerHTML = '<div id="miniAdWait"><div class="spin"></div><div>📺 বিজ্ঞাপন চলছে…</div><div style="font-size:11.5px; color:#94A3B8;">দেখা শেষ হলেই পরের ধাপ — কেউ আটকাবে না</div></div>';
+                                modal.style.display = 'flex';
+                            }
                             try {
                                 await _ctrl.show();
                                 try { _mtDiag('adsgram_ok'); } catch(eD3) {}
@@ -10743,7 +10702,12 @@ async def web_ui(request: Request):
                 const nets = [];
                 if (!adult && monetagState.enabled && monetagState.sw_monetag !== false &&
                     (((monetagState.codes || []).length || (monetagState.links || []).length) > 0)) nets.push('monetag');
-                if (adult ? (monetagState.sw_tads_adult !== false) : (monetagState.sw_tads !== false)) nets.push('tads');
+                /* 📣 ৪১শ রাউন্ড ফিক্স (মালিকের "টিএস চলে না"-ফিক্স): TADS-স্লট তখনই রোটেশনে ঢুকবে
+                   যখন TADS সত্যিই বসানো আছে (Placement ID + widget-স্ক্রিপ্ট দুটোই) — নইলে
+                   মৃত-স্লটে ইউজারের সময় নষ্ট হত; সুইচ OFF হলে তবু বাদ (টিএস OFF = ২-নেটওয়ার্ক রোটেশন) */
+                const _tadsP = String((adult ? monetagState.tads_placement_adult : monetagState.tads_placement) || '').trim();
+                const _tadsTagOk = ((adult ? (monetagState.adult_scripts || []) : (monetagState.scripts || [])) || []).some(function(s) { return _isTadsTag(s); });
+                if (_tadsP && _tadsTagOk && (adult ? (monetagState.sw_tads_adult !== false) : (monetagState.sw_tads !== false))) nets.push('tads');
                 if (!_agOnCooldown() && !!monetagState.adsgram_enabled && (monetagState.adsgram_blocks || []).length > 0 &&
                     (adult ? (monetagState.sw_adsgram_adult !== false) : (monetagState.sw_adsgram !== false))) nets.push('adsgram');
                 return nets;
@@ -14042,11 +14006,8 @@ async def admin_inactive_get(auth: bool = Depends(verify_admin)):
 @app.post("/api/admin/inactive")
 async def admin_inactive_post(d: InactiveActionModel, auth: bool = Depends(verify_admin)):
     # 🟢 Active: ওই মুভি সাথে সাথে লক-চ্যানেলে রি-পোস্ট (ব্রডকাস্ট নয় — মালিকের স্পষ্ট নির্দেশ)
-    # 📤 report: দৈনিক-রিপোর্টটা এখনই মালিককে পাঠান (অপেক্ষা না করে টেস্ট করতে)
+    # 😴 ৪১শ রাউন্ড: 'report' অ্যাকশন বাদ — ইনঅ্যাকটিভ-রিপোর্ট এখন শুধু এই প্যানেলে, বটে যায় না
     try:
-        if d.action == "report":
-            await send_inactive_report()
-            return {"ok": True, "msg": "রিপোর্ট মালিককে পাঠানো হয়েছে — বট-চ্যাট চেক করুন ✅"}
         if d.action != "activate":
             return {"ok": False, "msg": "bad_action"}
         if not ObjectId.is_valid(str(d.movieId)):
