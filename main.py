@@ -747,6 +747,20 @@ async def seed_default_ads():
             else:
                 await db.settings.update_one({"id": "adsgram_ads"}, {"$set": _aset}, upsert=True)
             print("📣 Seeded Adsgram config (Block ID 68853, normal+adult switches ON).")
+        else:
+            # 📣 ৪২শ রাউন্ড (মালিকের হুকুম — "অ্যাডগ্রাম কিন্তু এখনো চলতেছে না"): পুল খালি থাকলে
+            # (এন্ট্রি কখনো মুছে গেলে/খালি করা হলে) ডিফল্ট Block ID 68853 আবার বসে — অ্যাডগ্রাম
+            # খালি-পুলে আটকে কোনোদিনই চলবে না এমন অবস্থা থাকবে না; মালিক পরে প্যানেল থেকে
+            # নিজের Block ID যোগ/মুছে সাজালে সেটাই চলবে।
+            try:
+                _aok_blocks = [str((e or {}).get("value") or "").strip() for e in (_ag.get("entries") or [])]
+                _aok_blocks = [b for b in _aok_blocks if re.fullmatch(r"\d{3,15}", b or "")]
+                if not _aok_blocks:
+                    await db.settings.update_one({"id": "adsgram_ads"},
+                                                 {"$addToSet": {"entries": {"type": "block", "value": "68853", "added_at": datetime.datetime.utcnow()}}, "$set": {"enabled": True}}, upsert=True)
+                    print("📣 Adsgram pool was empty — default Block ID 68853 restored (rotation keeps running).")
+            except Exception as _agx:
+                print(f"⚠️ adsgram re-seed check failed: {_agx}")
     except Exception as e:
         print(f"Seed ads error: {e}")
 
@@ -1275,6 +1289,8 @@ async def search_movies_smart(q: str, limit: int = 6, enforce_digits: bool = Tru
         # 🔞 বট-সার্চেও অ্যাডাল্ট বাদ — নরমাল নাম লিখলে অ্যাডাল্ট মুভি আর ভেসে উঠবে না (মালিকের রিপোর্ট ফিক্স)
         stage = dict(match_stage)
         stage["$nor"] = ADULT_MATCH_OR
+        # 🚫 ৪২শ রাউন্ড: ইনঅ্যাক্টিভ-মার্ক (লুকানো) মুভি বট-সার্চেও আসবে না — শুধু অ্যাডমিন-প্যানেলে
+        stage["hidden"] = {"$ne": True}
         pipeline = [
             {"$match": stage},
             {"$group": {"_id": "$title", "doc_id": {"$first": {"$toString": "$_id"}}, "photo_id": {"$first": "$photo_id"}, "quality": {"$first": "$quality"}, "year": {"$first": "$year"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "parts": {"$sum": 1}, "qualities": {"$addToSet": {"$ifNull": ["$quality", "HD"]}}}},
@@ -10603,6 +10619,33 @@ async def web_ui(request: Request):
                • onShowReward = ইমপ্রেশন গোনা হয়েছে → সফল → resolve(true)
                • onAdsNotFound = এখন অ্যাড নেই → resolve(false) → পুলের পরের স্ক্রিপ্ট
                • ৩-মিনিট সেফটি-ক্যাপ — কোনো অবস্থাতেই ইউজার আটকে থাকবে না */
+            /* ═══ 🛠 ৪২শ রাউন্ড: TADS widget.js লেজি-লোডার ═══
+               আগে runTadsNativeAd শুধু head-ইনজেক্টেড widget.js-এর উপর ভরসা করত — প্যানেল-পুল থেকে
+               tads-স্ক্রিপ্ট কখনো মুছে গেলে widget.js লোড হতই না → ৬ সে-পরে "tads_sdk_missing" →
+               টিএস (ts.me) আর কোনোদিন চলত না। এখন গ্লোবাল tads না পেলে নিজেই widget.js ইনজেক্ট করে
+               (মালিকের নিজের widget — app_8L5Kxa883uwzxQfK) → টিএস-স্লট সবসময় চেষ্টাযোগ্য। */
+            let _tadsSdkLoading = false;
+            function _loadTadsSdk() {
+                return new Promise(function(res) {
+                    if (window.tads && window.tads.ads && typeof window.tads.ads.init === 'function') { res(true); return; }
+                    try {
+                        if (!document.getElementById('tadsWidgetLoader')) {
+                            _tadsSdkLoading = true;
+                            const _sc = document.createElement('script');
+                            _sc.id = 'tadsWidgetLoader'; _sc.async = true;
+                            _sc.src = 'https://w.tads.me/widget.js';
+                            _sc.setAttribute('data-app', 'app_8L5Kxa883uwzxQfK');
+                            document.head.appendChild(_sc);
+                        }
+                    } catch(eInj) {}
+                    let _w = 0;
+                    const _iv = setInterval(function() {
+                        _w++;
+                        if (window.tads && window.tads.ads && typeof window.tads.ads.init === 'function') { clearInterval(_iv); _tadsSdkLoading = false; res(true); }
+                        else if (_w > 24) { clearInterval(_iv); _tadsSdkLoading = false; res(false); }  /* ৬ সে-তেও নেই → ফলব্যাক */
+                    }, 250);
+                });
+            }
             function runTadsNativeAd(adult) {
                 /* 🆕 ৩০শ রাউন্ড (মালিকের সুইচ): TADS OFF হলে নেটিভ অ্যাড-প্লে বাদ — পরের স্ক্রিপ্ট/ফাইলে চলে যায় */
                 if (adult ? (monetagState.sw_tads_adult === false) : (monetagState.sw_tads === false)) { return Promise.resolve(false); }
@@ -10615,12 +10658,10 @@ async def web_ui(request: Request):
                             /* 🛠 TADS আইডি numeric না হলেও চলবে (letters/digits/-/_ — প্যানেলের কপি-করা ID
                                হুবহু বসবে) — আগে শুধু 1234-স্টাইল নম্বর নিত, বাকি ফরম্যাট নীরবে স্কিপ হত */
                             if (!_P || !/^[A-Za-z0-9_-]+$/.test(_P)) { try { _mtDiag(adult ? 'tads_no_placement_adult' : 'tads_no_placement'); } catch(eD) {} resolve(false); return; }
-                            /* widget.js head-এ লোড হয় — তবু গ্লোবাল tads রেডি না হলে ৬ সে-পর্যন্ত অপেক্ষা */
-                            let _w = 0;
-                            while (!(window.tads && window.tads.ads && typeof window.tads.ads.init === 'function') && _w < 24) {
-                                await new Promise(function(r) { setTimeout(r, 250); }); _w++;
-                            }
-                            if (!(window.tads && window.tads.ads && typeof window.tads.ads.init === 'function')) {
+                            /* 🛠 ৪২শ রাউন্ড: widget.js head-এ না থাকলেও এখন নিজেই লোড হয় (_loadTadsSdk) —
+                               গ্লোবাল tads রেডি না হলে ৬ সে-পর্যন্ত অপেক্ষা */
+                            const _sdkOk = await _loadTadsSdk();
+                            if (!_sdkOk || !(window.tads && window.tads.ads && typeof window.tads.ads.init === 'function')) {
                                 try { _mtDiag('tads_sdk_missing'); } catch(eD) {}
                                 resolve(false); return;
                             }
@@ -10828,6 +10869,28 @@ async def web_ui(request: Request):
                • ১৮+          → টিএস + Adsgram (মনিটেক কোনোদিনই নয় — মালিকের কঠোর নিয়ম)
                যেটা আসলে চলল সেটাই রিপোর্ট হয় → পরেরবার অন্য নেটওয়ার্ক আগে পায় (রিয়েল রোটেশন);
                কেউ না চললে কলার ডায়রেক্ট-লিঙ্ক গেটে ফলব্যাক করে (কেউ আটকায় না) */
+            /* ═══ 🛠 ৪২শ রাউন্ড: ক্লায়েন্ট-সাইড নো-রিপিট গার্ড (ইমপ্রেশন-প্রোটেকশন) ═══
+               সার্ভার শেষ **দুইটা** অ্যাড মনে রাখে (ad_first_net + ad_prev_net) — ক্লায়েন্টেও সেশন-লোকাল
+               '_recentNets' (শেষ ২টা) রাখা হয়: যেটা সবেমাত্র চলেছে সেটা পরের রাউন্ডের ১ম প্রাধ্যায়ে এলে
+               তালিকার শেষে সরে যায় (সেম-অ্যাড ব্যাক-টু-ব্যাক = ইমপ্রেশন কমে — মালিকের কঠোর নিয়ম)।
+               টেইল-অ্যাডের রিপোর্ট মেইন-রাউন্ডের অ্যাড মুছে দেয় না — দুইটাই মেমরিতে থাকে। */
+            let _recentNets = [];
+            function _orderNoRep(order, excludeList) {
+                order = (order || []).slice();
+                const _ex = (excludeList || []).filter(Boolean);
+                if (_ex.length && order.length > 1) {
+                    const _fresh = order.filter(function(n) { return _ex.indexOf(n) === -1; });
+                    if (_fresh.length) return _fresh.concat(order.filter(function(n) { return _ex.indexOf(n) !== -1; }));
+                }
+                return order;
+            }
+            function _markPlayed(kind) {
+                const k = String(kind || '');
+                if (!k) return;
+                _recentNets.unshift(k);
+                if (_recentNets.length > 2) _recentNets.length = 2;  /* শেষ ২টার মেমরি */
+                try { fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, mode: 'report', played: k }) }).catch(function(){}); } catch(eRep) {}
+            }
             function _rewardNets(adult) {
                 const nets = [];
                 if (!adult && monetagState.enabled && monetagState.sw_monetag !== false &&
@@ -10842,7 +10905,11 @@ async def web_ui(request: Request):
                 /* রিটার্ন: {net:'monetag'|'tads'|'adsgram', gate_id} — কেউ চলেনি হলে null
                    🎲 ৪১শ রাউন্ড: mode='mini' (ডিফল্ট) = মিনি-সেশন — সার্ভার ১ম স্লট মনিটেক দিয়েই অর্ডার দেয়
                    (মালিকের হুকুম: "টেলিগ্রাম মিনিতে মনিটেক একবার চললে শেষ হওয়ার সাথে সাথে টিএস/অ্যাডগ্রাম আসবে");
-                   mode='file' = ডায়রেক্ট-গেট রিটার্ন-অ্যাড (নো-রিপিট র‍্যান্ডম) */
+                   mode='file' = ডায়রেক্ট-গেট রিটার্ন-অ্যাড (নো-রিপিট র‍্যান্ডম)
+                   🎲 ৪২শ রাউন্ড (মালিকের হুকুম — "মিনিতে সবসময় 2টা চলবে, এটা সবসময়"):
+                   ২য় অ্যাডটা এখন এই ফাংশনের ভিতরেই গ্যারান্টেড — ১ম অ্যাড (মনিটেক) শেষ হতেই টিএস/অ্যাডগ্রাম
+                   থেকে একটা চলবে (নো-রিপিট) — তবেই ফাংশন রিটার্ন করে। আগে এটা কলার-ভিত্তিক ছিল
+                   (৪ জায়গায় আলাদা কল) — এক জায়গায় স্কিপ হলেই ইউজার ১টা অ্যাডে ফাইল পেয়ে যেত। */
                 adult = !!adult;
                 try { await loadMonetag(); } catch(eLoad) {}
                 const _ok = _rewardNets(adult);
@@ -10858,6 +10925,12 @@ async def web_ui(request: Request):
                         order = ['monetag'].concat(rest);
                     } else order = _shuffleArr(_ok.slice());
                 }
+                /* 🔁 নো-রিপিট: শেষ দুইটা অ্যাড তালিকার শেষে (ফলব্যাক-মাত্র);
+                   🎲 মালিকের মিনি-নিয়ম অক্ষত: মিনি-সেশনে মনিটেক সবসময় ১ম — তাই মিনি-মোডে মনিটেক
+                   এক্সক্লুশন-লিস্টে থাকলেও ১ম স্লটেই থাকে (শুধু টিএস/অ্যাডগ্রাম রিপিট আটকায়) */
+                const _exNet = _recentNets.filter(function(n) { return !(String(mode || 'mini') === 'mini' && n === 'monetag'); });
+                order = _orderNoRep(order, _exNet);
+                let first = null;
                 for (let oi = 0; oi < order.length; oi++) {
                     const net = String(order[oi]); let ran = false, gateId = '', howKind = net;
                     try {
@@ -10866,7 +10939,7 @@ async def web_ui(request: Request):
                             if (how && (how.how === 'code' || how.how === 'direct' || how.how === 'tads')) {
                                 ran = true; gateId = (how.gate_id || '');
                                 /* মনিটেক-ফ্লো ভেতরে থেকে TADS-ফলব্যাক চালালে আসল নেটওয়ার্ক 'tads' — সেটাই রিপোর্ট হবে */
-                                howKind = (how.how === 'tads') ? 'tads' : ((how.how === 'direct') ? 'monetag' : 'monetag');
+                                howKind = (how.how === 'tads') ? 'tads' : 'monetag';
                             }
                         } else if (net === 'tads') {
                             ran = !!(await runTadsNativeAd(adult)); howKind = 'tads';
@@ -10875,12 +10948,16 @@ async def web_ui(request: Request):
                             howKind = 'adsgram';
                         }
                     } catch(eSlot) { ran = false; }
-                    if (ran) {
-                        try { fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, mode: 'report', played: howKind }) }).catch(function(){}); } catch(eRep) {}
-                        return { net: net, how: howKind, gate_id: gateId };
-                    }
+                    if (ran) { first = { net: net, how: howKind, gate_id: gateId }; break; }
                 }
-                return null;
+                if (!first) return null;
+                _markPlayed(String(first.how || 'monetag'));  /* 🎲 আসল নেটওয়ার্কই রিপোর্ট + সেশন-মেমরি */
+                /* 🎲 ৪২শ রাউন্ড — মিনি-সেশনের গ্যারান্টেড ২য় অ্যাড: ১ম অ্যাড শেষ হতেই টিএস/অ্যাডগ্রাম থেকে
+                   একটা (নো-রিপিট) — এখানেই চলে, তারপর কলার কাউন্ট/আনলক/কয়েন বসায় */
+                if (String(mode || 'mini') === 'mini') {
+                    try { await miniChainBeforeFile('monetag', adult); } catch(eTail) {}
+                }
+                return first;
             }
             /* ═══ 🎲 ৪১শ রাউন্ড (মালিকের নতুন হুকুম — "৪টা অ্যাডের রোটেশন: মনিটেক → ডায়রেক্ট লিঙ্ক → ts.me → অ্যাডগ্রাম —
                কোনো র‍্যান্ডমলি আসবে; একটা আসার পর অন্যটা আসবে; যেটা একবার আসছে সেটা দ্বিতীয়বার আসবে না;
@@ -10911,6 +10988,9 @@ async def web_ui(request: Request):
                     if (_nets.indexOf('adsgram') !== -1) order.push('adsgram');
                     order = _shuffleArr(order);
                 }
+                /* 🔁 নো-রিপিট (মালিকের হুকুম): শেষ দুইটা অ্যাড এবার তালিকার শেষে —
+                   ১ম স্লটে আসবেই না; সব স্লট না চললে তবেই ফিরে আসে (কেউ আটকায় না) */
+                order = _orderNoRep(order, _recentNets);
                 for (let oi = 0; oi < order.length; oi++) {
                     const net = String(order[oi]); let ran = false, gateId = '', howKind = net;
                     try {
@@ -10942,7 +11022,7 @@ async def web_ui(request: Request):
                         }
                     } catch(eSlot) { ran = false; }
                     if (ran) {
-                        try { fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, mode: 'report', played: howKind }) }).catch(function(){}); } catch(eRep) {}
+                        _markPlayed(howKind);  /* 🎲 আসল নেটওয়ার্কই রিপোর্ট + সেশন-মেমরি (নো-রিপিট) */
                         return { net: net, how: howKind, gate_id: gateId };
                     }
                 }
@@ -11025,6 +11105,9 @@ async def web_ui(request: Request):
                         }
                         if (!order.length) order = (adult ? (monetagState.sw_tads_adult !== false) : (monetagState.sw_tads !== false)) ? ['tads'] : [];
                     }
+                    /* 🔁 ৪২শ রাউন্ড নো-রিপিট: শেষ দুইটা অ্যাড তালিকার শেষে (ফলব্যাক-মাত্র) —
+                       চেইনের ২য় অ্যাড কখনো ১ম অ্যাডের হুবহু রিপিট হবে না */
+                    order = _orderNoRep(order, _recentNets);
                     if (order && order.length) {
                         /* 🎯 ৩২শ রাউন্ড (মালিকের ফ্লো): মাত্র ১টা মিনি-অ্যাড (ডায়রেক্ট লিঙ্ক + ১ = মোট ২ অ্যাড —
                            বেশি দিলে ইউজার পালাবে)। order-এর ২য় এন্ট্রি = ফলব্যাক-মাত্র: ১ম স্লটের অ্যাড
@@ -11035,10 +11118,11 @@ async def web_ui(request: Request):
                             try { ran = await _mtSlotRun(order[_oi], adult); } catch(eSlot) { ran = false; }
                             if (ran) { played = String(order[_oi]); break; }
                         }
-                        if (mode === 'monetag') played = ((typeof played === 'string' && played) ? played : 'monetag');  /* রিওয়ার্ডেড-চেইনে ১ম অ্যাড মনিটেক-ই; চেইনে কিছু চললে সেটাই রিপোর্ট */
                         /* 🎲 রিপোর্ট-ব্যাক: সার্ভার আসলে যেটা চলল সেটাই 'শেষ দেখা অ্যাড' মনে রাখবে →
-                           পরেরবার এই ইউজার অন্য নেটওয়ার্ক পাবে (সেম-অ্যাড বারবার = ইমপ্রেশন/CPM কমে) */
-                        try { fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, mode: 'report', played: played }) }).catch(function(){}); } catch(eRep) {}
+                           পরেরবার এই ইউজার অন্য নেটওয়ার্ক পাবে (সেম-অ্যাড বারবার = ইমপ্রেশন/CPM কমে)।
+                           🛠 ৪২শ রাউন্ড: কিছুই না চললে রিপোর্ট নয় — _markPlayed-ই রিপোর্ট+মেমরি সামলায়;
+                           mode='monetag'-চেইনে কিছু না চললে 'monetag'-ই থাকে (১ম অ্যাড মনিটেক-ই চলেছিল) */
+                        _markPlayed(played || (mode === 'monetag' ? 'monetag' : ''));
                         return;
                     }
                     /* 🛡️ সার্ভার-রোটেশন ফেল হলে আগের নিয়ম (পুল-শাফল → যেটা চলে সেটাই) — কেউ আটকাবে না */
@@ -11058,7 +11142,7 @@ async def web_ui(request: Request):
                         for (let i = 0; i < picks.length; i++) {
                             let ran = false;
                             try { ran = await runMiniAdOverlay(picks[i], adult); } catch(e) { ran = false; }
-                            if (ran) break;
+                            if (ran) { _markPlayed(String(picks[i].type === 'adsgram' ? 'adsgram' : 'tads')); break; }
                         }
                     }
                 } catch(e2) {}
@@ -11137,6 +11221,11 @@ async def web_ui(request: Request):
                        TADS (টিএস) নেটিভ অ্যাড চেষ্টা হবে; ওটাও না চললে কলারের নরমাল ডায়রেক্ট-গেট ফলব্যাক
                        (আগের মতোই — কেউ খালি-হাতে আটকে থাকবে না)। মিনি-অ্যাপের অ্যাড-ধাপ এখন ১০০% নেটিভ। */
                     function tryLink() {
+                        /* 🛠 ৪২শ রাউন্ড: মনিটেক-স্লটের TADS-ফলব্যাকও নো-রিপিট মানে —
+                           টিএস সবেমাত্র চলে থাকলে (শেষ ২ অ্যাডের মেমরিতে থাকলে) এখানে আবার টিএস
+                           চালায় না — reject করে রোটেশনের পরের স্লটে (ডায়রেক্ট/অ্যাডগ্রাম) যায়;
+                           নইলে মনিটেক-স্লট প্রতি রাউন্ডে টিএস-ই ফেলে সেম-অ্যাড রিপিট হত (ইমপ্রেশন-ক্ষতি) */
+                        if (_recentNets.indexOf('tads') !== -1) { _mtDiag('no_entries'); reject('no_ad'); return; }
                         runTadsNativeAd(false).then(function(ran) {
                             if (ran) { _mtDiag('tads_ok'); resolve({how: 'tads'}); return; }
                             _mtDiag('no_entries');
@@ -11871,11 +11960,10 @@ async def web_ui(request: Request):
                         closeModal('adModal');
                         const _net = String(_won.net || '');
                         const _kind = (_net === 'monetag') ? String(_won.how || 'monetag') : _net;  /* monetag-ফ্লোর ভেতরের tads-ফলব্যাক = kind 'tads' */
-                        const _needChain = (_net === 'monetag' && String(_won.how) !== 'tads');  /* মনিটেক চলে শেষ → পরের মিনি-অ্যাড (টিএস/Adsgram র‍্যান্ডম); টিএস/Adsgram নিজে চললে ডাবল চেইন নয় */
+                        /* 🎲 ৪২শ রাউন্ড: মিনি-সেশনের গ্যারান্টেড ২য় অ্যাড (মনিটেক শেষ → টিএস/Adsgram র‍্যান্ডম,
+                           নো-রিপিট) এখন _rewardedRotate-র ভিতরেই চলে এসেছে — কলারে আর কোনো আলাদা
+                           চেইন নেই (ডাবল-চেইন বন্ধ); এখানে শুধু কাউন্ট/আনলক/কয়েন বসে */
                         if (adGatePurpose === 'adcoin') {
-                            /* 💰 ৪১শ রাউন্ড: মিনি-সেশনের ২য় অ্যাড আগে — মনিটেক শেষ → টিএস/Adsgram র‍্যান্ডম-টেইল
-                               (মালিকের হুকুম: "মিনিতে সবসময় 2টা চলবে") → তারপরই +৫ কয়েন */
-                            if (_net === 'monetag' && String(_won.how || '') !== 'tads') { try { await miniChainBeforeFile('monetag'); } catch(eTailC) {} }
                             /* 💰 কয়েন: অ্যাড শেষ হতেই সাথে সাথে +৫ — কোনো অপেক্ষা নেই */
                             try {
                                 const d = await _fetchJsonRetry('/api/web/coins/adcollect', {initData: INIT_DATA, kind: _kind, gate_id: (_won.gate_id || '')}, 4);
@@ -11889,15 +11977,13 @@ async def web_ui(request: Request):
                         if (adGatePurpose === 'unlock_count') {
                             /* 🆕 ২১শ রাউন্ড: অ্যাড পুরো চলেছে → এখনই কাউন্ট বসবে + পপআপ
                                ("সফলভাবে N নম্বর কমপ্লিট — এখন N+১ কমপ্লিট করুন");
-                               🎲 ৪০শ রাউন্ড: মনিটেক-চেইন = টিএস/Adsgram র‍্যান্ডম রোটেশন (হেল্পার রিপোর্ট করে দেয়) */
-                            if (_needChain) { try { await miniChainBeforeFile('monetag'); } catch(eMiniU) {} }
+                               🎲 ৪২শ রাউন্ড: মিনি-সেশনের ২য় অ্যাড _rewardedRotate-র ভিতরেই শেষ — এখানে শুধু কাউন্ট */
                             adGatePurpose = 'file';
                             await unlockAllCount(activeFileId, (_won.gate_id || ''));
                             return;
                         }
                         /* প্রতি-কোয়ালিটি আনলক (file_q): অ্যাড শেষ = আনলক + ফাইল সাথে সাথে
-                           🎲 ৪০শ রাউন্ড: মনিটেক-চেইন = টিএস/Adsgram র‍্যান্ডম রোটেশন → ✕ ক্লোজ → আনলক + ফাইল */
-                        if (_needChain) { try { await miniChainBeforeFile('monetag'); } catch(eMiniM) {} }
+                           🎲 ৪২শ রাউন্ড: মিনি-সেশনের ২য় অ্যাড _rewardedRotate-র ভিতরেই শেষ → ✕ ক্লোজ → আনলক + ফাইল */
                         try {
                             const d = await _fetchJsonRetry('/api/web/unlock/file/ad', {movie_id: activeFileId, kind: _kind, gate_id: (_won.gate_id || ''), initData: INIT_DATA}, 4);
                             if (d && d.ok) {
@@ -11938,7 +12024,7 @@ async def web_ui(request: Request):
                     saveGateLS(g.gate_id, String(activeFileId || ''), adGatePurpose);  // 🔧 রিলোড-রিকভারি: gate_id + purpose সেভ
                     /* 🎲 ৪১শ রাউন্ড: ডায়রেক্ট-গেট খুলল = ইউজার 'direct' অ্যাড দেখছে — সেটাই শেষ-দেখা নেটওয়ার্ক;
                        ফলে পরের রোটেশনে (unlock/mini/file) সাথে সাথে আবার ডায়রেক্ট ১ম স্লটে আসবে না (নো-রিপিট) */
-                    try { fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, mode: 'report', played: 'direct' }) }).catch(function(){}); } catch(eRepD) {}
+                    _markPlayed('direct');
                     if (g.wait) adSettings.ad_wait = g.wait;
                     if (g.count) adSettings.ad_count = Math.max(1, g.count);
                     /* 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার (মালিকের নতুন সিস্টেম): লিংক মিনি-অ্যাপের ভিতরেই খুলবে —
@@ -15283,7 +15369,11 @@ async def web_monetag_ads(d: dict = Body(...)):
                 # 🔞 ৩৩শ রাউন্ড: ১৮+ এ মনিটেক নেই — শুধু TADS-স্ক্রিপ্ট + Adult Placement ID (জোন/লিঙ্ক-পুল বাদ)
                 "adult_codes": [], "adult_scripts": ascripts,
                 "tads_placement_adult": str(cfg.get("tads_placement_adult") or ""),
-                "mini_flow": bool(cfg.get("mini_flow")),  # 🆕 নতুন অ্যাড-ফ্লো টগল (মালিকের প্যানেল-সুইচ)
+                # 🆕 নতুন অ্যাড-ফ্লো টগল (মালিকের প্যানেল-সুইচ)
+                # 🛠 ৪২শ রাউন্ড: আগে bool(cfg.get("mini_flow")) হত — পুরনো DB-ডকে ফিল্ড না থাকলে
+                # False যেত → মিনি-অ্যাড-চেইন (মনিটেকের পরে টিএস/অ্যাডগ্রাম) নীরবে বন্ধ হয়ে যেত
+                # ("মনিটেক চলে সাথে সাথে ফাইল" বাগের মূল কারণগুলোর একটা)। এখন ডিফল্ট ON।
+                "mini_flow": bool(cfg.get("mini_flow", True)),
                 "tads_placement": str(cfg.get("tads_placement") or ""),  # 🆕 TADS Widget placement (fullscreen-অ্যাডের জন্য)
                 # 🆕 ৩০শ রাউন্ড: প্রতি নেটওয়ার্কের আলাদা ON/OFF সুইচ-স্টেট — মিনি-অ্যাপ JS-ও দ্বিতীয় প্রহরী হিসেবে মানবে
                 "sw_monetag": bool(cfg.get("sw_monetag", True)),
@@ -15334,23 +15424,58 @@ async def ads_next(d: dict = Body(...)):
         if _mode == "report":
             # 🎲 মিনি-অ্যাপ জানালো আসলে কোন নেটওয়ার্কের অ্যাড চলল — সেটাই 'শেষ দেখা অ্যাড' হিসেবে সেভ
             #    (৪১শ রাউন্ড: 'direct'-ও গোনা হয় — ডায়রেক্ট-গেট খুললে সেটাও শেষ-দেখা অ্যাড)
+            #    🛠 ৪২শ রাউন্ড: আগের শেষ-অ্যাড ad_prev_net-এ সরে যায় (শেষ দুইটার মেমরি)
             played = str(d.get("played") or "")
             if played in ("monetag", "tads", "adsgram", "direct"):
-                await db.users.update_one({"user_id": wuid}, {"$set": {"ad_first_net": played}}, upsert=True)
+                _uold = await db.users.find_one({"user_id": wuid}, {"ad_first_net": 1}) or {}
+                await db.users.update_one({"user_id": wuid},
+                                          {"$set": {"ad_first_net": played, "ad_prev_net": str(_uold.get("ad_first_net") or "")}}, upsert=True)
             return {"ok": True}
-        u = await db.users.find_one({"user_id": wuid}, {"ad_first_net": 1})
+        u = await db.users.find_one({"user_id": wuid}, {"ad_first_net": 1, "ad_prev_net": 1})
+        # 🛠 ৪২শ রাউন্ড: শেষ **দুইটা** অ্যাড মনে রাখা হয় (ad_first_net = সর্বশেষ, ad_prev_net = তার আগেটা) —
+        # মনিটেক-চেইনের টেইল-অ্যাড রিপোর্টে সর্বশেষ-রাউন্ডের অ্যাড (যেমন ডায়রেক্ট) মুছে যেত →
+        # পরের রাউন্ডে আবার সেম অ্যাড ১ম স্লটে ফিরে আসত (দুই-অ্যাড-আগের রিপিট)। এখন দুটোই বাদ।
         last = str((u or {}).get("ad_first_net") or "")
+        prev = str((u or {}).get("ad_prev_net") or "")
         def _order(pool):
             # 🔁 নো-রিপিট (মালিকের হুকুম — "যেটা একবার আসছে ওইটা আর আসবে না দ্বিতীয়বার"):
-            #    শেষবার যেটা দেখেছে সেটা ১ম স্লট থেকে বাদ; বাকিগুলো র‍্যান্ডম শাফল; বাকি = ফলব্যাক-ক্রম
+            #    শেষ দুইটা অ্যাড এবারের ক্রমের ১ম স্লটে আসবেই না — বাকিগুলো র‍্যান্ডম শাফল;
+            #    শেষ-দেখা অ্যাডগুলো তালিকার একদম শেষে (ফলব্যাক-মাত্র — সবগুলো স্লট না চললে তবেই ফিরে আসে)।
             pool = [n for n in pool if n]
+            _recent = [x for x in (last, prev) if x]
             if len(pool) > 1:
-                cands = [n for n in pool if n != last] or list(pool)
-                random.shuffle(cands)
-                return [cands[0]] + [n for n in pool if n != cands[0]]
+                _fresh = [n for n in pool if n not in _recent]
+                if _fresh:
+                    random.shuffle(_fresh)
+                    _back = [n for n in pool if n in _recent]
+                    return _fresh + _back
+            random.shuffle(pool)
             return pool
+        if _mode == "unlock":
+            # 🎲 ৪১শ রাউন্ড (মালিকের হুকুম — "৪টা অ্যাডের রোটেশন: মনিটেক → ডায়রেক্ট লিঙ্ক → ts.me → অ্যাডগ্রাম,
+            #    কোনো র‍্যান্ডমলি আসবে; একটা আসার পর অন্যটা আসবে; ts.me না থাকলে বাকি ৩টা"):
+            #    সব-আনলকের প্রতিটা রাউন্ড এখন ৪-নেটওয়ার্ক এক পুলে র‍্যান্ডম + নো-রিপিট।
+            # 🛠 ৪২শ রাউন্ড: ১৮+ আনলকও এই শাখায় আসে — মনিটেক বাদ (১৮+ সাপোর্ট নেই), তবে
+            #    ১৮+ ডায়রেক্ট-লিঙ্ক পুল + টিএস(১৮+) + Adsgram(১৮+) — তিনটাই রোটেশনে থাকবে
+            #    (আগে `if adult: return` শর্টকাটে আটকে ১৮+ আনলকে ডায়রেক্ট লিঙ্ক স্লট চলতই না)।
+            _dl_ok = bool(await get_setting("direct_ads_enabled", True))
+            _has_direct = False
+            if _dl_ok:
+                try:
+                    _dlc = await db.settings.find_one({"id": "adult_direct_links" if adult else "direct_links"})
+                    if ((_dlc or {}).get("links") or []): _has_direct = True
+                    if not _has_direct and not adult:
+                        # মনিটেক লিঙ্ক-পুলও গেটের মিক্স-রোটেশনে ঘোরে — ওটাও ডায়রেক্ট-স্লটের জ্বালানি
+                        # (১৮+ এ মনিটেক-লিঙ্ক ফলব্যাক নয় — ১৮+ শুধু নিজের adult_direct_links পুলে)
+                        _has_direct = any(e.get("type") == "link" and str(e.get("value") or "").startswith(("http://", "https://"))
+                                          for e in (_mtc.get("entries") or []))
+                except Exception: _has_direct = False
+            _nets = (["monetag"] if (_mt_on and not adult) else []) + (["direct"] if _has_direct else []) + \
+                    ((["tads"] if _tads_adult_on else []) + (["adsgram"] if _ag_on_adult else []) if adult else
+                     (["tads"] if _tads_on else []) + (["adsgram"] if _ag_on else []))
+            return {"ok": True, "adult": bool(adult), "order": _order(_nets)}
         if adult:
-            # 🔞 ১৮+ এ মনিটেক একেবারেই নয় (সাপোর্ট নেই — অ্যাকাউন্ট-রিস্ক) — শুধু টিএস + Adsgram (আলাদা ১৮+ সুইচ)
+            # 🔞 ১৮+ মিনি/ফাইল-সেশনে মনিটেক একেবারেই নয় (সাপোর্ট নেই — অ্যাকাউন্ট-রিস্ক) — শুধু টিএস + Adsgram (আলাদা ১৮+ সুইচ)
             _nets = (["tads"] if _tads_adult_on else []) + (["adsgram"] if _ag_on_adult else [])
             return {"ok": True, "adult": True, "order": _order(_nets)}
         if _mode == "monetag":
@@ -15364,24 +15489,6 @@ async def ads_next(d: dict = Body(...)):
             _rest = (["tads"] if _tads_on else []) + (["adsgram"] if _ag_on else [])
             random.shuffle(_rest)
             return {"ok": True, "adult": False, "order": (["monetag"] if _mt_on else []) + _rest}
-        if _mode == "unlock":
-            # 🎲 ৪১শ রাউন্ড (মালিকের হুকুম — "৪টা অ্যাডের রোটেশন: মনিটেক → ডায়রেক্ট লিঙ্ক → ts.me → অ্যাডগ্রাম,
-            #    কোনো র‍্যান্ডমলি আসবে; একটা আসার পর অন্যটা আসবে; ts.me না থাকলে বাকি ৩টা"):
-            #    সব-আনলকের প্রতিটা রাউন্ড এখন ৪-নেটওয়ার্ক এক পুলে র‍্যান্ডম + নো-রিপিট।
-            _dl_ok = bool(await get_setting("direct_ads_enabled", True))
-            _has_direct = False
-            if _dl_ok:
-                try:
-                    _dlc = await db.settings.find_one({"id": "adult_direct_links" if adult else "direct_links"})
-                    if ((_dlc or {}).get("links") or []): _has_direct = True
-                    if not _has_direct and not adult:
-                        # মনিটেক লিঙ্ক-পুলও গেটের মিক্স-রোটেশনে ঘোরে — ওটাও ডায়রেক্ট-স্লটের জ্বালানি
-                        _has_direct = any(e.get("type") == "link" and str(e.get("value") or "").startswith(("http://", "https://"))
-                                          for e in (_mtc.get("entries") or []))
-                except Exception: _has_direct = False
-            _nets = (["monetag"] if (_mt_on and not adult) else []) + (["direct"] if _has_direct else []) + \
-                    (["tads"] if _tads_on else []) + (["adsgram"] if _ag_on else [])
-            return {"ok": True, "adult": bool(adult), "order": _order(_nets)}
         # mode='file' (ডায়রেক্ট লিঙ্ক থেকে ফিরে আসার পরের মিনি-অ্যাড): মনিটেক/টিএস/Adsgram — নো-রিপিট + র‍্যান্ডম
         _nets = (["monetag"] if _mt_on else []) + (["tads"] if _tads_on else []) + (["adsgram"] if _ag_on else [])
         return {"ok": True, "adult": False, "order": _order(_nets)}
