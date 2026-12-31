@@ -77,9 +77,10 @@ VERIFY_MEMBER_TTL_SEC = 30            # 🧠 মেম্বারশিপ-ক�
 VERIFY_NOT_JOINED_TXT = "You have not joined yet."  # ✅ Verify-এ জয়েন না থাকলে পপ-আপ অ্যালার্ট (রেফারেন্স বটের মতো)
 
 # 😴 ইনঅ্যাকটিভ-সিস্টেম (মালিকের নতুন নির্দেশ): ভিউ এর নিচে নেমে গেলে মুভি "ইনঅ্যাকটিভ" —
-# শুধু এডমিন প্যানেলের 😴 ইনঅ্যাকটিভ ট্যাবে লিস্ট (বটে কোনো ইনঅ্যাকটিভ-রিপোর্ট যায় না — মালিকের হুকুম);
-# 🟢 Active চাপলে শুধু লক-চ্যানেলে রি-পোস্ট (ব্রডকাস্ট নয়)
+# প্যানেলের 😴 ইনঅ্যাকটিভ ট্যাবে লিস্ট + দৈনিক রিপোর্ট; 🟢 Active চাপলে শুধু লক-চ্যানেলে রি-পোস্ট (ব্রডকাস্ট নয়)
 INACTIVE_VIEW_THRESHOLD = int(os.getenv("INACTIVE_VIEW_THRESHOLD", "20"))  # ভিউ < ২০ = ইনঅ্যাকটিভ
+INACTIVE_REPORT_HOUR = int(os.getenv("INACTIVE_REPORT_HOUR", "10"))        # দৈনিক রিপোর্ট — সকাল ১০টা (সার্ভার-টাইম)
+INACTIVE_REPORT_LIMIT = 30                                                  # রিপোর্টে সর্বোচ্চ কয়টা মুভি
 
 # ==========================================
 # 💰 ডিফল্ট অ্যাড কনফিগ (Adsterra + Monetag)
@@ -885,7 +886,7 @@ async def on_startup():
     asyncio.create_task(auto_lock_worker())
     asyncio.create_task(schedule_worker())  # ⏰ শিডিউল-কিউ ওয়ার্কার (মালিকের নতুন শিডিউল-সিস্টেম)
     asyncio.create_task(schedule_log_retry_worker())  # 🆕 ফেলড লগ-পোস্টের অটো-রিট্রাই (শিডিউল লগ-ফেল স্থায়ী সমাধান)
-    # 😴 ইনঅ্যাকটিভ-রিপোর্ট ওয়ার্কার বাদ (মালিকের হুকুম): রিপোর্ট এখন শুধু এডমিন প্যানেলের 😴 ট্যাবে — বটে কোনো রিপোর্ট-মেসেজ যায় না
+    asyncio.create_task(inactive_report_worker())  # 😴 দৈনিক ইনঅ্যাকটিভ-রিপোর্ট (প্রতিদিন সকাল ১০টায় মালিককে কম-ভিউ লিস্ট)
     asyncio.create_task(self_pinger()) # ✅ এই লাইনটা যোগ করো
     # 🖼️ বট-প্রোফাইলের খালি "Description" লাইনে পরিষ্কার বর্ণনা বসাই (১ বার, স্টার্টআপে)
     # 📌 নোট: "X monthly users" ব্যাজটা টেলিগ্রাম নিজেই বটের আসল মান্থলি-অ্যাক্টিভ-ইউজার দেখে অটো দেখায় —
@@ -1296,7 +1297,7 @@ async def search_movies_smart(q: str, limit: int = 6, enforce_digits: bool = Tru
         # 🌐 ধাপ ৪: ব্যঞ্জন-কঙ্কাল ফলব্যাক (বাংলা↔ল্যাটিন + বানান-ভুল) — 'ব্যাচেলর পয়েন্ট'/'রঘু ডাকাত' ক্রস-স্ক্রিপ্ট ম্যাচ;
         # গ্রুপ ও বট একই ফাংশন ব্যবহার করে বলে দুটোতেই একই রকম রেসপন্স
         try:
-            cand_rows = await db.movies.aggregate([{"$sort": {"created_at": -1}}, {"$limit": 500}, {"$project": {"title": 1, "_id": 0}}]).to_list(500)
+            cand_rows = await db.movies.aggregate([{"$match": {"hidden": {"$ne": True}}}, {"$sort": {"created_at": -1}}, {"$limit": 500}, {"$project": {"title": 1, "_id": 0}}]).to_list(500)
         except Exception: cand_rows = []
         cand_titles = []
         for r in cand_rows:
@@ -1358,7 +1359,7 @@ async def _fuzzy_pick(words, limit_titles=500):
     qw = [w for w in (words or []) if len(w) >= 4 and not w.isdigit() and any(c.isalpha() for c in w)]
     if not qw: return None
     try:
-        rows = await db.movies.aggregate([{"$sort": {"created_at": -1}}, {"$limit": limit_titles}, {"$project": {"title": 1, "_id": 0}}]).to_list(limit_titles)
+        rows = await db.movies.aggregate([{"$match": {"hidden": {"$ne": True}}}, {"$sort": {"created_at": -1}}, {"$limit": limit_titles}, {"$project": {"title": 1, "_id": 0}}]).to_list(limit_titles)
     except Exception: return None
     titles = []
     for r in rows:
@@ -1704,7 +1705,7 @@ async def _similar_buttons(words, limit=4):
             if res: break
     if not res:
         try:
-            rows = await db.movies.aggregate([{"$sort": {"created_at": -1}}, {"$limit": 500}, {"$project": {"title": 1, "_id": 0}}]).to_list(500)
+            rows = await db.movies.aggregate([{"$match": {"hidden": {"$ne": True}}}, {"$sort": {"created_at": -1}}, {"$limit": 500}, {"$project": {"title": 1, "_id": 0}}]).to_list(500)
         except Exception: rows = []
         titles = [r.get("title") or "" for r in rows if r.get("title")]
         hit = _skeleton_hit(core or (words or []), titles) if titles else None
@@ -1824,7 +1825,7 @@ async def handle_group_search(m: types.Message):
     if not ok:
         try:
             cand_rows = await db.movies.aggregate([
-                {"$sort": {"created_at": -1}}, {"$limit": 500}, {"$project": {"title": 1, "_id": 0}}
+                {"$match": {"hidden": {"$ne": True}}}, {"$sort": {"created_at": -1}}, {"$limit": 500}, {"$project": {"title": 1, "_id": 0}}
             ]).to_list(500)
         except Exception as e:
             if GROUP_SEARCH_DEBUG: print(f"👥 → ফলব্যাক-লিস্ট আনতে ব্যর্থ: {e}", flush=True)
@@ -3313,10 +3314,11 @@ async def send_log_post(data, selected_cats, movie_id):
 
 # ==========================================
 # 😴 ইনঅ্যাকটিভ-সিস্টেম (মালিকের নতুন নির্দেশ):
-# • ভিউ ২০-এর কম এমন মুভি = ইনঅ্যাকটিভ → শুধু এডমিন প্যানেলের 😴 ট্যাবে লিস্ট (টাইটেল-ভিত্তিক, কম-ভিউ আগে)
-#   — বটে ইনঅ্যাকটিভ-রিপোর্ট আর পাঠানো হয় না (মালিকের হুকুম: রিপোর্ট শুধু এডমিন প্যানেলেই থাকবে)
+# • ভিউ ২০-এর কম এমন মুভি = ইনঅ্যাকটিভ → প্যানেলের 😴 ট্যাবে লিস্ট (টাইটেল-ভিত্তিক, কম-ভিউ আগে)
 # • 🟢 Active চাপলে ওই মুভি সাথে সাথে **লক চ্যানেলে** (LOG_CHANNEL_ID) আবার পোস্ট হয় —
 #   ব্রডকাস্ট নয়, শুধু লক-চ্যানেল-পোস্ট (মালিকের স্পষ্ট নির্দেশ)
+# • প্রতিদিন সকাল ১০টায় মালিককে কম-ভিউ মুভির রিপোর্ট যাবে — রি-অ্যাকটিভ করার পরও ভিউ না বাড়লে
+#   পরের দিনের রিপোর্টে আবার দেখাবে (লাইভ ভিউ থেকে প্রতিদিন ফ্রেশ হিসাব)
 # ==========================================
 async def get_inactive_movies(limit: int = 100):
     """📋 টাইটেল-ভিত্তিক ইনঅ্যাকটিভ লিস্ট: একই টাইটেলের সব পার্টের ভিউ যোগ করে < থ্রেশহোল্ড গুলো, কম-ভিউ আগে।"""
@@ -3366,10 +3368,50 @@ async def reactivate_movie_by_doc(doc_id: str):
     except Exception as e:
         return False, str(e)
 
-# 😴 ৪১শ রাউন্ড (মালিকের হুকুম): বটের দৈনিক ইনঅ্যাকটিভ-রিপোর্ট (send_inactive_report +
-# inactive_report_worker) সম্পূর্ণ বাদ — কম-ভিউ মুভির লিস্ট এখন **শুধু এডমিন প্যানেলের 😴 ট্যাবে**
-# (/api/admin/inactive) দেখা যাবে; বট-চ্যাটে এই রিপোর্ট আর কোনোদিন যাবে না।
-# 🟢 Active বাটনের লক-চ্যানেল রি-পোস্ট (reactivate_movie_by_doc) আগের মতোই অক্ষত।
+async def send_inactive_report():
+    """😴 দৈনিক রিপোর্ট: ভিউ-কম মুভির লিস্ট মালিককে (প্রতিদিন একবার — inactive_report_worker থেকে)।
+    রি-অ্যাকটিভ করার পরও ভিউ কম থাকলে পরের দিনের রিপোর্টে আবার আসবে — লাইভ-ভিউ থেকে ফ্রেশ হিসাব।"""
+    try:
+        rows = await get_inactive_movies(INACTIVE_REPORT_LIMIT)
+        if not rows:
+            text = (f"😴 <b>ইনঅ্যাকটিভ রিপোর্ট</b> — প্রতিদিনের চেক\n\n"
+                    f"🎉 ভালো খবর! ভিউ <b>{INACTIVE_VIEW_THRESHOLD}</b>-এর কম এমন কোনো মুভি নেই — সব মুভি ভালো চলছে।")
+        else:
+            _lines = []
+            for r in rows:
+                _t = html.escape(str(r.get("_id") or "Untitled"), quote=False)[:60]
+                _rp = f" | 🔄 {int(r.get('reposts') or 0)} বার রি-অ্যাকটিভ" if (r.get("reposts") or 0) > 0 else ""
+                _lines.append(f"• <b>{_t}</b> — 👁 {int(r.get('views') or 0)} ভিউ | 📥 {int(r.get('clicks') or 0)}{_rp}")
+            text = (f"😴 <b>ইনঅ্যাকটিভ রিপোর্ট</b> — প্রতিদিনের চেক\n\n"
+                    f"নিচের <b>{len(rows)}টা মুভিতে</b> ভিউ <b>{INACTIVE_VIEW_THRESHOLD}</b>-এর কম (কম-ভিউ আগে):\n\n"
+                    + "\n".join(_lines)
+                    + f"\n\n💡 অ্যাডমিন প্যানেলের <b>😴 ইনঅ্যাকটিভ</b> ট্যাব থেকে <b>🟢 Active</b> চাপলে ওই মুভি সাথে সাথে লক চ্যানেলে আবার পোস্ট হয়ে যাবে।\n"
+                      f"(রি-অ্যাকটিভ করার পরও ভিউ কম থাকলে পরের রিপোর্টে আবার দেখাবে — সর্বোচ্চ {INACTIVE_REPORT_LIMIT}টা/দিন)")
+        _target = OWNER_ID or next(iter(admin_cache), None)
+        if not _target:
+            print("⚠️ inactive report: পাঠানোর মালিক/অ্যাডমিন পাওয়া যায়নি"); return
+        await bot.send_message(_target, text, parse_mode="HTML", disable_web_page_preview=True)
+        print(f"😴 দৈনিক ইনঅ্যাকটিভ-রিপোর্ট পাঠানো হলো ({len(rows)}টা মুভি) → {_target}")
+    except TelegramForbiddenError:
+        print("⚠️ inactive report: বট-মালিক চ্যাট ব্লক/স্টার্ট দেয়নি")
+    except Exception as e:
+        print(f"⚠️ inactive report error: {e}")
+
+async def inactive_report_worker():
+    # 😴 মালিকের নতুন নির্দেশ: প্রতিদিন একবার (সকাল ১০টা, সার্ভার-টাইম) কম-ভিউ মুভির রিপোর্ট
+    while True:
+        try:
+            _now = datetime.datetime.now()
+            _target = _now.replace(hour=INACTIVE_REPORT_HOUR, minute=0, second=0, microsecond=0)
+            if _target <= _now: _target += datetime.timedelta(days=1)
+            await asyncio.sleep((_target - _now).total_seconds())
+            await send_inactive_report()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"⚠️ inactive report worker error: {e}")
+            await asyncio.sleep(300)  # এরর হলে ৫ মিনিট পর আবার চেষ্টা
+
 
 # নতুন মুভি হিসেবে ব্রডকাস্ট করার ফাংশন (DB + লগ পোস্ট + সব ইউজারকে নোটিফিকেশন)
 @dp.callback_query(F.data == "action_new_bcast")
@@ -3916,7 +3958,7 @@ def req_title_match(rtitle: str, ryear: str, utitle: str) -> bool:
 async def find_movie_match_for_request(rtitle: str, ryear: str = ""):
     """🧠 রিকোয়েস্ট-নামের সাথে সবচেয়ে নতুন মিলে-যাওয়া মুভি (সর্বশেষ ৪০০টার ভেতরে খোঁজা) — পেলে ফুল-ডক"""
     try:
-        cand = await db.movies.find({}, {"title": 1, "photo_id": 1}).sort("created_at", -1).limit(400).to_list(400)
+        cand = await db.movies.find({"hidden": {"$ne": True}}, {"title": 1, "photo_id": 1}).sort("created_at", -1).limit(400).to_list(400)
         for m in cand:
             if req_title_match(rtitle, ryear, m.get("title") or ""):
                 return m
@@ -4625,13 +4667,22 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             <section id="sec-inactive" class="sec">
                 <h2 class="sec-title"><i class="fa-solid fa-moon"></i> ইনঅ্যাকটিভ — কম-ভিউ মুভি</h2>
                 <div class="card">
-                    <div class="note" style="margin-bottom:12px;">😴 <b>যেসব মুভিতে ভিউ <span id="inactThr">২০</span>-এর কম</b> — সেগুলো এই লিস্টে আসবে (কম-ভিউ আগে, টাইটেল-ভিত্তিক — একই মুভির সব পার্টের ভিউ একত্রে গোনা হয়)। লিস্টটা শুধু এই প্যানেলেই দেখা যায় — বটে ইনঅ্যাকটিভ-রিপোর্ট পাঠানো হয় না। 🟢 <b>Active</b> চাপলে ওই মুভি সাথে সাথে <b>লক চ্যানেলে</b> আবার পোস্ট হয়ে যাবে (পোস্টার + Watch Now সহ, নতুন আপলোডের মতোই) — <b>ব্রডকাস্ট যাবে না</b>, শুধু লক-চ্যানেল-পোস্ট। হিসাব প্রতিবার লাইভ-ভিউ থেকে ফ্রেশ হয়।</div>
+                    <div class="note" style="margin-bottom:12px;">😴 <b>যেসব মুভিতে ভিউ <span id="inactThr">২০</span>-এর কম</b> — সেগুলো এই লিস্টে আসবে (কম-ভিউ আগে, টাইটেল-ভিত্তিক — একই মুভির সব পার্টের ভিউ একত্রে গোনা হয়)। প্রতিদিন সকাল ১০টায় এই লিস্টের <b>রিপোর্ট মালিককে বট-চ্যাটে</b> পাঠানো হয়। 🟢 <b>Active</b> চাপলে ওই মুভি সাথে সাথে <b>লক চ্যানেলে</b> আবার পোস্ট হয়ে যাবে (পোস্টার + Watch Now সহ, নতুন আপলোডের মতোই) — <b>ব্রডকাস্ট যাবে না</b>, শুধু লক-চ্যানেল-পোস্ট। রি-অ্যাকটিভ করার পরও ভিউ কম থাকলে পরের দিনের রিপোর্টে আবার দেখাবে — হিসাব প্রতিদিন লাইভ-ভিউ থেকে ফ্রেশ হয়।</div>
                     <div class="row" style="flex-wrap:wrap; gap:10px; margin-bottom:14px;">
                         <button class="btn btn-ghost" onclick="loadInactive()"><i class="fa-solid fa-rotate"></i> রিফ্রেশ</button>
+                        <button class="btn btn-grad" onclick="sendInactiveReportNow()"><i class="fa-solid fa-paper-plane"></i> রিপোর্ট এখনই পাঠান</button>
                     </div>
                     <table>
                         <thead><tr><th>#</th><th>মুভি</th><th>👁 ভিউ</th><th>📥 ডাউনলোড</th><th>🔄 রি-অ্যাকটিভ</th><th>অ্যাকশন</th></tr></thead>
                         <tbody id="inactTableBody"><tr><td colspan="6" class="empty">লোড হচ্ছে...</td></tr></tbody>
+                    </table>
+                </div>
+                <div class="card" style="margin-top:16px;">
+                    <h3 style="font-size:15px; font-weight:900; margin-bottom:6px;">🚫 বট থেকে লুকানো মুভি <span style="font-size:11px; color:var(--mut); font-weight:700;">(ইনঅ্যাক্টিভ-মার্ক করা — শুধু এই প্যানেলে; বটের কোনো লিস্ট/সার্চে নেই)</span></h3>
+                    <div class="note" style="margin-bottom:12px;">🚫 <b>লুকান</b> চাপলে ওই মুভি (একই টাইটেলের সব পার্ট) বট+মিনি-অ্যাপের হোম/সার্চ/ক্যাটাগরি/ট্রেন্ডিং — সব জায়গা থেকে উঠে যাবে। 👁 <b>দেখান</b> চাপলে আবার সবার সামনে ফিরে আসবে।</div>
+                    <table>
+                        <thead><tr><th>#</th><th>মুভি</th><th>👁 ভিউ</th><th>📥 ডাউনলোড</th><th>পার্ট</th><th>লুকানো হয়েছে</th><th>অ্যাকশন</th></tr></thead>
+                        <tbody id="hiddenTableBody"><tr><td colspan="7" class="empty">লোড হচ্ছে...</td></tr></tbody>
                     </table>
                 </div>
             </section>
@@ -5165,7 +5216,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 if (name === 'overview') { fetchStats(); fetchFunnel(); }
                 if (name === 'ads') fetchConfig();
                 if (name === 'vchannels') loadVChannels();  // 🔒 অ্যাড চ্যানেল (চ্যানেল-ভেরিফাই গেট) ট্যাব খুললেই লোড
-                if (name === 'inactive') loadInactive();  // 😴 ইনঅ্যাকটিভ ট্যাব খুললেই কম-ভিউ লিস্ট লোড
+                if (name === 'inactive') { loadInactive(); loadHiddenMovies(); }  // 😴 ইনঅ্যাকটিভ ট্যাব: কম-ভিউ + 🚫 লুকানো-মুভি লিস্ট
                 if (name === 'gate') { fetchConfig(); loadSeriesPerPage(); }  // 🎬 সিরিজ পেজিনেশন সেটিং-ও লোড
                 if (name === 'gate') { loadAdminContact(); loadDisplaySettings(); }  // 🎧 অ্যাডমিন কন্টাক্ট + 🧭 ডিসপ্লে সেটিংস-ও লোড
                 if (name === 'broadcast') loadBroadcasts();  // 📢 ব্রডকাস্ট ট্যাব খুললেই লোড (মালিকের নতুন নির্দেশ)
@@ -5707,13 +5758,14 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 const tbody = document.getElementById('movieTableBody');
                 if (!list.length) { tbody.innerHTML = '<tr><td colspan="6" class="empty">কোনো মুভি নেই</td></tr>'; return; }
                 tbody.innerHTML = list.map(m => '<tr id="row-' + m._id + '">' +
-                    '<td><strong>' + (m.title || '') + '</strong>' + (m.tag === 'NEW' ? '<span class="table-tag new">NEW</span>' : (m.tag === 'END' ? '<span class="table-tag end">END</span>' : '')) + (pinnedTitles.indexOf(m.title || '') !== -1 ? ' <span class="badge b-blue">📌</span>' : '') + '<br><small style="color:var(--mut)">ID: ' + m._id + '</small></td>' +
+                    '<td><strong>' + (m.title || '') + '</strong>' + (m.tag === 'NEW' ? '<span class="table-tag new">NEW</span>' : (m.tag === 'END' ? '<span class="table-tag end">END</span>' : '')) + (pinnedTitles.indexOf(m.title || '') !== -1 ? ' <span class="badge b-blue">📌</span>' : '') + (m.hidden ? ' <span class="badge b-red">🚫 লুকানো</span>' : '') + '<br><small style="color:var(--mut)">ID: ' + m._id + '</small></td>' +
                     '<td>' + (m.quality || 'N/A') + '</td><td>' + (m.categories || []).join(', ') + '</td>' +
                     '<td><span class="badge b-blue"><i class="fa-solid fa-eye"></i> ' + (m.views || 0) + '</span></td>' +
                     '<td><span class="badge b-green"><i class="fa-solid fa-download"></i> ' + (m.clicks || 0) + '</span></td>' +
                     '<td><button class="btn btn-ghost btn-mini" onclick="remindMovie(\'' + m._id + '\')" style="margin-right:6px; color:#22d3ee; border-color:rgba(34,211,238,.4);">🔔 রিমাইন্ডার</button>' +
                     '<button class="btn btn-ghost btn-mini" onclick="openEditModal(\'' + m._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-pen"></i> এডিট</button>' +
                     '<button class="btn btn-ghost btn-mini" data-pin="' + encodeURIComponent(m.title || '') + '" onclick="togglePin(this)" style="margin-right:6px;">📌</button>' +
+                    '<button class="btn btn-ghost btn-mini" onclick="toggleMovieHide(\'' + m._id + '\')" style="margin-right:6px; ' + (m.hidden ? 'color:#f59e0b; border-color:rgba(245,158,11,.4);' : 'color:#64748b;') + '">' + (m.hidden ? '👁 দেখান' : '🚫 লুকান') + '</button>' +
                     '<button class="btn btn-del btn-mini" onclick="deleteMovie(\'' + m._id + '\')"><i class="fa-solid fa-trash"></i></button></td></tr>').join('');
                 markPinnedRows(); }
             /* ═══ 👑 VIP ম্যানেজার (মালিকের নতুন সেকশন): প্ল্যানের দাম প্যানেল থেকে বদলানো — সেভ করলেই অ্যাপে চলে যায় ═══ */
@@ -5762,6 +5814,13 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             async function deleteMovie(id) { if (!confirm('এই ফাইল মুছবেন?')) return;
                 try { const res = await fetch('/api/admin/movie/' + id, { method: 'DELETE' }); const d = await res.json();
                     if (d.ok) { const r = document.getElementById('row-' + id); if (r) r.remove(); allMovies = allMovies.filter(m => m._id !== id); document.getElementById('movieTotal').innerText = allMovies.length; fetchStats(); showToast('🗑️ মুছে ফেলা হয়েছে', true); } } catch(e) {} }
+            /* ═══ 🚫 ৪১শ রাউন্ড (মালিকের হুকুম): ইনঅ্যাক্টিভ-মার্ক — বট/মিনি-অ্যাপের সব লিস্ট+সার্চ থেকে লুকানো;
+               অ্যাডমিন প্যানেলেই থাকবে। একই টাইটেলের সব পার্ট/কোয়ালিটি একসাথে লুকায়/ফিরিয়ে আনে ═══ */
+            async function toggleMovieHide(id) { const mv = allMovies.find(x => x._id === id); if (!mv) return;
+                const t = mv.title || 'মুভি';
+                if (!mv.hidden && !confirm('🚫 "' + t + '" বট/অ্যাপ থেকে পুরোপুরি লুকাবেন?\n(হোম/সার্চ/ক্যাটাগরি — সব জায়গা থেকে উঠে যাবে; শুধু এই অ্যাডমিন প্যানেলে থাকবে)')) return;
+                try { const res = await fetch('/api/admin/movie/visibility', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ movieId: id, hidden: !mv.hidden }) });
+                    const d = await res.json(); if (d.ok) { showToast(d.hidden ? '🚫 লুকানো হয়েছে — বটে আর দেখাবে না (😴 ট্যাবে লিস্ট)' : '👁 আবার সবার সামনে দেখানো হচ্ছে', true); fetchMovies(); loadHiddenMovies(); } else showToast('❌ ' + (d.msg || 'ব্যর্থ'), false); } catch(e) { showToast('❌ এরর', false); } }
             /* ═══ 🔔 রিমাইন্ডার (মালিকের নতুন নির্দেশ): মুভি-লিস্টের যেকোনো মুভি লক চ্যানেলে আবার পোস্ট ═══
                ইনঅ্যাকটিভ-ট্যাবের 🟢 Active-এর সেম ইঞ্জিন (এক টাইটেল = এক রি-পোস্ট, সব পার্টের কোয়ালিটি একত্রে)।
                ২ দিন আগে আপলোড হওয়া ভালো-চলা মুভিও মনের ইচ্ছামতো রিমাইন্ড করা যাবে — পোস্টার + Watch Now
@@ -5903,9 +5962,27 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     const d = await res.json(); if (d.ok) { allVChannels = allVChannels.filter(x => x.url !== url); renderVChannels(); showToast('🗑️ ' + (d.msg || 'মুছে ফেলা হয়েছে'), true); } else showToast('❌ ' + (d.msg || 'এরর'), false); } catch(e) { showToast('❌ এরর', false); } }
 
             /* ═══ 😴 ইনঅ্যাকটিভ (মালিকের নতুন নির্দেশ): কম-ভিউ মুভির লিস্ট + 🟢 Active = লক-চ্যানেলে রি-পোস্ট ═══
-               • ভিউ < ২০ হলে ইনঅ্যাকটিভ (টাইটেল-ভিত্তিক, কম-ভিউ আগে) • রিপোর্ট শুধু এই প্যানেলে — বটে যায় না
+               • ভিউ < ২০ হলে ইনঅ্যাকটিভ (টাইটেল-ভিত্তিক, কম-ভিউ আগে) • প্রতিদিন সকাল ১০টায় রিপোর্ট মালিককে
                • Active চাপলে ওই মুভি লক চ্যানেলে আবার পোস্ট হয় (ব্রডকাস্ট নয়) — রি-অ্যাকটিভ কাউন্ট/টাইম ডিবিতে থাকে */
             let allInactive = [];
+            /* ═══ 🚫 ৪১শ রাউন্ড: বট থেকে লুকানো মুভির লিস্ট (শুধু এই প্যানেলে) ═══ */
+            let allHidden = [];
+            async function loadHiddenMovies() { try { const res = await fetch('/api/admin/hidden'); const d = await res.json();
+                    allHidden = (d.ok ? (d.movies || []) : []); renderHidden(); } catch(e) { allHidden = []; renderHidden(); } }
+            function renderHidden() { const tb = document.getElementById('hiddenTableBody'); if (!tb) return;
+                if (!allHidden.length) { tb.innerHTML = '<tr><td colspan="7" class="empty">🎉 এখনো কোনো মুভি লুকানো হয়নি — মুভি-লিস্ট বা 😴 লিস্টের 🚫 লুকান বাটনে চাপলে এখানে জমা হবে</td></tr>'; return; }
+                tb.innerHTML = allHidden.map(function(mv, i) {
+                    return '<tr>' +
+                        '<td>' + (i + 1) + '</td>' +
+                        '<td style="max-width:300px;"><b>' + (mv.title || 'Untitled') + '</b>' + (mv.parts > 1 ? ' <small style="color:var(--mut)">(' + mv.parts + ' পার্ট)</small>' : '') + '</td>' +
+                        '<td><span class="badge b-red">👁 ' + (mv.views || 0) + '</span></td>' +
+                        '<td>📥 ' + (mv.clicks || 0) + '</td>' +
+                        '<td>' + (mv.parts || 1) + '</td>' +
+                        '<td><small style="color:var(--mut)">' + (mv.hidden_at || '—') + '</small></td>' +
+                        '<td><button class="btn btn-ghost btn-mini" onclick="unhideMovie(\'' + mv.id + '\')">👁 দেখান</button></td></tr>'; }).join(''); }
+            async function unhideMovie(mid) { const mv = allHidden.find(x => x.id === mid); const t = mv ? mv.title : 'মুভি';
+                try { const res = await fetch('/api/admin/movie/visibility', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ movieId: mid, hidden: false }) });
+                    const d = await res.json(); if (d.ok) { showToast('👁 "' + t + '" আবার বটে দেখানো হচ্ছে', true); loadHiddenMovies(); fetchMovies(); } else showToast('❌ ' + (d.msg || 'ব্যর্থ'), false); } catch(e) { showToast('❌ এরর', false); } }
             async function loadInactive() { try { const res = await fetch('/api/admin/inactive'); const d = await res.json();
                     if (!d.ok) { showToast('❌ ' + (d.msg || 'লোড ব্যর্থ'), false); return; }
                     allInactive = (d.movies || []);
@@ -5921,13 +5998,20 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                         '<td><span class="badge b-red">👁 ' + (mv.views || 0) + '</span></td>' +
                         '<td>📥 ' + (mv.downloads || 0) + '</td>' +
                         '<td>' + rep + '</td>' +
-                        '<td><button class="btn btn-grad btn-mini" onclick="activateMovie(\'' + mv.id + '\')">🟢 Active করুন</button></td></tr>'; }).join(''); }
+                        '<td><button class="btn btn-grad btn-mini" onclick="activateMovie(\'' + mv.id + '\')" style="margin-right:6px;">🟢 Active করুন</button>' +
+                        '<button class="btn btn-ghost btn-mini" onclick="hideFromInactiveTab(this)" data-id="' + mv.id + '" data-title="' + encodeURIComponent(mv.title || '') + '" style="color:#64748b;">🚫 লুকান</button></td></tr>'; }).join(''); }
+            /* 🚫 ৪১শ রাউন্ড: 😴 ট্যাব থেকেই বট থেকে লুকানো — মালিকের "ইনঅ্যাক্টিভ শুধু প্যানেলে" হুকুম */
+            async function hideFromInactiveTab(btn) { const id = btn.getAttribute('data-id'); const t = decodeURIComponent(btn.getAttribute('data-title') || 'মুভি');
+                if (!confirm('🚫 "' + t + '" বট/অ্যাপ থেকে পুরোপুরি লুকাবেন?\n(হোম/সার্চ/ক্যাটাগরি — সব জায়গা থেকে উঠে যাবে; নিচের "বট থেকে লুকানো মুভি" লিস্টে জমা হবে)')) return;
+                try { const res = await fetch('/api/admin/movie/visibility', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ movieId: id, hidden: true }) });
+                    const d = await res.json(); if (d.ok) { showToast('🚫 লুকানো হয়েছে — বটে আর দেখাবে না', true); loadInactive(); loadHiddenMovies(); } else showToast('❌ ' + (d.msg || 'ব্যর্থ'), false); } catch(e) { showToast('❌ এরর', false); } }
             async function activateMovie(mid) { const mv = allInactive.find(x => x.id === mid); const t = mv ? mv.title : 'মুভি';
                 if (!confirm('🟢 "' + t + '" লক চ্যানেলে আবার পোস্ট করবেন?\n(পোস্টার + Watch Now সহ নতুন আপলোডের মতো — ব্রডকাস্ট যাবে না)')) return;
                 try { const res = await fetch('/api/admin/inactive', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ action: 'activate', movieId: mid, title: t }) });
                     const d = await res.json(); if (d.ok) { showToast('✅ ' + (d.msg || 'লক চ্যানেলে পোস্ট হয়েছে'), true); loadInactive(); } else showToast('❌ ' + (d.msg || 'পোস্ট ব্যর্থ'), false); } catch(e) { showToast('❌ এরর', false); } }
-            /* 😴 ৪১শ রাউন্ড: sendInactiveReportNow() বাদ — ইনঅ্যাকটিভ-রিপোর্ট বটে পাঠানো হয় না,
-               লিস্ট আর 🟢 Active এখন শুধু এই প্যানেলেই */
+            async function sendInactiveReportNow() { if (!confirm('📤 ইনঅ্যাকটিভ-রিপোর্ট এখনই মালিককে পাঠাবেন?')) return;
+                try { const res = await fetch('/api/admin/inactive', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ action: 'report', movieId: '' }) });
+                    const d = await res.json(); showToast((d.ok ? '✅ ' : '❌ ') + (d.msg || ''), d.ok); } catch(e) { showToast('❌ এরর', false); } }
 
             /* ═══ BOOT ═══ */
             fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage(); loadDisplaySettings(); loadPinned(); loadAdminContact();  // 🎬 সিরিজ পেজিনেশন + 🧭 ডিসপ্লে সেটিংস + 📌 পিন লিস্ট + 🎧 অ্যাডমিন কন্টাক্ট বুটে লোড
@@ -5940,6 +6024,51 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": _cc})
     return HTMLResponse(html_code, headers={"ETag": etag, "Cache-Control": _cc})
+
+@app.post("/api/admin/movie/visibility")
+async def admin_movie_visibility(d: dict = Body(...)):
+    """🚫 ৪১শ রাউন্ড (মালিকের হুকুম — "যেসব মুভি ইনঅ্যাক্টিভ সেগুলো শুধু এডমিন প্যানেলে থাকবে — বটে দেখানো লাগবে না"):
+    hidden=true → একই টাইটেলের সব পার্ট/কোয়ালিটি বট+মিনি-অ্যাপের সব লিস্ট/সার্চ/ফিড থেকে লুকানো;
+    অ্যাডমিন প্যানেলে (😴 ট্যাব + মুভি-লিস্ট) থাকবে, 👁 দেখান দিয়ে যেকোনো সময় ফিরিয়ে আনা যাবে।"""
+    try:
+        mid = str(d.get("movieId") or "")
+        hidden = bool(d.get("hidden"))
+        if not mid: return {"ok": False, "msg": "no_movie"}
+        mdoc = await db.movies.find_one({"_id": ObjectId(mid)})
+        if not mdoc: return {"ok": False, "msg": "not_found"}
+        title = str(mdoc.get("title") or "")
+        if not title: return {"ok": False, "msg": "no_title"}
+        upd = {"hidden": bool(hidden)}
+        upd["hidden_at"] = datetime.datetime.utcnow() if hidden else None
+        res = await db.movies.update_many({"title": title}, {"$set": upd})
+        print(f"🚫 visibility: '{title}' → hidden={hidden} ({res.modified_count} docs)")
+        return {"ok": True, "title": title, "hidden": hidden, "parts": res.modified_count}
+    except Exception as e:
+        print(f"⚠️ movie visibility error: {e}")
+        return {"ok": False, "msg": str(e)}
+
+@app.get("/api/admin/hidden")
+async def admin_hidden_movies(auth: bool = Depends(verify_admin)):
+    """🚫 ৪১শ রাউন্ড: বট থেকে লুকানো (ইনঅ্যাক্টিভ-মার্ক করা) মুভির লিস্ট — শুধু অ্যাডমিন প্যানেলের জন্য"""
+    try:
+        rows = await db.movies.aggregate([
+            {"$match": {"hidden": True}},
+            {"$group": {"_id": "$title", "doc_id": {"$first": {"$toString": "$_id"}},
+                        "parts": {"$sum": 1}, "views": {"$sum": "$views"}, "clicks": {"$sum": "$clicks"},
+                        "hidden_at": {"$max": "$hidden_at"}}},
+            {"$sort": {"hidden_at": -1}}, {"$limit": 500}
+        ]).to_list(500)
+        out = []
+        for r in rows:
+            _ha = r.get("hidden_at")
+            out.append({"id": r.get("doc_id"), "title": r.get("_id"),
+                        "parts": int(r.get("parts") or 1), "views": int(r.get("views") or 0),
+                        "clicks": int(r.get("clicks") or 0),
+                        "hidden_at": (_ha.strftime("%d %b %Y, %H:%M") if isinstance(_ha, datetime.datetime) else "")})
+        return {"ok": True, "movies": out}
+    except Exception as e:
+        print(f"⚠️ hidden list error: {e}")
+        return {"ok": True, "movies": []}
 
 @app.get("/api/admin/stats")
 async def admin_stats(auth: bool = Depends(verify_admin)):
@@ -5967,11 +6096,11 @@ async def get_trending_movies():
         #    এন্ট্রি ভিউ কম থাকায় top-10-এ ঢুকত না → কার্ডে শুধু "1080p" (বা শুধু শেষ EP) দেখাত,
         #    বাকি কোয়ালিটি/এপিসোড হারিয়ে যেত। এখন ৪০টা ক্যান্ডিডেট এনে মার্জ → মার্জ-শেষে মোট ভিউ
         #    অনুযায়ী টপ ১০ — এক কার্ডেই সব কোয়ালিটি (480p • 720p • 1080p) + সব এপিসোড (EP 129-140)।
-        movies = await db.movies.find({"created_at": {"$gte": since}, "$nor": ADULT_MATCH_OR}).sort("views", -1).limit(40).to_list(40)
+        movies = await db.movies.find({"created_at": {"$gte": since}, "$nor": ADULT_MATCH_OR, "hidden": {"$ne": True}}).sort("views", -1).limit(40).to_list(40)
         if len(movies) < 5:
             # 🛟 চূড়ান্ত ফলব্যাক: পুরনো অনেক মুভিতে created_at ফিল্ডই নেই — তাই তারিখ-ফিল্টার ছাড়াই
             # সর্বকালের টপ (views → clicks) দেখাই; নাহলে পুরনো ডাটাবেজে ট্রেন্ডিং কখনোই আসত না
-            movies = await db.movies.find({"$nor": ADULT_MATCH_OR}).sort([("views", -1), ("clicks", -1)]).limit(40).to_list(40)
+            movies = await db.movies.find({"$nor": ADULT_MATCH_OR, "hidden": {"$ne": True}}).sort([("views", -1), ("clicks", -1)]).limit(40).to_list(40)
 
         # 🛠 ডিডুপ (মালিকের রিকোয়েস্ট): একই মুভি আলাদা আলাদা কোয়ালিটি-এন্ট্রি হিসেবে আপলোড হলে
         # (যেমন 480p এক এন্ট্রি, 1080p আরেক এন্ট্রি) ট্রেন্ডিং-এ সেম মুভি ২-৩ বার দেখাত —
@@ -6044,7 +6173,7 @@ async def get_trending_movies():
 async def get_recent_movies():
     try:
         # সবশেষে আপলোড করা ১০টি মুভি (created_at অনুযায়ী সর্ট করা)
-        movies = await db.movies.find({"$nor": ADULT_MATCH_OR}).sort("created_at", -1).limit(10).to_list(10)
+        movies = await db.movies.find({"$nor": ADULT_MATCH_OR, "hidden": {"$ne": True}}).sort("created_at", -1).limit(10).to_list(10)
         for m in movies:
             m["_id"] = str(m["_id"])
         await attach_likes_to(movies)  # ❤️ লাইক-কাউন্ট জুড়ে দেওয়া
@@ -6078,6 +6207,7 @@ async def _more_mixed_rows(exclude_title: str = "", n: int = MORE_CONTENT_TOTAL,
         match = {"$or": ADULT_MATCH_OR}   # 🔞 ১৮+ পোস্টার → শুধু ১৮+ কনটেন্ট
     else:
         match = {"$nor": ADULT_MATCH_OR}  # নরমাল পোস্টার → ১৮+ বাদ (আগের নিয়ম)
+    match["hidden"] = {"$ne": True}  # লুকানো মুভি মিক্স-লিস্টে নয়
     if exclude_title:
         match["title"] = {"$ne": exclude_title}
     pipeline = [
@@ -10085,14 +10215,17 @@ async def web_ui(request: Request):
                 unlockState.busy = true; renderUnlockZone();
                 const isAdult = !!activeIsAdult;
                 (async function() {
-                    /* 🎲 ৪০শ রাউন্ড (মালিকের রোটেশন-হুকুম): মনিটেক → টিএস(TADS) → Adsgram — সব এক রোটেশনে।
-                       আগে এখানে শুধু মনিটেক (৫০%) আর Adsgram (২৫%) রোল হত — TADS (টিএস) ঢুকতই না
-                       (মালিকের "টিএস সুইচ অন/অফ করেও কিছু হয় না"-র মূল কারণ)। এখন সার্ভার-রোটেশন:
-                       টিএস-সুইচ ON = ৩টা নেটওয়ার্ক ঘোরে, OFF = ২টা (মনিটেক + Adsgram);
-                       ১৮+ এ মনিটেক নেই (শুধু টিএস + Adsgram — মালিকের কঠোর নিয়ম, অক্ষত)।
-                       যেটা আসলে চলল সেটাই কাউন্ট + রিপোর্ট → পরেরবার অন্যটা আগে পায় (রিয়েল রোটেশন)। */
-                    const _wonU = await _rewardedRotate(isAdult, String(unlockState.movieId || '')).catch(function(eR) { return null; });
+                    /* 🎲 ৪১শ রাউন্ড (মালিকের নতুন রোটেশন-হুকুম): প্রতিটা রাউন্ড = ৪-নেটওয়ার্ক এক পুলে র‍্যান্ডম —
+                       মনিটেক → ডায়রেক্ট লিঙ্ক → ts.me(TADS) → অ্যাডগ্রাম; যেটা আগের রাউন্ডে চলেছে সেটা এবার ১ম স্লটে আসবে না
+                       (নো-রিপিট — সার্ভার per-user মনে রাখে); টিএস-সুইচ OFF = ৩টা (মনিটেক + ডায়রেক্ট + অ্যাডগ্রাম);
+                       ১৮+ এ মনিটেক নেই (শুধু ডায়রেক্ট + টিএস + অ্যাডগ্রাম — মালিকের কঠোর নিয়ম, অক্ষত)।
+                       মনিটেক-রাউন্ডে মনিটেক শেষ হলেই টিএস/অ্যাডগ্রাম-টেইল (মালিকের "মিনিতে সবসময় 2টা চলবে" হুকুম);
+                       ডায়রেক্ট-রাউন্ডে ক্লিকেই ডায়রেক্ট লিঙ্ক — ফিরে এলে ১টা মিনি-অ্যাড, তারপর কাউন্ট। */
+                    const _wonU = await _unlockRotate(isAdult, String(unlockState.movieId || '')).catch(function(eR) { return null; });
+                    if (_wonU && String(_wonU.net || '') === 'direct') { return; }  /* ডায়রেক্ট-গেট খুলে গেছে — ফিরে এলে autoSendAfterAd-ই মিনি-অ্যাড + কাউন্ট বসাবে */
                     if (_wonU) {
+                        /* 🎲 মনিটেক-রাউন্ডের টেইল: মনিটেক শেষ → টিএস/Adsgram র‍্যান্ডম (মনিটেক ডাবল নয়) — তারপর কাউন্ট */
+                        if (String(_wonU.net || '') === 'monetag' && String(_wonU.how || '') !== 'tads') { try { await miniChainBeforeFile('monetag'); } catch(eTailU) {} }
                         unlockState.busy = false;
                         /* মনিটেক-লিঙ্ক গেট হলে ভেরিফাইড gate_id-ও সার্ভারে যাবে (২২শ রাউন্ড ফিক্স) */
                         await unlockAllCount(String(unlockState.movieId || ''), (_wonU.gate_id || ''));
@@ -10642,11 +10775,13 @@ async def web_ui(request: Request):
                             const _bl = (monetagState.adsgram_blocks || []).filter(function(b) { return b && String(b).trim(); });
                             if (!_bl.length) { resolve({ ran: false, full: false, skip: false }); return; }
                             if (_agOnCooldown()) { try { _mtDiag('adsgram_cooldown'); } catch(eCd) {} resolve({ ran: false, full: false, skip: false }); return; }  /* 📣 no-fill কুলডাউন */
-                            /* 📣 ৪১শ রাউন্ড ফিক্স (মালিকের "অ্যাড চলছে না, শুধু লেখা দেখাচ্ছে"-ফিক্স):
-                               SDK লোড + কন্ট্রোলার তৈরি **আগে**, "বিজ্ঞাপন চলছে…" টেক্সট-মোডাল **পরে** —
-                               SDK/ব্লক না পেলে টেক্সট-মোডাল দেখাবেই না, সরাসরি পরের নেটওয়ার্কে চলে যাবে */
                             const modal = document.getElementById('miniAdModal');
                             const stage = document.getElementById('miniAdStage');
+                            if (modal && stage) {
+                                miniAdSt.active = true;
+                                stage.innerHTML = '<div id="miniAdWait"><div class="spin"></div><div>📺 বিজ্ঞাপন চলছে…</div><div style="font-size:11.5px; color:#94A3B8;">দেখা শেষ হলেই পরের ধাপ — কেউ আটকাবে না</div></div>';
+                                modal.style.display = 'flex';
+                            }
                             let done = false;
                             const fin = function(res) { if (done) return; done = true; miniAdSt.active = false;
                                 try { if (modal) modal.style.display = 'none'; if (stage) stage.innerHTML = ''; } catch(eH) {}
@@ -10656,11 +10791,6 @@ async def web_ui(request: Request):
                             const _bid = String(_bl[Math.floor(Math.random() * _bl.length)].trim());
                             const _ctrl = _agCtrl(_bid);
                             if (!_ctrl || typeof _ctrl.show !== 'function') { try { _mtDiag('adsgram_init_err'); } catch(eD2) {} fin({ ran: false, full: false, skip: false }); return; }
-                            if (modal && stage) {
-                                miniAdSt.active = true;
-                                stage.innerHTML = '<div id="miniAdWait"><div class="spin"></div><div>📺 বিজ্ঞাপন চলছে…</div><div style="font-size:11.5px; color:#94A3B8;">দেখা শেষ হলেই পরের ধাপ — কেউ আটকাবে না</div></div>';
-                                modal.style.display = 'flex';
-                            }
                             try {
                                 await _ctrl.show();
                                 try { _mtDiag('adsgram_ok'); } catch(eD3) {}
@@ -10702,25 +10832,23 @@ async def web_ui(request: Request):
                 const nets = [];
                 if (!adult && monetagState.enabled && monetagState.sw_monetag !== false &&
                     (((monetagState.codes || []).length || (monetagState.links || []).length) > 0)) nets.push('monetag');
-                /* 📣 ৪১শ রাউন্ড ফিক্স (মালিকের "টিএস চলে না"-ফিক্স): TADS-স্লট তখনই রোটেশনে ঢুকবে
-                   যখন TADS সত্যিই বসানো আছে (Placement ID + widget-স্ক্রিপ্ট দুটোই) — নইলে
-                   মৃত-স্লটে ইউজারের সময় নষ্ট হত; সুইচ OFF হলে তবু বাদ (টিএস OFF = ২-নেটওয়ার্ক রোটেশন) */
-                const _tadsP = String((adult ? monetagState.tads_placement_adult : monetagState.tads_placement) || '').trim();
-                const _tadsTagOk = ((adult ? (monetagState.adult_scripts || []) : (monetagState.scripts || [])) || []).some(function(s) { return _isTadsTag(s); });
-                if (_tadsP && _tadsTagOk && (adult ? (monetagState.sw_tads_adult !== false) : (monetagState.sw_tads !== false))) nets.push('tads');
+                if (adult ? (monetagState.sw_tads_adult !== false) : (monetagState.sw_tads !== false)) nets.push('tads');
                 if (!_agOnCooldown() && !!monetagState.adsgram_enabled && (monetagState.adsgram_blocks || []).length > 0 &&
                     (adult ? (monetagState.sw_adsgram_adult !== false) : (monetagState.sw_adsgram !== false))) nets.push('adsgram');
                 return nets;
             }
             function _shuffleArr(arr) { for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = arr[i]; arr[i] = arr[j]; arr[j] = t; } return arr; }
-            async function _rewardedRotate(adult, movieId) {
-                /* রিটার্ন: {net:'monetag'|'tads'|'adsgram', gate_id} — কেউ চলেনি হলে null */
+            async function _rewardedRotate(adult, movieId, mode) {
+                /* রিটার্ন: {net:'monetag'|'tads'|'adsgram', gate_id} — কেউ চলেনি হলে null
+                   🎲 ৪১শ রাউন্ড: mode='mini' (ডিফল্ট) = মিনি-সেশন — সার্ভার ১ম স্লট মনিটেক দিয়েই অর্ডার দেয়
+                   (মালিকের হুকুম: "টেলিগ্রাম মিনিতে মনিটেক একবার চললে শেষ হওয়ার সাথে সাথে টিএস/অ্যাডগ্রাম আসবে");
+                   mode='file' = ডায়রেক্ট-গেট রিটার্ন-অ্যাড (নো-রিপিট র‍্যান্ডম) */
                 adult = !!adult;
                 try { await loadMonetag(); } catch(eLoad) {}
                 const _ok = _rewardNets(adult);
                 let order = null;
                 try {
-                    const _r = await fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, adult: adult, mode: 'file' }) });
+                    const _r = await fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, adult: adult, mode: String(mode || 'mini') }) });
                     if (_r.ok) { const _d = await _r.json(); if (_d && _d.ok && Array.isArray(_d.order) && _d.order.length) order = _d.order.filter(function(n) { return _ok.indexOf(String(n)) !== -1; }); }
                 } catch(eRot) {}
                 if (!order || !order.length) {
@@ -10739,6 +10867,72 @@ async def web_ui(request: Request):
                                 ran = true; gateId = (how.gate_id || '');
                                 /* মনিটেক-ফ্লো ভেতরে থেকে TADS-ফলব্যাক চালালে আসল নেটওয়ার্ক 'tads' — সেটাই রিপোর্ট হবে */
                                 howKind = (how.how === 'tads') ? 'tads' : ((how.how === 'direct') ? 'monetag' : 'monetag');
+                            }
+                        } else if (net === 'tads') {
+                            ran = !!(await runTadsNativeAd(adult)); howKind = 'tads';
+                        } else if (net === 'adsgram') {
+                            ran = await runAdsgramRewarded('adsgram', String(movieId || ''), adult).then(function(h) { return !!h; }, function() { return false; });
+                            howKind = 'adsgram';
+                        }
+                    } catch(eSlot) { ran = false; }
+                    if (ran) {
+                        try { fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, mode: 'report', played: howKind }) }).catch(function(){}); } catch(eRep) {}
+                        return { net: net, how: howKind, gate_id: gateId };
+                    }
+                }
+                return null;
+            }
+            /* ═══ 🎲 ৪১শ রাউন্ড (মালিকের নতুন হুকুম — "৪টা অ্যাডের রোটেশন: মনিটেক → ডায়রেক্ট লিঙ্ক → ts.me → অ্যাডগ্রাম —
+               কোনো র‍্যান্ডমলি আসবে; একটা আসার পর অন্যটা আসবে; যেটা একবার আসছে সেটা দ্বিতীয়বার আসবে না;
+               ts.me না থাকলে বাকি ৩টা") ═══
+               সব-আনলকের প্রতিটা রাউন্ড এখন ৪-নেটওয়ার্ক এক রোটেশনে:
+               • monetag  = মিনি-অ্যাপে মনিটেক rewarded (১৮+ এ কখনোই নয়)
+               • direct   = ডায়রেক্ট লিঙ্ক-গেট (ক্লিক → লিঙ্ক → ফিরে এলে ১টা মিনি-অ্যাড → কাউন্ট — old-সেম ফ্লো)
+               • tads     = TADS নেটিভ fullscreen (ts.me)
+               • adsgram  = Adsgram নেটিভ fullscreen (অ্যাডগ্রাম)
+               সার্ভার /api/ads/next mode='unlock' সুইচ/পুল মেনে র‍্যান্ডম অর্ডার দেয় + শেষবার যেটা চলেছে সেটা
+               ১ম স্লট থেকে বাদ (রিয়েল নো-রিপিট — রিলোডেও হারায় না)। যেটা চলল সেটাই রিপোর্ট →
+               পরের রাউন্ডে অন্যটা আগে পায়। কেউ না চললে null → কলার ডায়রেক্ট-গেটে ফলব্যাক (কেউ আটকায় না)। */
+            async function _unlockRotate(adult, movieId) {
+                adult = !!adult;
+                try { await loadMonetag(); } catch(eLoad) {}
+                let order = null;
+                try {
+                    const _r = await fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, adult: adult, mode: 'unlock' }) });
+                    if (_r.ok) { const _d = await _r.json(); if (_d && _d.ok && Array.isArray(_d.order) && _d.order.length) order = _d.order.map(function(n) { return String(n); }); }
+                } catch(eRot) {}
+                if (!order || !order.length) {
+                    /* সার্ভার-ফেল হলে ক্লায়েন্ট-রোটেশন: সুইচ-মেনে ৪-পুল শাফল (ডায়রেক্ট-গেট সবসময় খোলা) */
+                    const _nets = _rewardNets(adult);
+                    order = [];
+                    if (_nets.indexOf('monetag') !== -1) order.push('monetag');
+                    order.push('direct');
+                    if (_nets.indexOf('tads') !== -1) order.push('tads');
+                    if (_nets.indexOf('adsgram') !== -1) order.push('adsgram');
+                    order = _shuffleArr(order);
+                }
+                for (let oi = 0; oi < order.length; oi++) {
+                    const net = String(order[oi]); let ran = false, gateId = '', howKind = net;
+                    try {
+                        if (net === 'direct') {
+                            /* 🎯 ডায়রেক্ট-লিঙ্ক স্লট (মালিকের ফ্লো — "ক্লিক করলেই আগে ডায়রেক্ট লিঙ্কে যাবে;
+                               ক্লোজ করে ফিরলে ১টা মিনি-অ্যাড (মনিটেক/অ্যাডগ্রাম/ts.me — নো-রিপিট), তারপর কাউন্ট"):
+                               old-সেম মোডাল — "বিজ্ঞাপন খুলুন" ক্লিকে openAdLink সরাসরি গেট খুলবে
+                               (adSkipMonetagRoll=true — এই পথে আর কোনো মনিটেক-রোল নয়);
+                               ফিরে এলে autoSendAfterAd-এর unlock_count-শাখাই মিনি-অ্যাড + কাউন্ট বসাবে */
+                            unlockState.busy = false; renderUnlockZone();
+                            activeFileId = String(movieId || ''); activeIsAdult = adult;
+                            adGatePurpose = 'unlock_count';
+                            resetAdModal();
+                            adSkipMonetagRoll = true;
+                            document.getElementById('adModal').style.display = 'flex';
+                            return { net: 'direct', how: 'direct', gate_id: '' };
+                        } else if (net === 'monetag') {
+                            const how = await runMonetagRewarded('unlock_all', String(movieId || ''), adult);
+                            if (how && (how.how === 'code' || how.how === 'direct' || how.how === 'tads')) {
+                                ran = true; gateId = (how.gate_id || '');
+                                /* মনিটেক-ফ্লো ভেতরে থেকে TADS-ফলব্যাক চালালে আসল নেটওয়ার্ক 'tads' — সেটাই রিপোর্ট হবে */
+                                howKind = (how.how === 'tads') ? 'tads' : 'monetag';
                             }
                         } else if (net === 'tads') {
                             ran = !!(await runTadsNativeAd(adult)); howKind = 'tads';
@@ -11374,6 +11568,10 @@ async def web_ui(request: Request):
                 activeFileId = String(activeQFile.id || ''); activeIsAdult = !!activeQFile.adult;
                 adGatePurpose = 'file_q';
                 resetAdModal();
+                adSkipMonetagRoll = true;  /* 🎲 ৪১শ: ডায়রেক্ট অপশন = সরাসরি ডায়রেক্ট-লিঙ্ক গেট — এখানে মনিটেক/রোটেশন চলবে না
+                   (মালিকের হুকুম: "ক্লিক করলেই আগে ডায়রেক্ট লিঙ্কে যাবে — এখানে মনিটেক থাকবে না"; ফিরে এলে
+                   autoSendAfterAd-এর file_q-শাখাই ১টা মিনি-অ্যাড (মনিটেক/অ্যাডগ্রাম/ts.me — নো-রিপিট) → আনলক + ফাইল) */
+                try { document.getElementById('adStepText').innerHTML = 'নিচের বাটনে ক্লিক করলেই <b>ডায়রেক্ট লিঙ্ক</b> খুলবে — লিঙ্কে কমপক্ষে <b>' + bnNum(adSettings.ad_wait) + ' সেকেন্ড</b> থাকুন; ফিরে এলে ১টা মিনি-অ্যাড দেখে <b>আনলক + ফাইল</b> পাবেন!'; } catch(eTxtQ) {}
                 document.getElementById('adModal').style.display = 'flex';
             }
             async function qUnlockFriend() {
@@ -11615,6 +11813,8 @@ async def web_ui(request: Request):
                         try { localStorage.removeItem('mb_adgate_pend'); } catch(e3) {}
                         showPulldown('✅ বিজ্ঞাপন যাচাই সফল — রেজাল্ট এক মুহূর্তে...', 'ok');
                         if (rec.f === 'adcoin') {
+                            /* 🎲 ৪১শ রাউন্ড: রিলোড-রিকভারিতেও সেম ফ্লো — ডায়রেক্ট থেকে ফিরে এলে মিনি-অ্যাড আগে, তারপর কয়েন */
+                            try { await miniChainBeforeFile('file', !!(rec && rec.a)); } catch(eMiniA2) {}
                             /* 🔧 ফিক্স: আগে ভুল endpoint '/api/web/ads/coin' কল হচ্ছিল (সার্ভারে এমন রুটই নেই — ৪০৪
                                খেয়ে কয়েন যোগ হত না)। আসল রুট '/api/web/coins/adcollect' — রিলোড-রিকভারিতেও
                                এখন হুবহু autoSendAfterAd-এর 'adcoin' শাখার মতোই কয়েন যোগ হবে। */
@@ -11658,16 +11858,14 @@ async def web_ui(request: Request):
                 /* 🆕 মনিটেক-ফ্লো (ডাইরেক্ট-লিঙ্কের সেম সিস্টেম): সতর্কতা-মোডালের "📺 বিজ্ঞাপন দেখুন"
                    ক্লিক → মিনি-অ্যাপের ভিতরেই মনিটেক-অ্যাড → শেষ হলে সাথে সাথে আনলক + ফাইল।
                    মনিটেক না চললে সাধারণ "বিজ্ঞাপন খুলুন" মোডে ফিরিয়ে দেওয়া হয় — আটকায় না। */
-                /* 🎲 ৪০শ রাউন্ড (মালিকের রোটেশন-হুকুম): এক ক্লিকেই পুরো রোটেশন —
-                   মনিটেক → টিএস(TADS) → Adsgram, সুইচ/পুল/no-fill-কুলডাউন মেনে সার্ভার-অর্ডারে।
-                   আগে এখানে ৫০% মনিটেক / ২৫% Adsgram রোল হত — TADS (টিএস) রিওয়ার্ডেডে ঢুকতই না।
-                   যেটা আসলে চলল সেটাই রিপোর্ট → পরেরবার অন্য নেটওয়ার্ক আগে পায় (রিয়েল রোটেশন);
-                   মালিকের নিয়ম: মনিটেক চলে শেষ হলে পরের মিনি-অ্যাড = টিএস/Adsgram (র‍্যান্ডম)।
+                /* 🎲 ৪১শ রাউন্ড (মালিকের নতুন রোটেশন-হুকুম): মিনি-সেশন (টেলিগ্রাম-মিনি/অ্যাডকয়েন/প্রতি-কোয়ালিটি) —
+                   ১ম স্লট সবসময় মনিটেক (সার্ভার mode='mini' অর্ডার), ফলব্যাক টিএস/Adsgram র‍্যান্ডম;
+                   মনিটেক শেষ হলেই টিএস/অ্যাডগ্রাম-টেইল ("মিনিতে সবসময় 2টা চলবে");
                    কেউ না চললে নিচের সাধারণ ডায়রেক্ট-লিঙ্ক গেটে ফলব্যাক — কেউ আটকায় না। */
                 const _rotAble = (adGatePurpose === 'adcoin' || adGatePurpose === 'unlock_count' || adGatePurpose === 'file_q') && !adSkipMonetagRoll;
                 if (adMonetagFlow || _rotAble) {
                     adMonetagFlow = false;
-                    const _won = await _rewardedRotate(activeIsAdult, activeFileId).catch(function(eR2) { return null; });
+                    const _won = await _rewardedRotate(activeIsAdult, activeFileId, 'mini').catch(function(eR2) { return null; });
                     if (_won) {
                         gateOpening = false;
                         closeModal('adModal');
@@ -11675,6 +11873,9 @@ async def web_ui(request: Request):
                         const _kind = (_net === 'monetag') ? String(_won.how || 'monetag') : _net;  /* monetag-ফ্লোর ভেতরের tads-ফলব্যাক = kind 'tads' */
                         const _needChain = (_net === 'monetag' && String(_won.how) !== 'tads');  /* মনিটেক চলে শেষ → পরের মিনি-অ্যাড (টিএস/Adsgram র‍্যান্ডম); টিএস/Adsgram নিজে চললে ডাবল চেইন নয় */
                         if (adGatePurpose === 'adcoin') {
+                            /* 💰 ৪১শ রাউন্ড: মিনি-সেশনের ২য় অ্যাড আগে — মনিটেক শেষ → টিএস/Adsgram র‍্যান্ডম-টেইল
+                               (মালিকের হুকুম: "মিনিতে সবসময় 2টা চলবে") → তারপরই +৫ কয়েন */
+                            if (_net === 'monetag' && String(_won.how || '') !== 'tads') { try { await miniChainBeforeFile('monetag'); } catch(eTailC) {} }
                             /* 💰 কয়েন: অ্যাড শেষ হতেই সাথে সাথে +৫ — কোনো অপেক্ষা নেই */
                             try {
                                 const d = await _fetchJsonRetry('/api/web/coins/adcollect', {initData: INIT_DATA, kind: _kind, gate_id: (_won.gate_id || '')}, 4);
@@ -11724,10 +11925,20 @@ async def web_ui(request: Request):
                     const g = await res.json();
                     if (!g.ok || !g.link) {
                         // লিংক পুল খালি/সমস্যা → ইউজার যেন আটকে না থাকে
-                        gateOpening = false; finishAdRounds(); return;
+                        gateOpening = false;
+                        /* 🎲 ৪১শ রাউন্ড: কাউন্ট/কয়েন/আনলক-গেটে লিঙ্ক-পুল খালি হলে ফাইল-ডেলিভারি শাখায়
+                           (finishAdRounds) না গিয়ে পরিষ্কার বার্তা + মোডাল বন্ধ — ইউজার পরে আবার চেষ্টা করতে পারবে */
+                        if (adGatePurpose === 'unlock_count' || adGatePurpose === 'adcoin' || adGatePurpose === 'file_q') {
+                            closeModal('adModal'); resetAdModal(); adGatePurpose = 'file';
+                            showToast('⚠️ এখন বিজ্ঞাপন-লিঙ্ক পাওয়া যাচ্ছে না — একটু পরে আবার চেষ্টা করুন', false);
+                        } else finishAdRounds();
+                        return;
                     }
                     currentGateId = g.gate_id; lastGateLink = g.link;
                     saveGateLS(g.gate_id, String(activeFileId || ''), adGatePurpose);  // 🔧 রিলোড-রিকভারি: gate_id + purpose সেভ
+                    /* 🎲 ৪১শ রাউন্ড: ডায়রেক্ট-গেট খুলল = ইউজার 'direct' অ্যাড দেখছে — সেটাই শেষ-দেখা নেটওয়ার্ক;
+                       ফলে পরের রোটেশনে (unlock/mini/file) সাথে সাথে আবার ডায়রেক্ট ১ম স্লটে আসবে না (নো-রিপিট) */
+                    try { fetch('/api/ads/next', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ initData: INIT_DATA, mode: 'report', played: 'direct' }) }).catch(function(){}); } catch(eRepD) {}
                     if (g.wait) adSettings.ad_wait = g.wait;
                     if (g.count) adSettings.ad_count = Math.max(1, g.count);
                     /* 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার (মালিকের নতুন সিস্টেম): লিংক মিনি-অ্যাপের ভিতরেই খুলবে —
@@ -11826,6 +12037,10 @@ async def web_ui(request: Request):
                             return;
                         }
                         if (adGatePurpose === 'adcoin') {
+                            /* 🎲 ৪১শ রাউন্ড (মালিকের ফ্লো — "ডায়রেক্ট লিঙ্কে যাবে, ক্লোজ করে ফিরলে
+                               সাথে সাথে আরেকটা মনিটেক/অ্যাডগ্রাম/ts.me চলবে — নো-রিপিট রোটেশনে"):
+                               ফিরে এলে মিনি-অ্যাড আগে, শেষ হলে +৫ কয়েন — কেউ আটকাবে না */
+                            try { await miniChainBeforeFile('file', false); } catch(eMiniA) {}
                             /* 💰 ফিরতেই সাথে সাথে +৫ কয়েন + পরের অ্যাড (adcoinCollectedUI সব সামলায়) */
                             try {
                                 const d = await _fetchJsonRetry('/api/web/coins/adcollect', {initData: INIT_DATA, kind: 'direct', gate_id: _gid}, 4);
@@ -13265,6 +13480,8 @@ async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home
         #    তবে ১৮+ ভেরিফাই না-করা ইউজারের কাছে কার্ড ব্লার + "18+" ব্যাজ দেখাবে (কার্ডে ক্লিক করলেই বয়স-মোডাল),
         #    ভেরিফাই করা ইউজার (Yes চেপেছে) সবকিছু স্বাভাবিকভাবেই দেখতে পাবে। ব্লার-লজিক মিনি-অ্যাপের কার্ডে।
     
+    # 🚫 ৪১শ রাউন্ড: ইনঅ্যাক্টিভ-মার্ক করা মুভি বোট/মিনি-অ্যাপের কোনো ফিডে আসবে না — শুধু অ্যাডমিন-প্যানেলে
+    match_stage["hidden"] = {"$ne": True}
     total_unique_titles = len(await db.movies.distinct("title", match_stage))
     total_pages = math.ceil(total_unique_titles / limit)
     
@@ -13291,7 +13508,7 @@ async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home
 async def get_random_movie():
     try:
         # ডাটাবেস থেকে র‍্যান্ডমলি ১টি মুভি আনা
-        movie = await db.movies.aggregate([{"$match": {"$nor": ADULT_MATCH_OR}}, {"$sample": {"size": 1}}]).to_list(1)
+        movie = await db.movies.aggregate([{"$match": {"$nor": ADULT_MATCH_OR, "hidden": {"$ne": True}}}, {"$sample": {"size": 1}}]).to_list(1)
         if movie:
             m = movie[0]
             m["_id"] = str(m["_id"]) # ObjectId কে স্ট্রিং-এ কনভার্ট করা
@@ -14006,8 +14223,11 @@ async def admin_inactive_get(auth: bool = Depends(verify_admin)):
 @app.post("/api/admin/inactive")
 async def admin_inactive_post(d: InactiveActionModel, auth: bool = Depends(verify_admin)):
     # 🟢 Active: ওই মুভি সাথে সাথে লক-চ্যানেলে রি-পোস্ট (ব্রডকাস্ট নয় — মালিকের স্পষ্ট নির্দেশ)
-    # 😴 ৪১শ রাউন্ড: 'report' অ্যাকশন বাদ — ইনঅ্যাকটিভ-রিপোর্ট এখন শুধু এই প্যানেলে, বটে যায় না
+    # 📤 report: দৈনিক-রিপোর্টটা এখনই মালিককে পাঠান (অপেক্ষা না করে টেস্ট করতে)
     try:
+        if d.action == "report":
+            await send_inactive_report()
+            return {"ok": True, "msg": "রিপোর্ট মালিককে পাঠানো হয়েছে — বট-চ্যাট চেক করুন ✅"}
         if d.action != "activate":
             return {"ok": False, "msg": "bad_action"}
         if not ObjectId.is_valid(str(d.movieId)):
@@ -14404,7 +14624,7 @@ async def get_favs(uid: int):
     if not user: return []
     fav_titles = user.get("favorites", [])
     if not fav_titles: return []
-    pipeline = [{"$match": {"title": {"$in": fav_titles}}}, {"$sort": {"created_at": -1}}, {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}]
+    pipeline = [{"$match": {"title": {"$in": fav_titles}, "hidden": {"$ne": True}}}, {"$sort": {"created_at": -1}}, {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}]
     movies = await db.movies.aggregate(pipeline).to_list(len(fav_titles))
     for m in movies:
         m["title"] = m["_id"]  # 🚠 ফিক্স: গ্রুপ-আইডের দেখা টাইটেল "title"-এ কপী — নইলে ফেভারিট কার্ডে "undefined" দেখায়
@@ -15083,14 +15303,15 @@ async def web_monetag_ads(d: dict = Body(...)):
 
 @app.post("/api/ads/next")
 async def ads_next(d: dict = Body(...)):
-    """🎲 ৩২শ রাউন্ড (মালিকের হুকুম — "ডায়রেক্ট লিঙ্ক + মাত্র ১টা মিনি-অ্যাড, রোটেশনে; সেম অ্যাড বারবার নয়"):
-    প্রতি ইউজারের 'সর্বশেষ কোন নেটওয়ার্কের অ্যাড দেখেছে' সার্ভার মনে রাখে (users collection — রিলোডেও হারায় না):
-    • নরমাল মুভি: ডায়রেক্ট লিঙ্ক থেকে ফিরলে মাত্র ১টা মিনি-অ্যাড — শেষবার মনিটেক দেখে থাকলে এবার TADS,
-      শেষবার TADS দেখে থাকলে এবার মনিটেক (প্রথমবার = মনিটেক)। order-এর ২য় এন্ট্রি = শুধু ফলব্যাক
-      (১ম স্লটের অ্যাড আসলেই না চললে)। যেটা আসলেই চলল, মিনি-অ্যাপ mode='report'-এ জানাবে —
-      সার্ভার সেটাই সেভ করবে (আসল অ্যাডের হিসাব, অনুমান নয়)।
-    • ১৮+ মুভি: শুধুই TADS (১৮+) — মনিটেক ১৮+ কনটেন্ট সাপোর্ট করে না, রিস্ক এড়াতে পুরোপুরি বাদ (৩২শ রাউন্ড)।
-    • mode='monetag' (মনিটেক-রিওয়ার্ডেড সবে চলেছে) → শুধু TADS স্লট; mode='report' → played সেভ।
+    """🎲 ৪১শ রাউন্ড (মালিকের নতুন রোটেশন-হুকুম — সব ফ্লো এক নিয়মে: "যেটা একবার আসবে সেটা দ্বিতীয়বার আসবে না — র‍্যান্ডম রোটেশন"):
+    প্রতি ইউজারের 'সর্বশেষ কোন নেটওয়ার্কের অ্যাড দেখেছে' সার্ভার মনে রাখে (users.ad_first_net — রিলোডেও হারায় না)।
+    • mode='file'   → ডায়রেক্ট লিঙ্ক থেকে ফিরে আসার পরের ১টা মিনি-অ্যাড: মনিটেক / টিএস / Adsgram — শেষবার যেটা দেখেছে সেটা ১ম স্লট থেকে বাদ, বাকিগুলো র‍্যান্ডম।
+    • mode='mini'   → মিনি-অ্যাপ রিওয়ার্ডেড-সেশন (টেলিগ্রাম-মিনি/অ্যাডকয়েন/সব-আনলক মোডাল): ১ম স্লট সবসময় মনিটেক (মালিকের হুকুম — মিনি-অ্যাড মনিটেক দিয়েই শুরু), ফলব্যাক টিএস/Adsgram র‍্যান্ডম।
+    • mode='monetag' → মনিটেক-রিওয়ার্ডেড সবেমাত্র চলেছে → এরপরের স্লট শুধু টিএস/Adsgram র‍্যান্ডম (মনিটেক ডাবল হবে না — মালিকের "2টা চলবে" হুকুম)।
+    • mode='unlock' → সব-আনলকের ৪-নেটওয়ার্ক রোটেশন: মনিটেক + ডায়রেক্ট লিঙ্ক + টিএস(ts.me) + অ্যাডগ্রাম — সবাই এক পুলে র‍্যান্ডম; শেষবার যেটা চলেছে সেটা ১ম স্লট থেকে বাদ;
+                       টিএস-সুইচ OFF = ৩টা (মনিটেক + ডায়রেক্ট + অ্যাডগ্রাম); ডায়রেক্ট-লিঙ্ক পুল খালি হলে 'direct' বাদ; ১৮+ এ মনিটেক কোনোদিনই নয়।
+    • ১৮+ মুভি: শুধুই টিএস + Adsgram (আলাদা ১৮+ সুইচ) — মনিটেক ১৮+ কনটেন্ট সাপোর্ট করে না (রিস্ক)।
+    • mode='report' → মিনি-অ্যাপ জানালো আসলে কোনটা চলল — সেটাই 'শেষ দেখা অ্যাড' সেভ (direct-ও গোনা হয়)।
     ফেল হলে {"ok": False} — মিনি-অ্যাপ তখন আগের র‍্যান্ডম-পুল নিয়মে চলবে (কেউ আটকাবে না)।"""
     try:
         _init = str(d.get("initData") or "")
@@ -15098,10 +15319,8 @@ async def ads_next(d: dict = Body(...)):
         if not wuid or not validate_tg_data(_init): return {"ok": False}
         adult = bool(d.get("adult"))
         _mode = str(d.get("mode") or "file")
-        # 📣 ৪০শ রাউন্ড (মালিকের রোটেশন-হুকুম): সুইচগুলো সার্ভারেও সম্মান করা —
-        #    মনিটেক-সুইচ OFF → রোটেশনে মনিটেক ঢুকবেই না; TADS-সুইচ OFF → টিএস ঢুকবে না।
-        #    মালিকের নিয়ম: টিএস ON = ৩টা নেটওয়ার্ক রোটেশনে (মনিটেক + টিএস + Adsgram),
-        #    টিএস OFF = ২টা চলবে (মনিটেক + Adsgram); ১৮+ এ মনিটেক কোনোদিনই নয়।
+        # 📣 সুইচগুলো সার্ভারেও সম্মান করা — মনিটেক-সুইচ OFF → রোটেশনে মনিটেক ঢুকবেই না;
+        #    টিএস-সুইচ OFF → টিএস ঢুকবে না (মালিকের "টিএস অফ করলে মনিটেকের পর অ্যাডগ্রাম ডাইরেক্টলি আসবে" হুকুম)।
         _mtc = {}
         try: _mtc = await monetag_get_cfg()
         except Exception: _mtc = {}
@@ -15114,43 +15333,58 @@ async def ads_next(d: dict = Body(...)):
         _ag_on_adult = bool(_ag.get("enabled")) and bool(_ag.get("sw_adsgram_adult", True)) and bool(_ag.get("blocks") or [])
         if _mode == "report":
             # 🎲 মিনি-অ্যাপ জানালো আসলে কোন নেটওয়ার্কের অ্যাড চলল — সেটাই 'শেষ দেখা অ্যাড' হিসেবে সেভ
+            #    (৪১শ রাউন্ড: 'direct'-ও গোনা হয় — ডায়রেক্ট-গেট খুললে সেটাও শেষ-দেখা অ্যাড)
             played = str(d.get("played") or "")
-            if played in ("monetag", "tads", "adsgram"):
+            if played in ("monetag", "tads", "adsgram", "direct"):
                 await db.users.update_one({"user_id": wuid}, {"$set": {"ad_first_net": played}}, upsert=True)
             return {"ok": True}
+        u = await db.users.find_one({"user_id": wuid}, {"ad_first_net": 1})
+        last = str((u or {}).get("ad_first_net") or "")
+        def _order(pool):
+            # 🔁 নো-রিপিট (মালিকের হুকুম — "যেটা একবার আসছে ওইটা আর আসবে না দ্বিতীয়বার"):
+            #    শেষবার যেটা দেখেছে সেটা ১ম স্লট থেকে বাদ; বাকিগুলো র‍্যান্ডম শাফল; বাকি = ফলব্যাক-ক্রম
+            pool = [n for n in pool if n]
+            if len(pool) > 1:
+                cands = [n for n in pool if n != last] or list(pool)
+                random.shuffle(cands)
+                return [cands[0]] + [n for n in pool if n != cands[0]]
+            return pool
         if adult:
-            # 🔞 ৩২শ রাউন্ড (মালিকের হুকুম): ১৮+ এ মনিটেক একেবারেই নয় (সাপোর্ট নেই — অ্যাকাউন্ট-রিস্ক) — শুধু TADS;
-            # 📣 ৩৫শ রাউন্ড: Adsgram (আলাদা ১৮+ সুইচ মেনে) TADS-এর সাথেই রোটেশনে ঘোরে —
-            # শেষবার যেটা দেখেছে তার বাইরেরটা আগে (রিলোডেও হারায় না)
-            # 📣 ৪০শ রাউন্ড: TADS-১৮+ সুইচও এখানে সম্মান করা — OFF হলে ১৮+ রোটেশনে টিএস নেই
+            # 🔞 ১৮+ এ মনিটেক একেবারেই নয় (সাপোর্ট নেই — অ্যাকাউন্ট-রিস্ক) — শুধু টিএস + Adsgram (আলাদা ১৮+ সুইচ)
             _nets = (["tads"] if _tads_adult_on else []) + (["adsgram"] if _ag_on_adult else [])
-            _last = str((await db.users.find_one({"user_id": wuid}, {"ad_first_net": 1}) or {}).get("ad_first_net") or "tads")
-            if len(_nets) > 1:
-                _cands = [n for n in _nets if n != _last] or list(_nets)
-                random.shuffle(_cands)
-                _first = _cands[0]
-                return {"ok": True, "adult": True, "order": [_first] + [n for n in _nets if n != _first]}
-            return {"ok": True, "adult": True, "order": _nets}
+            return {"ok": True, "adult": True, "order": _order(_nets)}
         if _mode == "monetag":
-            # মনিটেক-রিওয়ার্ডেড সবেমাত্র চলেছে → এরপর TADS/Adsgram — মনিটেক ডাবল হবে না;
-            # 📣 ৪০শ রাউন্ড (মালিকের হুকুম — "মনিটেকের পরে টিয়ার্স অথবা অ্যাডগ্রাম থেকে আসবে,
-            # রোটেশন হিসাবে মানে র্যান্ডমলি"): আগে সবসময় TADS-ই আগে যেত, Adsgram ছিল শুধু ফলব্যাক —
-            # এখন দুটো সুইচ-মেনে র‍্যান্ডমলি শাফল: যেটা আগে পড়ে সেটা চলবে, না চললে অন্যটা ফলব্যাক
+            # মনিটেক-রিওয়ার্ডেড সবেমাত্র চলেছে → এরপর টিএস/Adsgram র‍্যান্ডম (মনিটেক ডাবল হবে না)
             _second = (["tads"] if _tads_on else []) + (["adsgram"] if _ag_on else [])
             random.shuffle(_second)
             return {"ok": True, "adult": False, "order": _second}
-        u = await db.users.find_one({"user_id": wuid}, {"ad_first_net": 1})
-        last = (u or {}).get("ad_first_net") or "tads"
-        # 🎯 মাত্র ১টা অ্যাড: শেষবার যেটা দেখেছে তার বিপরীতটা এবার; বাকিগুলো = ফলব্যাক-মাত্র
-        # 📣 ৪০শ রাউন্ড (মালিকের রোটেশন-হুকুম): ডায়রেক্ট-লিঙ্ক থেকে ব্যাক আসার পরে মনিটেক/টিএস/Adsgram —
-        # যেগুলো চালু আছে সবগুলো র‍্যান্ডম রোটেশনে (টিএস ON = ৩টা, OFF = ২টা; মনিটেক-সুইচও মানা হয়)
+        if _mode == "mini":
+            # মিনি-সেশন (adModal-রিওয়ার্ডেড): ১ম স্লট সবসময় মনিটেক (মালিকের হুকুম — "টেলিগ্রাম মিনিতে মনিটেক একবার চললে
+            # শেষ হওয়ার সাথে সাথে টিএস/অ্যাডগ্রাম থেকে অ্যাড আসবে"); মনিটেক না-চললে টিএস/Adsgram ফলব্যাক
+            _rest = (["tads"] if _tads_on else []) + (["adsgram"] if _ag_on else [])
+            random.shuffle(_rest)
+            return {"ok": True, "adult": False, "order": (["monetag"] if _mt_on else []) + _rest}
+        if _mode == "unlock":
+            # 🎲 ৪১শ রাউন্ড (মালিকের হুকুম — "৪টা অ্যাডের রোটেশন: মনিটেক → ডায়রেক্ট লিঙ্ক → ts.me → অ্যাডগ্রাম,
+            #    কোনো র‍্যান্ডমলি আসবে; একটা আসার পর অন্যটা আসবে; ts.me না থাকলে বাকি ৩টা"):
+            #    সব-আনলকের প্রতিটা রাউন্ড এখন ৪-নেটওয়ার্ক এক পুলে র‍্যান্ডম + নো-রিপিট।
+            _dl_ok = bool(await get_setting("direct_ads_enabled", True))
+            _has_direct = False
+            if _dl_ok:
+                try:
+                    _dlc = await db.settings.find_one({"id": "adult_direct_links" if adult else "direct_links"})
+                    if ((_dlc or {}).get("links") or []): _has_direct = True
+                    if not _has_direct and not adult:
+                        # মনিটেক লিঙ্ক-পুলও গেটের মিক্স-রোটেশনে ঘোরে — ওটাও ডায়রেক্ট-স্লটের জ্বালানি
+                        _has_direct = any(e.get("type") == "link" and str(e.get("value") or "").startswith(("http://", "https://"))
+                                          for e in (_mtc.get("entries") or []))
+                except Exception: _has_direct = False
+            _nets = (["monetag"] if (_mt_on and not adult) else []) + (["direct"] if _has_direct else []) + \
+                    (["tads"] if _tads_on else []) + (["adsgram"] if _ag_on else [])
+            return {"ok": True, "adult": bool(adult), "order": _order(_nets)}
+        # mode='file' (ডায়রেক্ট লিঙ্ক থেকে ফিরে আসার পরের মিনি-অ্যাড): মনিটেক/টিএস/Adsgram — নো-রিপিট + র‍্যান্ডম
         _nets = (["monetag"] if _mt_on else []) + (["tads"] if _tads_on else []) + (["adsgram"] if _ag_on else [])
-        if len(_nets) > 1:
-            _cands = [n for n in _nets if n != last] or list(_nets)
-            random.shuffle(_cands)
-            _first = _cands[0]
-            return {"ok": True, "adult": False, "order": [_first] + [n for n in _nets if n != _first]}
-        return {"ok": True, "adult": False, "order": _nets}
+        return {"ok": True, "adult": False, "order": _order(_nets)}
     except Exception as e:
         print(f"ads/next error: {e}"); return {"ok": False}
 
@@ -15755,7 +15989,7 @@ async def web_get_saved(uid: int):
     if not user: return []
     saved_titles = user.get("saved", [])
     if not saved_titles: return []
-    pipeline = [{"$match": {"title": {"$in": saved_titles}}}, {"$sort": {"created_at": -1}}, {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}]
+    pipeline = [{"$match": {"title": {"$in": saved_titles}, "hidden": {"$ne": True}}}, {"$sort": {"created_at": -1}}, {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}]
     movies = await db.movies.aggregate(pipeline).to_list(len(saved_titles))
     for m in movies:
         m["title"] = m["_id"]  # 🚠 ফিক্স: সেভ-লেটের কার্ডেও "undefined" এমন সমস্যা থাকলে না যেনে
@@ -15777,7 +16011,7 @@ async def get_today_movies():
     # ② এরর হলে আর চুপচাপ [] গিলে ফেলা হয় না — লগে প্রিন্ট হবে (প্রোডাকশনে সমস্যা অদৃশ্য থাকত না)
     def _today_pipeline(since):
         return [
-            {"$match": {"created_at": {"$gte": since}, "$nor": ADULT_MATCH_OR}}, {"$sort": {"created_at": -1}},
+            {"$match": {"created_at": {"$gte": since}, "$nor": ADULT_MATCH_OR, "hidden": {"$ne": True}}}, {"$sort": {"created_at": -1}},
             {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
             {"$sort": {"created_at": -1}},
             {"$addFields": {"title": "$_id"}}
@@ -15826,7 +16060,7 @@ async def web_get_history(uid: int):
         titles = [r.get("title") for r in rows if r.get("title")]
         if not titles: return []
         pipeline = [
-            {"$match": {"title": {"$in": titles}}}, {"$sort": {"created_at": -1}},
+            {"$match": {"title": {"$in": titles}, "hidden": {"$ne": True}}}, {"$sort": {"created_at": -1}},
             {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
         ]
         movies = await db.movies.aggregate(pipeline).to_list(len(titles))
@@ -15881,7 +16115,7 @@ async def get_pinned_movies():
         titles = [p.get("title") for p in pins if p.get("title")]
         if not titles: return []
         pipeline = [
-            {"$match": {"title": {"$in": titles}}}, {"$sort": {"created_at": -1}},
+            {"$match": {"title": {"$in": titles}, "hidden": {"$ne": True}}}, {"$sort": {"created_at": -1}},
             {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "views": {"$sum": "$views"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
         ]
         movies = await db.movies.aggregate(pipeline).to_list(len(titles))
